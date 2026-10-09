@@ -1,0 +1,14 @@
+{
+  "name": "fleet",
+  "version": "0.1.0",
+  "description": "Fleet orchestrator: delegating chat session, hub session, local-model workers.",
+  "userConfig": {
+    "role": {
+      "type": "string",
+      "title": "Role",
+      "description": "Which role this session plays: client (a chat session) or hub (hosts the Anthropic agents).",
+      "default": "client",
+      "options": ["client", "hub"]
+    }
+  }
+}
