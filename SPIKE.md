@@ -12,6 +12,8 @@ What was run: the stub mod in `mod/` (both roles), the sibling gate in `mod-gate
 | Does a `$.process.spawn` child loop keep running? | Yes, for the session's life. The child dies on stop and on hot reload and is respawned by the next `session.start`. |
 | Does `$.agent.spawn` work from a timer? | Yes. A Haiku probe answered in 0.6–1.6 s; `turn.complete` carried its `agentId`. |
 | Does `$.prompt.submit` wake the hub's main loop? | Yes (one Haiku turn). |
+| Test 5: does a plugin's hook see a worker the main loop spawned via the Agent tool? | **Yes.** Both `fleet` and `fleet-gate` saw its `Read` and `Bash` calls with `origin = { plugin: "engine", tier: "core" }` and `agentId` set; the Bash call was denied by policy (`hub-debug3.log`, 16:54:38). Unlike a `$.agent.spawn` worker, there is no re-entry skip. |
+| Does the hub load the user's installed plugins? | **Yes.** `skins@hellosverre-mods` hooks and the built-ins `cc-plugin-agents-md` and `cc-plugin-diff` ran in the spike hub (`hub-debug3.log`). |
 | `--session-id`? | Ignored: "`--bg` manages the session id". The id comes from `claude agents --json`. |
 | Resume after `claude stop`? | Bare `claude --bg --resume <full uuid>` continues the same id and restores the saved flags (`-n`, `--plugin-dir`, `--settings`, `--model`, `--permission-mode`). Any flag passed with `--resume`, or a short id, starts a copy under a new id. |
 | Hot reload? | Works: `--plugin-dir` folders are watched in a background session. |
@@ -48,6 +50,11 @@ What was run: the stub mod in `mod/` (both roles), the sibling gate in `mod-gate
 - The chat allowlist guard denied Bash; Haiku reported the reason verbatim.
 - `$.session.send` from a `-p` client reached the hub once the gate allowed SendMessage: hub `session.receive` saw `origin={"kind":"peer","plugin":"fleet"}`.
 - The delivered text is wrapped: `<cross-session-message from="uds:..." from-name="src-f9" from-mode="prompting">\n<body>`. Matching on the body is required; an unconsumed delivery costs a hub model turn (observed).
+
+## 5. Checks during the second design review (2026-10-09, Claude Code 2.1.296 installed)
+
+- bubblewrap: `bwrap` 0.11.1 at `/usr/bin/bwrap`; `bwrap --ro-bind / / --unshare-net true` succeeds although `kernel.apparmor_restrict_unprivileged_userns = 1` (the distribution's AppArmor profile for bwrap permits it).
+- Read-only git dir in the sandbox: a linked worktree bound read-write and the main repo's `.git` bound read-only. `git status`, `git diff` and `git log` work (status skips its index refresh rather than failing). `git update-ref` fails with `Read-only file system`.
 
 ## Design changes that follow
 
