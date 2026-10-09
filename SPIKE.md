@@ -1,6 +1,6 @@
 # Spike results — 2026-10-09, Claude Code 2.1.295
 
-What was run: the stub mod in `mod/` (both roles), the sibling gate in `mod-gate/`, the minimal daemon in `fleetd/` (socket, SQLite, one streaming loop, tail client). Logs went to `~/.cache/fleet/spike/`. Every spike session was stopped and removed afterwards.
+What was run: the stub mod in `mod/` (both roles), the sibling gate in `mod-gate/` (renamed `fleet-warden` in `mod-warden/` on 2026-10-09; log excerpts below keep the old name), the minimal daemon in `fleetd/` (socket, SQLite, one streaming loop, tail client). Logs went to `~/.cache/fleet/spike/`. Every spike session was stopped and removed afterwards.
 
 ## 1. Hub as a background session
 

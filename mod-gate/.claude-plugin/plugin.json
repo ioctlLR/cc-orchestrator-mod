@@ -1,5 +1,0 @@
-{
-  "name": "fleet-gate",
-  "version": "0.1.0",
-  "description": "Permission gate for calls the fleet plugin originates: its proxied tool calls and the loops of the workers it spawns."
-}
