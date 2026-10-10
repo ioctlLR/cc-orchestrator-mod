@@ -56,6 +56,29 @@ What was run: the stub mod in `mod/` (both roles), the sibling gate in `mod-gate
 - bubblewrap: `bwrap` 0.11.1 at `/usr/bin/bwrap`; `bwrap --ro-bind / / --unshare-net true` succeeds although `kernel.apparmor_restrict_unprivileged_userns = 1` (the distribution's AppArmor profile for bwrap permits it).
 - Read-only git dir in the sandbox: a linked worktree bound read-write and the main repo's `.git` bound read-only. `git status`, `git diff` and `git log` work (status skips its index refresh rather than failing). `git update-ref` fails with `Read-only file system`.
 
+## 6. Wire hooks, `--bare` and hook timeouts (2026-10-10, Claude Code 2.1.296)
+
+Driver: a Node script spawning `claude -p --permission-mode dontAsk --tools Bash --output-format stream-json --input-format stream-json --verbose`, sending an `initialize` control request that registers a wire `PreToolUse` hook (`{"hooks":{"PreToolUse":[{"matcher":"Bash","hookCallbackIds":["cb-pre"],"timeout":<s>}]}}`), then one user turn asking for `touch <file outside cwd> && echo done`. The host held every `hook_callback` for a fixed time before answering `permissionDecision: allow`. Timeout cells ran Haiku on Anthropic (the hook path is engine-side); `--bare` cells ran Flash-Next on llama-router. The sibling repo `../claude-code-host` documents the protocol and measured the same hook on 2.1.251–2.1.274.
+
+| Cell | Flags | Declared `timeout` (s) | Host held | Result |
+|---|---|---|---|---|
+| A | | 5 | 15 s | Failed closed at 5.005 s: `PreToolUse hook did not respond before its timeout`, tool not run, host received `control_cancel_request`, turn continued. |
+| B | | 2147483 | 20 s | Allowed, tool ran, file outside cwd created: the wire allow overrides the `dontAsk` deny. |
+| F | | 2147483 | 640 s | Allowed, tool ran. Past the 600 s default the host repo measured for an omitted or zero `timeout`. |
+| C, C2, C3 | | 2147484, 3000000, 1000000000 | 20 s | Allowed, tool ran. The 2³¹ ms cliff the host repo measured on 2.1.268 (oversize collapses to an instant fail) is gone; whether oversize clamps was not measurable in 20 s. Safe literal: `2147483` (24.85 days). |
+| D | `--bare` | 2147483 | | No `hook_callback` ever arrived. `dontAsk` denied the Bash call (`decision_reason_type: mode`). |
+| E | `--bare --plugin-dir mod-warden` | 2147483 | | No `hook_callback`, and the warden's `tool.check`/`tool.call` log was not written: plugin hooks do not fire under `--bare` either. The init frame still lists the plugin as loaded. |
+| E2 | `--plugin-dir mod-warden` (Haiku) | 2147483 | 5 s | Control: the warden logged `tool.call` then `tool.check` (`origin {plugin: engine, tier: core}`), so the log path works in `-p` and E's silence is `--bare`. |
+| G | `--plugin-dir mod-warden --setting-sources "" --strict-mcp-config`, empty `CLAUDE_CONFIG_DIR`, `ANTHROPIC_BASE_URL` + `ANTHROPIC_API_KEY=local` | 2147483 | 10 s | Model Flash-Next via `apiKeySource: ANTHROPIC_API_KEY`, tools `["Bash"]` only, plugins: warden plus built-ins, no MCP servers, no user plugins. Wire hook fired and held; the warden's `tool.call` was entered before the wire hook answered and its `tool.check` ran after, with `beneath=allow`. First request 3141 input tokens. |
+| G2 | G plus `--system-prompt "" --exclude-dynamic-system-prompt-sections`, env `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` | 2147483 | 3 s | As G. First request 1734 input tokens; init still lists skills `doctor` and `plugin-authoring`, 30 slash commands and six agent types from the built-in plugins (`cc-plugin-agents-md`, `cc-plugin-plugin-authoring`). The `--bare` equivalent with the default prompt (cell D) was 852. |
+
+Other observations:
+
+- A non-bare `-p` run without `--setting-sources ""` and `--strict-mcp-config` loaded every claude.ai MCP connector despite `--tools Bash` (cell A's init listed them). The isolation flags are not optional.
+- The engine logs `[claude-code:unrecognized_model]` to stderr for a listed llama-router id and proceeds.
+- From the host repo's measurements, to re-check on 2.1.296: a stdin user message during a turn is queued to the next tool boundary; without `priority` it merges into the running turn and that turn's remaining tool calls are dropped; `priority: "now"` cancels the in-flight turn at the boundary and runs the message as its own turn. The `interrupt` control request (`{"type":"control_request","request_id":"…","request":{"subtype":"interrupt"}}`) ends the turn mid-generation with `error_during_execution`, the process survives, and the next turn first answers an injected rejection notice. There is no per-tool abort for a running tool. `can_use_tool` needs `--permission-prompt-tool stdio`, has no timeout, and is suppressed under `dontAsk` and for ungated calls.
+- llama-router during this spike (under active development, aliases will match before production): `/status` 404, `/props` `total_slots: 2` and `n_ctx: 200000` with `model_alias: swift-1.5-iq3_s` while `/v1/models` lists `Qwen3.8-Flash-Next`.
+
 ## Design changes that follow
 
-See DESIGN.md §2, §6, §11, §11a, §13.
+See DESIGN.md §2, §6, §11, §11a, §13; for §6 of this file, DESIGN.md §4 (stop sequence), §5 (hold), §6 and §11a (no `--bare`, wire hook), §7 (no autocompact).
