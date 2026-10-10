@@ -72,6 +72,8 @@ Driver: a Node script spawning `claude -p --permission-mode dontAsk --tools Bash
 | G | `--plugin-dir mod-warden --setting-sources "" --strict-mcp-config`, empty `CLAUDE_CONFIG_DIR`, `ANTHROPIC_BASE_URL` + `ANTHROPIC_API_KEY=local` | 2147483 | 10 s | Model Flash-Next via `apiKeySource: ANTHROPIC_API_KEY`, tools `["Bash"]` only, plugins: warden plus built-ins, no MCP servers, no user plugins. Wire hook fired and held; the warden's `tool.call` was entered before the wire hook answered and its `tool.check` ran after, with `beneath=allow`. First request 3141 input tokens. |
 | G2 | G plus `--system-prompt "" --exclude-dynamic-system-prompt-sections`, env `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` | 2147483 | 3 s | As G. First request 1734 input tokens; init still lists skills `doctor` and `plugin-authoring`, 30 slash commands and six agent types from the built-in plugins (`cc-plugin-agents-md`, `cc-plugin-plugin-authoring`). The `--bare` equivalent with the default prompt (cell D) was 852. |
 
+Follow-up in a separate session the same day: adding `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1`, `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` and `--settings '{"attribution":false,"totalTokensReminder":"off"}'` to the G2 line, without `--exclude-dynamic-system-prompt-sections`, brings the prefix to 63 tokens above the `--bare` equivalent with every hook intact. That line is DESIGN.md §11a.
+
 Other observations:
 
 - A non-bare `-p` run without `--setting-sources ""` and `--strict-mcp-config` loaded every claude.ai MCP connector despite `--tools Bash` (cell A's init listed them). The isolation flags are not optional.
