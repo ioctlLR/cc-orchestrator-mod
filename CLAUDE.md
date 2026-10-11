@@ -1,6 +1,6 @@
 # cc-orchestrator-mod
 
-A Claude Code mod plus a local daemon that run an agent fleet. The chat session delegates; a detached hub session runs the Anthropic agents; `fleetd` launches local-model workers as `claude -p --bare` processes pointed at the local endpoint's Anthropic Messages API.
+A Claude Code mod plus a local daemon that run an agent fleet. The chat session delegates; a detached hub session runs the Anthropic agents (judges, Fable, Haiku calls); `fleetd` routes by rule, evaluates every tool-call policy, and launches local-model workers as `claude -p` processes (not `--bare`) pointed at the local endpoint's Anthropic Messages API, answering their wire `PreToolUse` hook on the process pipes.
 
 Read first, in this order:
 
@@ -10,8 +10,8 @@ Read first, in this order:
 ## Layout
 
 - `mod/`: the Claude Code mod, three roles (`client`, `hub`, `worker`), picked by `userConfig.role`. Spike code today.
-- `mod-warden/`: the sibling warden plugin, loaded in the hub and in every local worker process. The engine skips a plugin's own hooks on everything its own code raised, including spawned workers' loops, so the warden's `tool.check` is the one permission policy for every worker call. Spike code today.
-- `fleetd/`: Node 22 daemon (socket, SQLite via `node:sqlite`, local worker launcher, tail client). Spike code today, no dependencies.
+- `mod-warden/`: the sibling warden plugin, loaded in the hub only. The engine skips a plugin's own hooks on everything its own code raised, including spawned agents' loops, so the warden's `tool.check` sees every judge call and forwards it to fleetd for the verdict. Local workers have no warden and no socket: fleetd answers their wire hook. Spike code today (still carries the worker-side warden and the tail client from the spike; both are dropped in the design).
+- `fleetd/`: Node 22 daemon (socket, SQLite via `node:sqlite`, local worker launcher, policy evaluator, routing rules). Spike code today, no dependencies.
 - `*/.claude-plugin/types/`: laid by the engine on each load; already gitignored by the engine. Do not edit.
 
 ## Working rules
