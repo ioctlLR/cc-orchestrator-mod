@@ -20,7 +20,7 @@ Read first, in this order:
 - Validate before launching anything: `claude plugin validate mod`. A `$` passed to a helper must be a top-level function; two unmatched `on('session.start')` registrations are refused.
 - Type-check with `tsc -p mod` once the types are laid (they are).
 - Anthropic agents are `claude -p` processes launched by fleetd: never `--bare` (it disables every hook) and never `--dangerously-skip-permissions`, since fleetd's answer to the wire `PreToolUse` hook is the mechanism. The launch lines are in `DESIGN.md` §11a.
-- An interactive spike or issue-chat session starts only in a git root that is already trusted, and under a fresh environment (`env -i` plus home, path, locale, `TERM` and the runtime dir), or it never registers its socket. Name spike sessions distinctly and stop them when done; `SIGTERM` archives a Remote Control session.
+- An interactive spike or issue-chat session starts only in a git root that is already trusted, and under a fresh environment (`env -i` plus home, path, locale, `TERM` and the runtime dir), or it never registers its socket. Name spike sessions distinctly and remove them when done: `claude agents --json --all` lists them, `claude stop <id>` and `claude rm <id>` clean up a background one, and `SIGTERM` ends and archives a Remote Control session.
 - The local endpoint at `localhost:11434/v1` is llama-router, a semi-custom llama.cpp front-end, not Ollama. Flash-Next is usually the loaded model; do not trigger swaps casually, the GPU is shared with the user's other work.
 - Spike logs live under `~/.cache/fleet/spike/`; production state will live under `~/.cache/fleet/` and config under `~/.config/fleet/`.
 
