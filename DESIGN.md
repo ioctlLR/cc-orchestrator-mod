@@ -1,6 +1,6 @@
 # Fleet orchestrator mod — design
 
-Living document. Settled 2026-10-09, and revised through 2026-10-18, when the sidecars written since 2026-10-11 were merged in, later over earlier: REVIEW-2026-10-11 (fourth review), PIVOT-2026-10-11 (no hub, no warden), TEMPLATES-2026-10-12 (pipelines as data), HOUSEHOLD-2026-10-16 (two people on one fleet), ESA-2026-10-17 (local workers through external-subagents) and PIVOT-2026-10-17 with RC-SPIKE-2026-10-17 (notifications as issue chats). The merge was cross-reviewed against a parallel one, and the owner ruled every point the review left open the same day. SPIKE.md and RC-SPIKE-2026-10-17.md keep the measurements, and §13 carries the engine facts that still shape the design; what is still open, and what is still to verify, is in §15.
+Living document. Settled 2026-10-09, and revised through 2026-10-18, when the sidecars written since 2026-10-11 were merged in, later over earlier: REVIEW-2026-10-11 (fourth review), PIVOT-2026-10-11 (no hub, no warden), TEMPLATES-2026-10-12 (pipelines as data), HOUSEHOLD-2026-10-16 (two people on one fleet), ESA-2026-10-17 (local workers through external-subagents) and PIVOT-2026-10-17 with RC-SPIKE-2026-10-17 (notifications as issue chats). The merge was cross-reviewed against a parallel one, and the owner ruled every point the review left open the same day; the sidecars were then retired and remain in git history. SPIKE.md and RC-SPIKE-2026-10-17.md keep the measurements, and §13 carries the engine facts that still shape the design; what is still open, and what is still to verify, is in §15.
 
 History in one line: design settled and spiked 2026-10-09 (hub session, local `claude -p` workers); three reviews folded in by 2026-10-10 (no `--bare`, no autocompaction, the wire hook); the fourth review partly ruled on 2026-10-11, and the hub and warden dropped the same day (every agent a `claude -p` process fleetd hosts); pipelines became templates as data on 2026-10-12; the household (two accounts, wait classes, parcels) added on 2026-10-16; non-Anthropic workers moved into the external-subagents library, and notifications became issue chats over Remote Control, on 2026-10-17.
 
@@ -665,7 +665,7 @@ cc-orchestrator-mod/
 
 ## 13. Engine facts that shape this
 
-Measured on Claude Code 2.1.295 to 2.1.302 (SPIKE.md, RC-SPIKE-2026-10-17.md, and the 2026-10-11 and 2026-10-17 runs recorded here). Each is re-checked at the start of the §16 step that depends on it.
+Measured on Claude Code 2.1.295 to 2.1.302 (SPIKE.md, whose §7 holds the 2026-10-17 issue-chat runs; RC-SPIKE-2026-10-17.md; and the 2026-10-11 run recorded here). Each is re-checked at the start of the §16 step that depends on it.
 
 `claude -p`, for Anthropic agents:
 
@@ -711,13 +711,13 @@ History, no longer load-bearing: the `--bg` hub and plugin-hook facts (SPIKE.md 
 - 2026-10-09 and 2026-10-10 (SPIKE.md): fleetd basics, bubblewrap and the read-only git dir, and the wire-hook, `--bare` and timeout measurements that still shape the Anthropic agents. Its hub and plugin-hook findings are history: the hub and the warden were dropped on 2026-10-11.
 - 2026-10-11: `claude -p` from an untrusted cwd (§13).
 - 2026-10-16: ESA's smoke run (§13).
-- 2026-10-17 (RC-SPIKE-2026-10-17.md and the issue-chat runs S4 and earlier): Remote Control, the session socket, pushes and the native issue-chat launch (§13).
+- 2026-10-17 (RC-SPIKE-2026-10-17.md, and SPIKE.md §7 for the issue-chat runs): Remote Control, the session socket, pushes and the native issue-chat launch (§13).
 
 The spike code in `mod/`, `mod-warden/` and `fleetd/` is the starting point for the real implementation, less the hub, the warden and the local `claude -p` worker.
 
 ## 15. Open questions
 
-Labels keep the numbering of the sidecar each point came from: A- PIVOT-2026-10-11, H- HOUSEHOLD-2026-10-16, E- ESA-2026-10-17, N- PIVOT-2026-10-17. Everything the 2026-10-18 cross-review raised was ruled that day and is folded into the sections above.
+Labels keep the numbering of the sidecar each point came from (retired 2026-10-18, in git history): A- PIVOT-2026-10-11, H- HOUSEHOLD-2026-10-16, E- ESA-2026-10-17, N- PIVOT-2026-10-17. Everything the 2026-10-18 cross-review raised was ruled that day and is folded into the sections above.
 
 ### Open rulings
 
