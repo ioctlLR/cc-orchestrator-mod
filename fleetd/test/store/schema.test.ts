@@ -68,6 +68,7 @@ const TABLES = [
   'issue_events', 'issue_chats', 'artifacts', 'manifests', 'endpoint_state',
   'observations', 'model_stats', 'swaps', 'usage',
   'effects',   // STEP-2-PLAN §2.4 (0b, schema version 2)
+  'wakes', 'wake_cursors', 'ff_requests',   // STEP-4-PLAN F1 (schema version 3; F2 takes 4)
 ];
 
 // The Indexes line of §2.3, as (table, columns). Checked without index names.
@@ -89,7 +90,7 @@ describe('store schema migrations (3a)', () => {
   it('migrates a fresh database to the current version, with every table and index', () => {
     const db = freshDb();
     try {
-      assert.equal(SCHEMA_VERSION, 2);   // 0b (STEP-2-PLAN §3): migration 2 adds effects
+      assert.equal(SCHEMA_VERSION, 3);   // 0b (STEP-2-PLAN §3): migration 2 adds effects; F1 (STEP-4-PLAN): 3 adds wakes
       assert.equal(pragmaValue(db, 'user_version', 'user_version'), SCHEMA_VERSION);
 
       const present = new Set(tableNames(db));

@@ -1,0 +1,246 @@
+// F1 wake queue (STEP-4-PLAN §3 F1, G65, G67, G68, G87, G88; DESIGN §0 wake, §2 chat sessions, §7).
+// Over a real in-memory store and a FakeClock; the renderer is the real one unless a test injects one.
+//
+// Seams, src/wakes/queue.ts:
+//   import type { AttachmentRow } from '../store/attachments.ts';
+//   import { WakeRepo, type DigestChange, type FfOutcome, type NewFfRequest } from '../store/wakes.ts';
+//   import { renderDigest, type RenderedDigest } from './render.ts';
+//   import { routeDigest, routeFf } from './route.ts';
+//   export interface DigestWake { id: number; kind: 'digest'; text: string; roots: TaskId[] }
+//   export interface FfRequest { id: number; project: ProjectKey; target: string; head: string; checkout: string }
+//   export interface FfDone { id: number; outcome: FfOutcome; head?: string }
+//   export interface PollInput { ack?: readonly number[]; ff_done?: readonly FfDone[] }
+//   export interface PollReply { wakes: DigestWake[]; ff_requests?: FfRequest[] }   // G88: ff is not a wake
+//   export type Renderer = (changes: readonly DigestChange[]) => RenderedDigest | null;
+//   export class WakeQueue {
+//     constructor(store: Store, render?: Renderer);              // default renderDigest
+//     poll(attachment: AttachmentRow, input?: PollInput): PollReply;   // one store.tx
+//     requestFf(r: NewFfRequest): number;                          // STEP-2-PLAN 6d's merge calls it
+//   }
+//
+// poll(attachment), for the attachment's account, in this order (pinned):
+//  1. ack, then ff_done (WakeRepo.ack / finishFf by ACCOUNT: an ack made after /clear comes from a
+//     new attachment; unknown or foreign ids are ignored, never an error).
+//  2. Digests are keyed by (account, project), the project being the pipeline's. Routing is
+//     computed now, from the account's live attachments (routeDigest), so a detached or expired
+//     chat's wakes go to whoever is the route now. For each key routed to this attachment:
+//     - an unacked wake of the key is resent unchanged (same id, text, roots), and no new wake is
+//       cut for the key until it is acked: its later changes wait and come in the next one;
+//     - else its pending changes (WakeRepo.pendingChanges) go to the renderer in event order; a
+//       non-null render becomes a new wake and the key's cursor moves to its `through` (so changes
+//       the renderer cut for the cap come again in the next wake, G87); a null render moves the
+//       cursor to the last pending change (no pending changes: the renderer is not called). So at
+//       most one new wake per key per poll; a held key holds back only itself, and a reply may
+//       hold several wakes (the mod batches them into one turn, L1, G87).
+//     Keys routed elsewhere, or nowhere (no live terminal chat: they wait), are left untouched.
+//     Digests never go to an issue chat (ruling accepted 2026-10-20; route.test.ts).
+//  3. wakes in the reply: ascending id.
+//  4. ff_requests: the account's pending requests routed here by routeFf (in their project only),
+//     resent each poll until an ff_done reports them; the key is ABSENT when there are none, so a
+//     quiet poll answers exactly { wakes: [] } (test/socket/attach.test.ts pins that).
+
+import { describe, it, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { FakeClock } from '../helpers/clock.ts';
+import { T0, memoryStore, seedPipeline, seedTask } from '../helpers/store.ts';
+import type { Store } from '../../src/store/store.ts';
+import type { AttachmentRow } from '../../src/store/attachments.ts';
+import { WakeRepo, type DigestChange } from '../../src/store/wakes.ts';
+import { WakeQueue } from '../../src/wakes/queue.ts';
+
+const P = 'local/afward/scratch';
+const Q = 'github/o/other';
+
+let clock: FakeClock;
+let store: Store;
+let q: WakeQueue;
+let seq = 0;
+
+beforeEach(() => {
+  clock = new FakeClock(T0);
+  store = memoryStore(clock);
+  q = new WakeQueue(store);
+});
+afterEach(() => store.close());
+
+function attach(account: string, project: string | null, kind: 'chat' | 'issue' = 'chat'): AttachmentRow {
+  clock.advance(1);   // a later attach is the newer one
+  const id = store.attachments.attach({
+    session_id: `s-${++seq}`, cwd: '/w', project, account, kind,
+    issue: kind === 'issue' ? 1 : undefined, protocol: 1, peer_uid: 1000, peer_pid: 1,
+  });
+  return store.attachments.get(id)!;
+}
+
+/** A running node task in a fresh pipeline of `account` in `project`. */
+function running(account: string, project: string | null, node = 'implement'): { root: number; task: number } {
+  const root = seedPipeline(store, { account, project });
+  return { root, task: seedTask(store, root, { node, state: 'running' }) };
+}
+
+describe('digest wakes', () => {
+  it('a quiet poll answers exactly { wakes: [] }', () => {
+    assert.deepEqual(q.poll(attach('owner', P)), { wakes: [] });
+  });
+
+  it('a told change goes to the newest chat in its project as one digest wake', () => {
+    const { root, task } = running('owner', P);
+    const inP = attach('owner', P);
+    const inQ = attach('owner', Q);            // newer, but in another project
+    store.tasks.setState(task, 'done');
+
+    assert.deepEqual(q.poll(inQ), { wakes: [] });
+    const r = q.poll(inP);
+    assert.equal(r.wakes.length, 1);
+    const w = r.wakes[0]!;
+    assert.equal(w.kind, 'digest');
+    assert.ok(Number.isInteger(w.id) && w.id > 0);
+    assert.match(w.text, new RegExp(`\\b${root}\\b`));
+    assert.match(w.text, /done/);
+    assert.deepEqual(w.roots, [root]);
+    assert.equal('ff_requests' in r, false);
+  });
+
+  it('an unacked wake is resent unchanged and holds back its key; ack first, then the next is cut', () => {
+    const { task } = running('owner', P);
+    const other = seedTask(store, seedPipeline(store, { account: 'owner', project: P }), { node: 'review', state: 'running' });
+    const chat = attach('owner', P);
+    store.tasks.setState(task, 'done');
+    const first = q.poll(chat).wakes;
+    assert.equal(first.length, 1);
+
+    store.tasks.setState(other, 'needs-input', 'which framework?');
+    assert.deepEqual(q.poll(chat).wakes, first, 'resent unchanged, nothing new while unacked');
+    assert.deepEqual(q.poll(chat).wakes, first);
+
+    const next = q.poll(chat, { ack: [first[0]!.id] }).wakes;
+    assert.equal(next.length, 1);
+    assert.ok(next[0]!.id > first[0]!.id);
+    assert.match(next[0]!.text, /which framework\?/);
+    assert.doesNotMatch(next[0]!.text, /\bdone\b/, 'the acked change is not told again');
+    assert.deepEqual(q.poll(chat, { ack: [next[0]!.id] }).wakes, []);
+  });
+
+  it('with no chat in the project it goes to the newest chat anywhere; with none it waits', () => {
+    const { root, task } = running('owner', P);
+    store.tasks.setState(task, 'failed', 'boom');
+    const issueChat = attach('owner', null, 'issue');
+    assert.deepEqual(q.poll(issueChat), { wakes: [] }, 'never to an issue chat');
+    const older = attach('owner', null);
+    const elsewhere = attach('owner', Q);
+    assert.deepEqual(q.poll(older).wakes, []);
+    const w = q.poll(elsewhere).wakes;
+    assert.equal(w.length, 1, 'waited, nothing lost');
+    assert.deepEqual(w[0]!.roots, [root]);
+  });
+
+  it('a wake follows the route: after /clear the new attachment gets it, and its ack counts', () => {
+    const { task } = running('owner', P);
+    const a = attach('owner', P);
+    store.tasks.setState(task, 'done');
+    const [w] = q.poll(a).wakes;
+    assert.ok(w);
+    store.attachments.detach(a.id);
+    const b = attach('owner', P);
+    assert.deepEqual(q.poll(b).wakes, [w]);
+    assert.deepEqual(q.poll(b, { ack: [w.id] }).wakes, []);
+    assert.equal(new WakeRepo(store).get(w.id)?.acked_at, clock.now());
+  });
+
+  it('one wake per project key; several in one reply, ascending id', () => {
+    const p = running('owner', P);
+    const q2 = running('owner', Q);
+    const n = running('owner', null);
+    const chat = attach('owner', P);           // the only chat: P's route, and Q's and null's fallback
+    store.tasks.setState(q2.task, 'done');
+    store.tasks.setState(p.task, 'done');
+    store.tasks.setState(n.task, 'cancelled');
+    const ws = q.poll(chat).wakes;
+    assert.equal(ws.length, 3);
+    assert.deepEqual(ws.map((w) => w.id), [...ws.map((w) => w.id)].sort((x, y) => x - y));
+    assert.deepEqual(ws.map((w) => w.roots).sort((x, y) => x[0]! - y[0]!), [[p.root], [q2.root], [n.root]]);
+  });
+
+  it('a held key holds back only itself', () => {
+    const p = running('owner', P);
+    const q2 = running('owner', Q);
+    const chat = attach('owner', P);           // P's route, and Q's fallback
+    store.tasks.setState(p.task, 'done');
+    const [held] = q.poll(chat).wakes;
+    assert.ok(held);
+    store.tasks.setState(q2.task, 'failed', 'boom');
+    const ws = q.poll(chat).wakes;
+    assert.equal(ws.length, 2);
+    assert.deepEqual(ws[0], held, 'P resent unchanged');
+    assert.deepEqual(ws[1]!.roots, [q2.root], 'Q cut while P is held');
+  });
+
+  it('changes the renderer cut for the cap come in the next wake, after the ack', () => {
+    const cut = new WakeQueue(store, (cs) => ({ text: `told ${cs[0]!.task}`, roots: [cs[0]!.root], through: cs[0]!.event }));
+    const p = running('owner', P);
+    const other = seedTask(store, p.root, { node: 'review', state: 'running' });
+    const chat = attach('owner', P);
+    const repo = new WakeRepo(store);
+    const firstEvent = repo.pendingChanges('owner')[0]!.event;
+    const [w1] = cut.poll(chat).wakes;
+    assert.equal(w1!.text, `told ${p.task}`);
+    assert.equal(repo.cursor('owner', P), firstEvent, 'the cursor moved only through the told change');
+    const [w2] = cut.poll(chat, { ack: [w1!.id] }).wakes;
+    assert.equal(w2!.text, `told ${other}`, 'the cut change comes next');
+  });
+
+  it('another account\'s changes never reach this account\'s chat', () => {
+    const { task } = running('second', P);
+    const mine = attach('owner', P);
+    store.tasks.setState(task, 'done');
+    assert.deepEqual(q.poll(mine), { wakes: [] });
+    assert.equal(q.poll(attach('second', P)).wakes.length, 1);
+  });
+
+  it('the cursor moves past changes the renderer leaves out; each change reaches it once', () => {
+    const seen: DigestChange[][] = [];
+    const spy = new WakeQueue(store, (cs) => { seen.push([...cs]); return cs.some((c) => c.to === 'done') ? { text: 'x', roots: [1], through: cs.at(-1)!.event } : null; });
+    const { task } = running('owner', P);
+    const chat = attach('owner', P);
+    assert.deepEqual(spy.poll(chat).wakes, []);
+    assert.deepEqual(seen.map((cs) => cs.map((c) => c.to)), [['running']]);
+    assert.deepEqual(spy.poll(chat).wakes, [], 'not passed again');
+    assert.equal(seen.length, 1, 'no pending changes: the renderer is not called');
+    store.tasks.setState(task, 'done');
+    assert.equal(spy.poll(chat).wakes.length, 1);
+    assert.deepEqual(seen.at(-1)!.map((c) => [c.task, c.to, c.project]), [[task, 'done', P]]);
+  });
+});
+
+describe('fast-forward requests', () => {
+  const ff = (root: number, account = 'owner') =>
+    ({ account, project: P, root, target: 'main', head: 'a1b2c3d', checkout: '/w/scratch' });
+
+  it('go to the newest chat in their project, resent until ff_done, never as wakes', () => {
+    const { root } = running('owner', P);
+    const elsewhere = attach('owner', Q);
+    const chat = attach('owner', P);
+    const newer = attach('owner', null);
+    const id = q.requestFf(ff(root));
+
+    assert.deepEqual(q.poll(elsewhere), { wakes: [] });
+    assert.deepEqual(q.poll(newer), { wakes: [] }, 'no fallback outside the project');
+    const want = { wakes: [], ff_requests: [{ id, project: P, target: 'main', head: 'a1b2c3d', checkout: '/w/scratch' }] };
+    assert.deepEqual(q.poll(chat), want);
+    assert.deepEqual(q.poll(chat), want, 'resent');
+
+    assert.deepEqual(q.poll(chat, { ff_done: [{ id, outcome: 'ff', head: 'a1b2c3d' }] }), { wakes: [] });
+    const row = new WakeRepo(store).getFf(id);
+    assert.deepEqual([row?.outcome, row?.done_head, row?.done_at], ['ff', 'a1b2c3d', clock.now()]);
+  });
+
+  it('waits while no chat is in the project; another account\'s ff_done is ignored', () => {
+    const { root } = running('owner', P);
+    const id = q.requestFf(ff(root));
+    const theirs = attach('second', P);
+    assert.deepEqual(q.poll(theirs, { ff_done: [{ id, outcome: 'dirty' }] }), { wakes: [] });
+    assert.equal(new WakeRepo(store).getFf(id)?.done_at, null);
+    assert.equal(q.poll(attach('owner', P)).ff_requests?.length, 1);
+  });
+});

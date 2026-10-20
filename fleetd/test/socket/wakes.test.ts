@@ -1,0 +1,134 @@
+// F1 on the socket: poll_wakes with acks and ff_done (STEP-4-PLAN §2.2, §3 F1; G67, G68, G88;
+// DESIGN §11 channel 1). Through the real SocketServer (test/helpers/socket-client.ts's harness).
+//
+// Seams, src/socket/handlers/wakes.ts:
+//   import type { BuiltinDeps, BuiltinSpec } from '../protocol.ts';
+//   import { WakeQueue, type PollReply } from '../../wakes/queue.ts';
+//   export interface PollWakesReq { ack?: number[]; ff_done?: { id: number; outcome: FfOutcome; head?: string }[] }
+//   export function pollWakesCall(deps: BuiltinDeps): BuiltinSpec<PollWakesReq, PollReply>;
+// and in src/socket/server.ts the builtin list becomes [attachCall(deps), detachCall(deps),
+// pollWakesCall(deps)] (pollCall and handlers/poll.ts go; poll_wakes stays a built-in, envelope
+// true, acting false).
+//
+// Pins:
+// - pollWakesCall reads no dep while it builds the spec (the first test passes `{}`); deps are used
+//   only inside the handler.
+// - The body (envelope aside) is strict: `ack` an array of positive integers, `ff_done` an array of
+//   { id: positive integer, outcome: one of FF_OUTCOMES, head?: string } (strict too); anything else
+//   is 400 bad_request; a refused poll acks nothing and is not a poll (last_poll_at unchanged).
+//   Both fields are optional.
+// - The handler sets last_poll_at = now (the liveness signal, as before), then answers
+//   WakeQueue.poll(attachment, body) (test/wakes/queue.test.ts pins its rules).
+// - Ack is by account and idempotent (ruling accepted 2026-10-20): an unknown, foreign (another
+//   account's) or already-acked id is 200, ignored.
+// - The reply: { wakes: { id, kind: 'digest', text, roots }[], ff_requests?: { id, project, target,
+//   head, checkout }[] }, ff_requests absent when empty (G88: `ff` is not a wake kind).
+
+import { describe, it, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+
+import { pollWakesCall } from '../../src/socket/handlers/wakes.ts';
+import { WakeQueue } from '../../src/wakes/queue.ts';
+import { WakeRepo } from '../../src/store/wakes.ts';
+import { PEERS, closeAll, startTestServer, type Harness, type Reply } from '../helpers/socket-client.ts';
+import type { PeerCred } from '../../src/socket/protocol.ts';
+import { seedPipeline, seedTask } from '../helpers/store.ts';
+
+afterEach(closeAll);
+
+const P = 'local/afward/scratch';
+
+/** A harness, an owner chat attached in P, and a running task of an owner pipeline in P. */
+async function setup(): Promise<{ h: Harness; chat: string; root: number; task: number }> {
+  const h = await startTestServer();
+  const root = seedPipeline(h.store, { account: 'owner', project: P });
+  const task = seedTask(h.store, root, { node: 'implement', state: 'running' });
+  const chat = await h.attach({ cwd: join(h.root, 'work', 'scratch') });
+  return { h, chat, root, task };
+}
+
+function poll(h: Harness, attachment: string, body: Record<string, unknown> = {}, peer: PeerCred = PEERS.owner): Promise<Reply> {
+  return h.call('poll_wakes', { attachment, ...body }, peer);
+}
+
+describe('poll_wakes (F1)', () => {
+  it('is the built-in poll_wakes: envelope, not acting', () => {
+    const spec = pollWakesCall({} as never);
+    assert.equal(spec.name, 'poll_wakes');
+    assert.equal(spec.envelope, true);
+    assert.equal(spec.acting, false);
+  });
+
+  it('delivers a digest wake, resends it until acked, and still counts as a poll', async () => {
+    const { h, chat, root, task } = await setup();
+    h.store.tasks.setState(task, 'done');
+    h.clock.advance(700);
+
+    const r1 = await poll(h, chat);
+    assert.equal(r1.status, 200, r1.text);
+    const wakes = r1.json.data.wakes;
+    assert.equal(wakes.length, 1);
+    assert.equal(wakes[0].kind, 'digest');
+    assert.deepEqual(wakes[0].roots, [root]);
+    assert.match(wakes[0].text, /done/);
+    assert.equal('ff_requests' in r1.json.data, false);
+    assert.equal(h.store.attachments.get(chat)?.last_poll_at, h.clock.now());
+
+    assert.deepEqual((await poll(h, chat)).json.data.wakes, wakes, 'unacked: resent');
+    const r3 = await poll(h, chat, { ack: [wakes[0].id] });
+    assert.deepEqual(r3.json, { ok: true, data: { wakes: [] } });
+  });
+
+  it('ignores unknown and foreign acks', async () => {
+    const { h, chat } = await setup();
+    const repo = new WakeRepo(h.store);
+    const theirs = repo.addWake({ account: 'second', project: P, text: 'not yours', roots: [1] });
+    const r = await poll(h, chat, { ack: [4242, theirs] });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(r.json.data, { wakes: [] });
+    assert.equal(repo.get(theirs)?.acked_at, null, 'the other account\'s wake is untouched');
+  });
+
+  it('refuses a malformed body with 400 and acks nothing', async () => {
+    const { h, chat, task } = await setup();
+    h.store.tasks.setState(task, 'done');
+    const [w] = (await poll(h, chat)).json.data.wakes;
+    const polledAt = h.clock.now();
+    h.clock.advance(500);
+    const bad: Record<string, unknown>[] = [
+      { ack: ['1'] }, { ack: [0] }, { ack: [1.5] }, { ack: 3 }, { ack: [w.id], extra: true },
+      { ack: [w.id], ff_done: [{ id: 1, outcome: 'bogus' }] }, { ack: [w.id], ff_done: [{ outcome: 'ff' }] },
+      { ack: [w.id], ff_done: [{ id: 1, outcome: 'ff', head: 5 }] }, { ack: [w.id], ff_done: [{ id: 1, outcome: 'ff', more: 1 }] },
+    ];
+    for (const body of bad) {
+      const r = await poll(h, chat, body);
+      assert.equal(r.status, 400, `${JSON.stringify(body)} → ${r.status} ${r.text}`);
+      assert.equal(r.json?.error?.code, 'bad_request');
+    }
+    assert.equal(new WakeRepo(h.store).get(w.id)?.acked_at, null, 'nothing acked');
+    assert.equal(h.store.attachments.get(chat)?.last_poll_at, polledAt, 'a refused poll is not a poll');
+  });
+
+  it('carries fast-forward requests beside the wakes until ff_done reports them', async () => {
+    const { h, chat, root } = await setup();
+    const checkout = join(h.root, 'work', 'scratch');
+    const id = new WakeQueue(h.store).requestFf({ account: 'owner', project: P, root, target: 'main', head: 'a1b2c3d', checkout });
+
+    const r1 = await poll(h, chat);
+    assert.deepEqual(r1.json.data, { wakes: [], ff_requests: [{ id, project: P, target: 'main', head: 'a1b2c3d', checkout }] });
+    const r2 = await poll(h, chat, { ff_done: [{ id, outcome: 'not-checked-out-moved', head: 'a1b2c3d' }] });
+    assert.equal(r2.status, 200, r2.text);
+    assert.deepEqual(r2.json.data, { wakes: [] });
+    assert.equal(new WakeRepo(h.store).getFf(id)?.outcome, 'not-checked-out-moved');
+  });
+
+  it('never gives one account\'s wakes to the other\'s chat', async () => {
+    const { h, task } = await setup();
+    const theirs = await h.attach({ account: 'second', cwd: join(h.root, 'work', 'scratch') }, PEERS.second);
+    h.store.tasks.setState(task, 'failed', 'boom');
+    const r = await poll(h, theirs, {}, PEERS.second);
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(r.json.data, { wakes: [] });
+  });
+});
