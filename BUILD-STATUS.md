@@ -38,7 +38,7 @@ Per sub-item of STEP-1-PLAN.md §3: plan subagent if needed → test-writer → 
 
 - **Commits:** one per scaffold or plan, one per passed review (tests, then implementation), one after the orchestrator's final review. Tests and implementation each start from a clean tree. Parallel sub-items share the checkout and touch disjoint files; the orchestrator commits each by path (`git add <paths>`), never `git add -A` or `git commit -a` (other writers share the tree).
 - **Try:** one fix plus one review. Tests and implementation each get 3 tries. After the 3rd failed review, a Fable subagent (`model: fable`) judges and proposes a fix; then exactly one more fix and review. If it still fails, that is a block: record every detail here and stop for the owner.
-- **Final review:** the orchestrator may send back once (one fix plus one normal review). Comment/doc cleanup and one-line fixes the orchestrator does itself.
+- **Final review:** the orchestrator may send back once (one fix plus one normal review). If that review fails, the item continues on its implementation try budget (3 tries, then Fable). Comment/doc cleanup and one-line fixes the orchestrator does itself.
 - **Reviewers** are fresh subagents that did not write the code.
 - **Local models** (ESA MCP): swaps allowed freely. `scaffold` = Flash-Next, faster, more context, one slot, ~21 s load. `implement` = Qwen3.8-27B, slightly stronger at code, two slots, ~7 s load. Jobs start from a commit: commit first. Review `esa/<job>` with `git diff`, then run the result's cleanup command. Who does each sub-item: STEP-1-PLAN.md §5.
 - **A local fix to uncommitted work:** snapshot the files onto a throwaway branch without touching the build branch or the index (`GIT_INDEX_FILE=<tmp> git read-tree HEAD && git add <paths> && git commit-tree $(git write-tree) -p HEAD` → `git branch -f wip/<item>`), delegate with `base: wip/<item>`, take the files back with `git checkout esa/<job> -- <paths>`, then delete both branches.
@@ -61,8 +61,8 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 3b | **done** (36c85c3; final review: no changes) | tests 1, impl 1 | check-then-write outside tx; inconsistent unknown-id handling; fixed |
 | 4b | **done** (ca71bb4; final review: cancel in one tx) | tests 0, impl 0 | |
 | 4c | tests writing | 0 | |
-| 2b | tests passed (c3e4bbb, try 2); implementing | tests 1 | duplicated 4a's `by` rule; ruling: 4a owns template rules |
-| 4a | tests passed (ec3573e, try 2); impl (local) running | tests 1 | seam mismatch with 2b; ruling: whole-set `validateTemplates` |
+| 2b | impl committed (a3d1055); final-review send-back failed review → impl try 2 | tests 1, impl 1 | symlink leak (fixed); last-good templates not re-validated (fixing) |
+| 4a | **done** (6caa136; final review: real order regression test) | tests 1, impl 1 | order-dependent cascade; a test contradicted its header (ruled for the header) |
 | 5a | tests passed (955c75c, try 2); bash/keys (Claude) in review; classify/paths (local) running | tests 1 | arithmetic-expansion bypass; grey scope-key laundering; open `fleet_*` prefix |
 | 5b | **done** (013e892; final review: missing artifact dir, trailing slash) | tests 1, impl 0 | |
 | 3a | **done** (3dc08ef; final review: no changes) | tests 1, impl 1 | `asks.scope` missed `type`, fixed |
@@ -84,6 +84,8 @@ Ignore j-7c68d7's speed: the GPU was shared with another 100k+ session at the ti
 | j-6e3a2a | implement | 5b citations (168 lines) | ~4.5 min, ran alongside j-e40fd4 (2 slots) | success, 24/24; passed review first time | Edge cases only (missing artifact dir threw; trailing slash), fixed in final review. |
 | j-f165eb, j-af0e55, j-83bece, j-2936b8 | implement | 3b: 11 repos from typed stubs, 2–3 files per job, 4 jobs at once on 2 slots | ~7 min wall for all four | all success, 1 session each; 105/105 store tests on merge; failed review try 1 | Check-then-write outside tx in 5 methods; unknown-id handling differed per job (no shared rule in the brief: brief gap). Fixed by one Claude pass. |
 | j-9b05c7 | implement | 4b state machine + setState wiring | ~2.5 min | success, 268/268; passed review first time | Only a nit (cancel not in one tx). |
+| j-3713f6 | implement | 4a validate + registry (292 lines) | ~13 min, 2 sessions | success, 64/64; failed review try 1 | Cascade exemption shaped to pass one test that contradicted its own header (test-fitting): model + test. |
+| j-4bf044 | implement | 4a cascade fix from `wip/` | ~2 min | success; passed review | Its new order test didn't exercise the bug (orchestrator added one that does). |
 
 MCP / ESA notes so far:
 - `job_status` long-polls only 50 s. Every poll costs the orchestrator a full context resend. Waiting with a background shell loop on `<cwd>/.esa/jobs/<job>/result.json` works and costs nothing until it fires. A blocking `wait_jobs([ids])`, or a completion notification, would avoid the workaround.
