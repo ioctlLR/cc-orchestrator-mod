@@ -2,16 +2,31 @@
 
 ## For humans
 
-What changed: 2026-10-20 14:25 -05:00. Handoff to a new session (context). Since 12:35, 20 sub-items were built and reviewed on `build/step-2`; one (2a, the git runner) is blocked and needs you.
-Human section checked: 2026-10-20 14:25 -05:00
+What changed: 2026-10-20 18:15 -05:00. You ruled on 2a (unblocked) and on the flagged proposals; nothing was built in this session.
+Human section checked: 2026-10-20 18:15 -05:00
 
 **Read this first**
 
 - Done today: step 2's 0a–0e, 1a, 1b, 1d, 3a, 3b, 8a, 9a; step 4's 4a, 4b, L1, F1–F4. Every one went through test review, implementation review and a final review.
-- **Needs you: 2a is blocked** (the git runner and `fleet project add`). Its tests failed review four times; a Fable judge redesigned the approach (G98: fleetd checks every repo's git config before running git) and the last review found one more key that must be allowed. The fix is small and written up under "2a block" below. Say "fix 2a as proposed" to unblock it. Most of step 2's remaining work (2b, 2c, 1c, 5a, 5b, 6a–6d, 7a–7c, 8b, 9b) waits on it.
+- **2a is unblocked** (the git runner and `fleet project add`). You ruled at 18:15 (table below), and 2a resumes with the fix under "2a block". Most of step 2's remaining work (2b, 2c, 1c, 5a, 5b, 6a–6d, 7a–7c, 8b, 9b) waits on it.
 - Security fixes found in review worth knowing: a FIFO artifact could hang fleetd; the egress proxy's refused log was unbounded; a symlinked sandbox bind could expose the host root (fixed in fleetd; ESA has the same gap, ask R21 below); repo git config could run code (G98).
-- New proposals for you are G73–G105 under "Proposed design-doc changes" (agent detail). The ones that change behaviour you'd notice: G73 (a failed model load keeps its swap record), G97 (a failed issue raise should escalate), G101 (the status band's unseen count has no source), G104 (parcels over ~760 KiB can't be sent through the socket yet), and the 4b note (a refused attach is invisible to the band).
+- Proposals G73–G105 are under "Proposed design-doc changes" (agent detail). You ruled on the ones flagged for you (table below); the rest follow their proposals.
 - Where DESIGN.md is silent, the build follows STEP-1-PLAN.md §7's proposals (G1–G35) and the rulings recorded here.
+
+### Your rulings (2026-10-20 18:15 -05:00)
+
+| Item | Ruling |
+|---|---|
+| 2a allowlist (G98) | Allow `receive.denynonfastforwards` only as `true` and `core.sharedrepository` only as `1`; any other value is refused |
+| Force-push to `fleet` | Keep git's protection: nobody force-pushes to `fleet`; rewritten history goes on a new branch (now in DESIGN §2b) |
+| sha256 repos | Allowed: `extensions.objectformat` only as sha1 or sha256, `core.repositoryformatversion` only as 0 or 1, no other `extensions.*` key |
+| G73 | Confirmed: a failed model load ends its swap record, keeping who was held |
+| G97 | A failed issue raise escalates instead of being lost |
+| G101 | `status` returns an unseen count without marking anything seen |
+| G104 | Big parcels go up in chunks (built later) |
+| Bundle bomb | Parcel import gets a disk cap |
+| 4b refused attach | The band gets a "refused" state (step 6) |
+| The six rulings below | Confirmed |
 
 ### Rulings to check
 
@@ -30,7 +45,7 @@ Human section checked: 2026-10-20 14:25 -05:00
 |---|---|
 | 1, fleetd core | built, except 7c (needs the router key) |
 | 0, checks needing nothing | the `SO_PEERCRED` check is done (SPIKE.md §8); the others are next |
-| 2 | on `build/step-2`: 0a–0e, 1a, 1b, 1d, 3a, 3b, 8a, 9a done; 2a blocked (needs you); the rest waits on 2a or on item 4's setup-token |
+| 2 | on `build/step-2`: 0a–0e, 1a, 1b, 1d, 3a, 3b, 8a, 9a done; 2a ruled, resuming; the rest waits on 2a or on item 4's setup-token |
 | 4 | on `build/step-2`: 4a, 4b, L1, F1–F4 done; 4c–4g next (4f's end-to-end test waits on 2a) |
 
 ### Asks for ESA (raise them when convenient; nothing here blocks the build)
@@ -58,12 +73,13 @@ STEP-2-PLAN.md §3 0f has the detail. Building uses the stopgaps the plan names.
 
 ## Agent detail
 
-### 2a block (2026-10-20): needs the owner
+### 2a block (2026-10-20): ruled by the owner at 18:15, resume it
 
-The process allows one fix and one review after the Fable ruling; that review failed, so 2a stops here. The test files are uncommitted in the tree (fleetd/test/git/*.ts, fleetd/test/cli/project-add.test.ts, fleetd/test/helpers/git-repo.ts, the edit to fleetd/test/daemon/paths.test.ts).
-- What failed (verified on git 2.53): G98's allowlist omits `receive.denyNonFastforwards`, which `git init --bare --shared=group` (DESIGN §2b's clone) always writes, so a correct runner refuses its own clone (project-add.test.ts:253-264, :284; run.test.ts:560-571). Also: the plant rows all plant before the first `git()` call, so a runner that checks the config once per git dir and caches passes (run.test.ts:541-557).
-- Proposed fix (small): allow `receive.denynonfastforwards` in G98 and in both tests' allowlists; add it and `core.sharedRepository=1` to the clean-allowlist case; in the plant table run one clean command on the same env before planting, then assert the refusal.
-- Gaps found with it: with `denyNonFastforwards` the owner cannot force-push to `fleet` after rewriting history (probably wanted: it protects fleet's merges; DESIGN §2b should say so); a sha256 checkout needs `extensions.objectformat` and `repositoryformatversion=1` (allow them, or `project add` refuses sha256); 2b must start branches from local refs or pass `--no-track` (`worktree add -b` from a remote-tracking ref writes `branch.<n>.*`).
+The process allowed one fix and one review after the Fable ruling; that review failed, so 2a stopped for the owner. The test files are uncommitted in the tree (fleetd/test/git/*.ts, fleetd/test/cli/project-add.test.ts, fleetd/test/helpers/git-repo.ts, the edit to fleetd/test/daemon/paths.test.ts).
+- What failed (verified on git 2.53, re-verified 18:15): G98's allowlist omitted `receive.denyNonFastforwards`, which `git init --bare --shared=group` (DESIGN §2b's clone) always writes beside `core.sharedrepository=1`, so a correct runner refuses its own clone (project-add.test.ts:253-264, :284; run.test.ts:560-571). Also: the plant rows all plant before the first `git()` call, so a runner that checks the config once per git dir and caches passes (run.test.ts:541-557).
+- Fix to apply (the rulings are in G98 and the human table): both tests' allowlists take the value-pinned keys; the clean-allowlist case adds `receive.denynonfastforwards=true` and `core.sharedrepository=1`; add refusal rows for `receive.denynonfastforwards=false`, `core.sharedrepository=0`, `extensions.worktreeconfig=true` and `extensions.objectformat=sha512`; add a sha256 clone case (`git init --object-format=sha256` writes `extensions.objectformat=sha256` and `core.repositoryformatversion=1`) that `project add` accepts; in the plant table run one clean command on the same env before planting, then assert the refusal. Pinned values compare the literal fleetd wrote (`git config --list` shows the stored spelling, e.g. `yes` for a hand-written true, which is refused).
+- How it resumes: the owner's ruling resets 2a's budget to one fix plus one review of the tests (the try counter row says so), then the normal implementer path.
+- Still open for 2b: start branches from local refs or pass `--no-track` (`worktree add -b` from a remote-tracking ref writes `branch.<n>.*`, outside the allowlist).
 - Waiting on 2a: 2b → 2c → 7a, 6a, 6c, 6d and the rest of the git path.
 
 ### Handoff (2026-10-20 14:25 -05:00): read this first
@@ -73,7 +89,7 @@ The process allows one fix and one review after the Fable ruling; that review fa
 - Lessons: arm a separate `esa-wait` per local job (a watcher on two jobs exits on the first, and the other's finish goes unnoticed); never `git add <dir>` where another item has uncommitted edits (4b's commit swept in F3's fake-fleetd edit); local jobs on `mod/` lack the gitignored engine types, so take only their `.ts` files; run the full fleetd suite now and then (`cd fleetd && npm test`): the only failures should be items in flight.
 - State at handoff:
   - Done (committed): see Try counters.
-  - **2a blocked** (see "2a block"): its test files are uncommitted in the tree, plus the 2a edit in `fleetd/test/daemon/paths.test.ts` (3 failing pins until 2a's src exists). Don't commit them until the owner rules.
+  - **2a ruled at 18:15, resume it** (see "2a block"): its test files are uncommitted in the tree, plus the 2a edit in `fleetd/test/daemon/paths.test.ts` (3 failing pins until 2a's src exists). Apply the fix there, review, then commit.
   - **F3**: done (see Try counters); the four parcel calls answer 404 until main.ts wires them with 2a's git runner. (Old note, superseded:) `fleetd/src/socket/handlers/parcels.ts` comes from local job j-9cd604 (asked a question about protocol.ts; answered "the orchestrator wires it"); `parcel-import.ts` and the wiring (the four parcel names removed from LATER_CALLS, `listed` in protocol.test.ts, the fake fleetd; unwired calls answer 404 until main.ts wires them after 2a) come from a Claude implementer that was still running. If either hasn't landed: collect j-9cd604 with `git checkout esa/j-9cd604 -- fleetd/src/socket/handlers/parcels.ts` and its cleanup command, then run `fleetd/test/socket/parcel*.test.ts`; write parcel-import.ts and the wiring per the test header if missing; then implementation review → final review → commit.
   - Next, unblocked by nothing from the owner: step 4's 4c, 4d, 4e, 4g test-writers (4f's unit tests too; its end-to-end waits on 2a). A writer brief for mod items was in the old scratchpad: "read STEP-4-PLAN + BUILD-STATUS rulings; use plugin-authoring; reuse client/socket.ts call() and fixtures/fake-fleetd.ts; one test file each under mod/hooks/client/; claude plugin test mod". 4c registers its tools before the attach (4b review). 4e must retype L1's `Wake` (G88) and extend the fake's poll_wakes (F1 review note). Also the step-0 checks that need nothing (STEP-2-PLAN digest).
   - Blocked on 2a: 2b → 2c → 7a, 6a (also needs 3b, done), 1c (needs 2b), then 5a/5b, 6b–6d, 7b/7c, 8b, 8c, 9b.
@@ -142,7 +158,7 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 0b | **done** (tests 3 tries + a Fable ruling; impl 0; joined 0e: store.artifacts, key on Ports, raise dedupe) | tests 3, impl 0 | store.test.ts pinned v1; settle/follow-up tx; ruling: `tries` = times issued; raiseIssue dedupe on `key` joins after 0b (needs v2's column) |
 | 0c/0d | 0c **done**; 0d **done** (impl 0; final review: only children spawned past the card join are cancelled) (impl 3 tries: midSwap, restart adoption, tx; outage = a missed /status poll via `missedPoll()`, not stored state); 0d waits for 0b (both edit src/templates) | tests 1 | ruling: a failed load ends its row (model_loaded null), never deleted (overturns 7b); adopted rows give no EWMA sample; a kept-only delta after QA keeps the QA pipeline |
 | 0e | **done** (final review: write-side size cap, tasks dir 0750 whatever the umask) | tests 1, impl 1 | FIFO artifact could hang fleetd (O_NONBLOCK); no size cap; join with 0b: `store.artifacts`, `key?` on Ports, StoreIssues dedupe on key | ruling: artifact files 0640, dirs 0750 (DESIGN §2b: only secrets 0600) |
-| 2a | **BLOCKED for the owner** (tests: 3 tries, a Fable ruling (G98), the final fix, and a failed final review; see "2a block" below) | tests 4 | `~/.netrc` and `~/.config/git/ignore` leaked via inherited HOME; repo `credential.helper`; ruling: no-flag default is `fleet`'s home, refuse without a `fleet` user |
+| 2a | **owner ruled 18:15; resume** with one fix plus one review of the tests (tests: 3 tries, a Fable ruling (G98), the final fix, and a failed final review before the ruling; see "2a block" above) | tests 4 | `~/.netrc` and `~/.config/git/ignore` leaked via inherited HOME; repo `credential.helper`; ruling: no-flag default is `fleet`'s home, refuse without a `fleet` user |
 | 3a | **done** (impl 1 fix: key cap, timers, Teredo, dial fallback; final send-back: live-tunnel cap, in-flight DNS slots) | tests 1, impl 1 | ruling: also block NAT64, 6to4, 198.18/15, 192.0.0/24, fec0::/10 |
 | 8a | **done** (tests 2 fixes; impl 3 tries + a Fable ruling, R1–R10 in helpers.ts; fuzzed 500k inputs) | tests 2, impl 4 | STEP-2-PLAN §2.7 is stale: `by: number|null`, `kind`, the extra SchedInput fields | current model = in-flight, else resident with ready work; loadMs tie-break; split by rule |
 | 9a | **done** (data passed re-review; two test nits by the orchestrator) | data 1 | spec routing didn't fit planJoinRelease; qa ran build and ci; fact-gatherer lacked Write |
@@ -200,7 +216,7 @@ MCP / ESA notes so far:
 STEP-1-PLAN.md §7, G1–G31 (building on the proposed defaults). G31 is the config defaults no doc gives (aged-ask threshold, retention, parcel caps, n-gram loop settings, ...).
 
 From step 2's test reviews (2026-10-20; numbered after STEP-4-PLAN's G72):
-- G73 (0c, overturns 7b): a failed model load ends its swap row with `model_loaded` null instead of leaving no row, so the scheduler's held/waiting record of the load survives.
+- G73 (0c, overturns 7b): a failed model load ends its swap row with `model_loaded` null instead of leaving no row, so the scheduler's held/waiting record of the load survives. **Confirmed by the owner 2026-10-20 18:15** (7b wrote rows only at a finished swap, so a failed load had none; step 2 opens rows at the first loading poll, and deleting one would lose held/waiting). Readers treating rows as residency changes skip `model_loaded` null.
 - G74 (0c): on restart the pre-swap set is rebuilt from `model_left` alone; on a GPU with two models a co-resident model can read as new. Accepted loss.
 - G75 (3a): refused egress is persisted by the daemon as JSONL under `<state>/egress/` (3a only exposes a `log` callback); built in 9b.
 - G76 (2a): no `filter.*`, `diff.*.textconv` or `merge.*.driver` key ever enters a clone's config; LFS repos show workers pointer files (gap).
@@ -228,24 +244,24 @@ From step 2's test reviews (2026-10-20; numbered after STEP-4-PLAN's G72):
 - STEP-2-PLAN §2.2/§3 1b are stale: `resultTools({review})` replaces the `RESULT_TOOLS` constant; `buildDelegate`'s input adds `profiles`, `prompt`, `skills`. §2.2's LeasePool sketch gains `wanted()`, `waiting()`, `facts()`, `granted`/`released` and the `{esa, clock}` constructor.
 - G96 (1a review, for 1c): a `router` ending while the polls stay good (a model crash-looping behind a healthy /router) causes replacements that use no attempt, each followed by a 15 s down blip; cap repeated router endings per attempt while the monitor is up.
 - Ruling (1a): ESA caches the router key on its first good read, so a wrong key persists until fleetd restarts; the auth issue text says `fleet router-key set` then restart fleetd (as DESIGN §8's rotation). No `router-key set` signal.
-- G97 (0b review, for the owner): `raiseIssue` swallows store errors (0e's pin "logged, not thrown"), so the outbox marks a failed raise 'done' and the issue is lost. Proposed: rethrow, so a failed raise settles 'failed' and escalates.
+- G97 (0b review, for the owner): `raiseIssue` swallows store errors (0e's pin "logged, not thrown"), so the outbox marks a failed raise 'done' and the issue is lost. Proposed: rethrow, so a failed raise settles 'failed' and escalates. **Accepted by the owner 2026-10-20 18:15.**
 - For 5a (0b review): the `deliver-answer` op has no question id and the answer's own tx closes the question, so §2.4's "check the question is still open" can't detect a duplicate; 5a dedupes on `key`.
-- G98 (2a, amends G43; Fable ruling after three failed reviews): a `-c` denylist cannot hold (no env skips `$GIT_DIR/config`; per-protocol keys beat `-c protocol.allow=never`; `safe.directory` is void with one uid). Before every command fleetd's `git()` runs `git config --show-origin --list -z` and refuses any entry not from the command line, `<state>/gitconfig` or the repo's common `config`, and any key outside what fleetd writes (`core.{repositoryformatversion,filemode,bare,logallrefupdates,sharedrepository,ignorecase,symlinks,precomposeunicode}`, `remote.<n>.{url,fetch,pushurl}` with an https GitHub or absolute-path url). The `-c` set (hooksPath, fsmonitor, protocol allow-list, submodule settings) stays as depth. `project add` never runs `git()` on the owner's checkout: the clone fetches from the checkout path.
+- G98 (2a, amends G43; Fable ruling after three failed reviews): a `-c` denylist cannot hold (no env skips `$GIT_DIR/config`; per-protocol keys beat `-c protocol.allow=never`; `safe.directory` is void with one uid). Before every command fleetd's `git()` runs `git config --show-origin --list -z` and refuses any entry not from the command line, `<state>/gitconfig` or the repo's common `config`, and any key outside what fleetd writes (`core.{filemode,bare,logallrefupdates,ignorecase,symlinks,precomposeunicode}`, `remote.<n>.{url,fetch,pushurl}` with an https GitHub or absolute-path url; value-pinned, owner's ruling 2026-10-20 18:15: `core.sharedrepository` = `1`, `receive.denynonfastforwards` = `true`, `core.repositoryformatversion` ∈ {`0`,`1`}, `extensions.objectformat` ∈ {`sha1`,`sha256`}, and no other `extensions.*` key, since e.g. `extensions.worktreeconfig` makes git read per-worktree config files). The `-c` set (hooksPath, fsmonitor, protocol allow-list, submodule settings) stays as depth. `project add` never runs `git()` on the owner's checkout: the clone fetches from the checkout path.
 - For 2b/2c (2a review and Fable probe, git 2.53): under the full `-c` set only `add -A` on an already-tracked gitlink whose nested tree changed runs the nested repo's `filter.*.clean` (status/diff/commit/write-tree do not). The gate lists gitlinks (`ls-files -s` mode 160000) and untracked dirs containing `.git` before `add -A`, excludes or `rm --cached`s them, and records a policy violation.
 - STEP-4-PLAN §2.2 is stale for 4b: `call($, options, name, body?)` (options passed in; module variables are lost on reload), never rejects; mod-side codes `unconfigured`, `unreachable`, `bad_response`; fleetd's codes pass through. Rulings: a reload clears a 426 stop; a reload reuses a live attachment for the same session id; recovery clears the status line; concurrent 410s share one re-attach.
 - Local jobs on `mod/` (L1): the engine-laid `mod/.claude-plugin/types/` is gitignored, so a job's worktree lacks it and the job invents stand-in types to run `tsc -p mod`; take only the `.ts` files and type-check in the main checkout.
 - G99 (F2 review): no plan item raises the completion issue (DESIGN §9: spec merged; a task or pipeline done, failed or cancelled), so `unseen` returns no completions until one does; producers import `UNSEEN_EVENT_KINDS`. Assign to step 2's close path (9b) and 8b.
 - G100 (F2 review, amends G66): a deferred digest wake is not "kept for fleet_unseen" (F2 reads only issue_events and parcels); digest acks and issue-chat delivery don't move the unseen cursor, so `unseen` may repeat news already delivered.
 - Rulings (F2): `unseen` returns at most 100 items (id order per source, merged by `at`, `{ items, more }`); only the newest unseen wait per issue; items carry the issue title.
-- G101 (F2 review): the mod's `status.unseen` (STEP-4-PLAN:116, the band) has no source: fleetd's `StatusRes` has no unseen count, and calling `unseen` moves the cursor. Proposed: `status` returns `unseen` from `SeenRepo.peek(account)` (capped at 100) plus `more`. STEP-4-PLAN:136's unseen reply also needs `title` and `more`.
+- G101 (F2 review): the mod's `status.unseen` (STEP-4-PLAN:116, the band) has no source: fleetd's `StatusRes` has no unseen count, and calling `unseen` moves the cursor. Proposed: `status` returns `unseen` from `SeenRepo.peek(account)` (capped at 100) plus `more`. STEP-4-PLAN:136's unseen reply also needs `title` and `more`. **Accepted by the owner 2026-10-20 18:15.**
 - Ruling (3b review): `paths.egressRun` is the egress proxy's socket dir, never inside socketDir or configDir; `egress` stays the refused-log dir (G75).
 - G102 (F1): digests never go to issue chats (narrows DESIGN §2's "anywhere"; §9 gives issue chats their own socket news); the plain renderer tells only changes into done, failed, dep-failed, cancelled, needs-input, needs-approval, escalated (narrows G65); acks are by account and idempotent; one wake cursor per (account, project), an unacked wake resent and holding its key; `ff_done` appends to the merge's issue without reopening it.
 - G103 (F1, for 5a): the issue-chat `poll_wakes` fallback (DESIGN §9) is 5a's ("delivery into a chat"); it adds a third reply key, absent when empty.
 - For 4e/4f (F1 review): L1's `Wake` type still has a `kind: 'ff'` variant (mod/hooks/lib/digest.ts, test/mod-lib/digest.test.ts): retype it as the digest shape only (G88). STEP-4-PLAN §2.2 sends `ff_done: {wake, …}` but F1's strict schema takes `{id, outcome, head?}`. 4b's fake fleetd answers `{ wakes: [] }` to every poll and validates no body: give it a copy of F1's strict schema, resends and `ff_requests`, checked by the sync test.
-- G104 (F3 review, for the owner): the socket's 1 MiB `MAX_BODY_BYTES` (protocol.ts:21) can't carry a file over ~760 KiB, so DESIGN §3's 50/100 MiB parcel caps are unreachable. Proposed: a staged chunk upload (≤512 KiB per call; `parcel_send` names the staged ids), keeping the body cap and the 30 s fetch limit.
+- G104 (F3 review, for the owner): the socket's 1 MiB `MAX_BODY_BYTES` (protocol.ts:21) can't carry a file over ~760 KiB, so DESIGN §3's 50/100 MiB parcel caps are unreachable. Proposed: a staged chunk upload (≤512 KiB per call; `parcel_send` names the staged ids), keeping the body cap and the 30 s fetch limit. **Accepted by the owner 2026-10-20 18:15**; not on the build path yet (assign with F3's follow-ups).
 - G105 (F3): at most one git item per parcel (narrows DESIGN's "git items"); `.git` is refused as an item name; imported files go under `parcel-<id>/`; import resolves the `parcel:<id>` arrival issue; import fetches with `transfer.fsckObjects=true` and a 60 s git timeout. Proposed for later: `parcel_read { parcel, item }` to show a file's contents without importing.
-- For the owner (4b review, for step 6's band): an attach refused by fleetd (403/400) leaves connection 'ok' and attachment null, so the band can't show it; proposed: a 'refused' connection state in the $.state contract.
-- For the owner (F3 review, beside G104): nothing caps a bundle's inflated size (a zlib or delta bomb within the file cap); only the 60 s timeout bounds it.
+- For the owner (4b review, for step 6's band): an attach refused by fleetd (403/400) leaves connection 'ok' and attachment null, so the band can't show it; proposed: a 'refused' connection state in the $.state contract. **Accepted by the owner 2026-10-20 18:15**, for step 6's band.
+- For the owner (F3 review, beside G104): nothing caps a bundle's inflated size (a zlib or delta bomb within the file cap); only the 60 s timeout bounds it. **Owner 2026-10-20 18:15: add a disk cap**: fetch into a staging dir and abort past a fixed limit (proposed: 10× the parcel file cap; G31 holds the config default), then clean up the staging dir.
 - For 2a (F3 review): a git runner writing to a child's stdin needs a `'error'` listener (EPIPE when git exits first).
 - Open for 4b's tests: register.test.ts answers no `http.fetch`; once 4b attaches, its tests must answer a minimal attach reply.
 - Ruling (4a): node:test files never live under `mod/` (`claude plugin test mod` loads every `*.test.ts` there); L1's tests are at the repo root under `test/mod-lib/`.
