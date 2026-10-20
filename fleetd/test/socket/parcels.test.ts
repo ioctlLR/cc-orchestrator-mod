@@ -26,7 +26,7 @@
 //   { kind:'text', text (min 1) } | { kind:'link', url: absolute http(s) URL, stored, never fetched }
 //   | { kind:'file', name, base64 } | { kind:'git', name, bundle_base64 }; strict objects (an unknown
 //   key → 400). base64 must be canonical standard base64, else 400. A name is a plain basename: not
-//   empty, no '/', no NUL, no newline (tabs, spaces and a leading '-' are fine), not '.', '..'
+//   empty, at most 255 UTF-8 bytes, no '/', no NUL, no newline (tabs, spaces and a leading '-' are fine), not '.', '..'
 //   or '.git' (any case); names unique within the parcel across file AND git items; at most one git item per parcel (import makes ONE branch from it).
 //   Each → 400.
 // - Recipient (G69): `to` matches an account's key or one of its `names`, case-insensitively. With
@@ -252,6 +252,22 @@ describe('parcel_send', () => {
     refused(await e.send({ note: 'n', items: [FULL[2]!] }), 500, 'internal');
     assert.equal(Number((e.h.store.db.prepare('SELECT COUNT(*) AS n FROM parcels').get() as { n: number }).n), 0);
     assert.deepEqual(e.h.store.issues.open(), []);
+  });
+
+  it('a name over 255 UTF-8 bytes is a 400 before any write; 255 bytes passes', async () => {
+    const e = await setup();
+    for (const name of ['n'.repeat(256), '\u00e9'.repeat(128)]) {
+      refused(await e.send({ note: 'n', items: [FULL[2]!, { kind: 'file', name, base64: b64('x') }] }), 400, 'bad_request', `${name.length} chars`);
+    }
+    assertNothingStored(e);
+    ok(await e.send({ note: 'n', items: [{ kind: 'file', name: `${'\u00e9'.repeat(127)}n`, base64: b64('x') }] }));
+  });
+
+  it('a failure after the files are written (the arrival issue) is a 500 that leaves no row and nothing on disk', async () => {
+    const e = await setup();
+    e.h.store.issues.raise = () => { throw new Error('raise failed'); };
+    refused(await e.send({ note: 'n', items: [FULL[2]!, FULL[3]!] }), 500, 'internal');
+    assertNothingStored(e);
   });
 
   it("raises one arrival issue per parcel for the recipient, naming only the sender", async () => {

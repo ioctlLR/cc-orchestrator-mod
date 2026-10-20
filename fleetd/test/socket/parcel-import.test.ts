@@ -35,7 +35,9 @@
 //   back as `target..branch`). Refused with 409, no parcel/<id> ref left behind, not marked
 //   imported: several heads, a head that is a tag (annotated or lightweight: import fetches only
 //   refs/heads/*, with --no-tags), prerequisites the clone lacks, a file that is no bundle, an fsck
-//   failure, and (with plain files) a bundle tree that already holds `parcel-<id>/`. Without a git
+//   failure, a head that is no commit, a head name holding any of `:*?[\^~`, whitespace or `..`
+//   (refused before any fetch: it goes into a refspec), and (with plain files) a bundle tree that
+//   already holds `parcel-<id>/`. Without a git
 //   item the base is the project's merge.json target branch head in the clone (no merge.json or
 //   no such branch: an orphan commit; not tested).
 // - Plain files: one commit on top of the base whose tree is the base's plus each file at
@@ -115,6 +117,7 @@ function testGit(calls: GitCall[], cwd: string, hold: { ms: number }) {
           if ((o.okCodes ?? [0]).includes(code ?? -1)) resolve({ stdout, code: code ?? -1 });
           else reject(new Error(`git ${args.join(' ')} exited ${code}: ${stderr}`));
         });
+        c.stdin.on('error', () => {});   // EPIPE when git exits before reading stdin
         c.stdin.end(o.input ?? '');
       });
     },
@@ -383,6 +386,34 @@ describe('parcel_import', () => {
       assert.equal(e.h.store.parcels.get(id)!.imported_at, null, `${what}: not imported`);
       assert.equal(issueState(e, id), 'open', `${what}: issue still open`);
     }
+  });
+
+  it("a bundle whose head is no usable branch name, or no commit, is a 409 (crafted headers)", async () => {
+    const e = await setup();
+    /** `b` with its one head line renamed to `ref` (the header is text up to the first blank line). */
+    const rehead = (b: Buffer, ref: string): Buffer => {
+      const end = b.indexOf('\n\n');
+      const lines = b.subarray(0, end).toString('utf8').split('\n');
+      lines[1] = `${lines[1]!.split(' ')[0]} ${ref}`;
+      return Buffer.concat([Buffer.from(lines.join('\n')), b.subarray(end)]);
+    };
+    const main = bundle(e, ['main']);
+    sh(e.poc.dir, ['tag', 'tree-tag', `${e.poc.head}^{tree}`]);
+    const before = snapshot(e);
+    // A head that would widen or redirect the fetch's refspec is refused before any fetch.
+    for (const ref of ['refs/heads/x:refs/heads/evil', 'refs/heads/a..b', 'refs/heads/*', 'refs/heads/a b', 'refs/heads/a~1']) {
+      const id = seed(e, { bundle: rehead(main, ref) });
+      const from = e.calls.length;
+      refused(await e.imp({ parcel: id, project: NESTED }), 409, 'conflict', ref);
+      assert.ok(!e.calls.slice(from).some((c) => c.args.includes('fetch')), `${ref}: no fetch`);
+      assert.deepEqual(snapshot(e), before, `${ref}: refs and config unchanged`);
+      assert.equal(e.h.store.parcels.get(id)!.imported_at, null, `${ref}: not imported`);
+    }
+    // A branch head that is a tree, not a commit.
+    const id = seed(e, { bundle: rehead(bundle(e, ['tree-tag']), 'refs/heads/tree') });
+    refused(await e.imp({ parcel: id, project: NESTED }), 409, 'conflict', 'a tree head');
+    assert.deepEqual(snapshot(e), before, 'a tree head: refs and config unchanged');
+    assert.equal(e.h.store.parcels.get(id)!.imported_at, null, 'a tree head: not imported');
   });
 
   it('overwrites a parcel/<id> ref left by an earlier failed run; a second import is a 409', async () => {

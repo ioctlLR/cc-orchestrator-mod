@@ -7,7 +7,7 @@ Human section checked: 2026-10-20 14:25 -05:00
 
 **Read this first**
 
-- Done today: step 2's 0a–0e, 1a, 1b, 1d, 3a, 3b, 8a, 9a; step 4's 4a, 4b, L1, F1, F2, F4. F3 (parcels) is finishing. Every one went through test review, implementation review and a final review.
+- Done today: step 2's 0a–0e, 1a, 1b, 1d, 3a, 3b, 8a, 9a; step 4's 4a, 4b, L1, F1–F4. Every one went through test review, implementation review and a final review.
 - **Needs you: 2a is blocked** (the git runner and `fleet project add`). Its tests failed review four times; a Fable judge redesigned the approach (G98: fleetd checks every repo's git config before running git) and the last review found one more key that must be allowed. The fix is small and written up under "2a block" below. Say "fix 2a as proposed" to unblock it. Most of step 2's remaining work (2b, 2c, 1c, 5a, 5b, 6a–6d, 7a–7c, 8b, 9b) waits on it.
 - Security fixes found in review worth knowing: a FIFO artifact could hang fleetd; the egress proxy's refused log was unbounded; a symlinked sandbox bind could expose the host root (fixed in fleetd; ESA has the same gap, ask R21 below); repo git config could run code (G98).
 - New proposals for you are G73–G105 under "Proposed design-doc changes" (agent detail). The ones that change behaviour you'd notice: G73 (a failed model load keeps its swap record), G97 (a failed issue raise should escalate), G101 (the status band's unseen count has no source), G104 (parcels over ~760 KiB can't be sent through the socket yet), and the 4b note (a refused attach is invisible to the band).
@@ -31,7 +31,7 @@ Human section checked: 2026-10-20 14:25 -05:00
 | 1, fleetd core | built, except 7c (needs the router key) |
 | 0, checks needing nothing | the `SO_PEERCRED` check is done (SPIKE.md §8); the others are next |
 | 2 | on `build/step-2`: 0a–0e, 1a, 1b, 1d, 3a, 3b, 8a, 9a done; 2a blocked (needs you); the rest waits on 2a or on item 4's setup-token |
-| 4 | on `build/step-2`: 4a, 4b, L1, F1, F2, F4 done; F3 finishing; 4c–4g next (4f's end-to-end test waits on 2a) |
+| 4 | on `build/step-2`: 4a, 4b, L1, F1–F4 done; 4c–4g next (4f's end-to-end test waits on 2a) |
 
 ### Asks for ESA (raise them when convenient; nothing here blocks the build)
 
@@ -74,7 +74,7 @@ The process allows one fix and one review after the Fable ruling; that review fa
 - State at handoff:
   - Done (committed): see Try counters.
   - **2a blocked** (see "2a block"): its test files are uncommitted in the tree, plus the 2a edit in `fleetd/test/daemon/paths.test.ts` (3 failing pins until 2a's src exists). Don't commit them until the owner rules.
-  - **F3** (parcels): tests committed (3213694). `fleetd/src/socket/handlers/parcels.ts` comes from local job j-9cd604 (asked a question about protocol.ts; answered "the orchestrator wires it"); `parcel-import.ts` and the wiring (the four parcel names removed from LATER_CALLS, `listed` in protocol.test.ts, the fake fleetd; unwired calls answer 404 until main.ts wires them after 2a) come from a Claude implementer that was still running. If either hasn't landed: collect j-9cd604 with `git checkout esa/j-9cd604 -- fleetd/src/socket/handlers/parcels.ts` and its cleanup command, then run `fleetd/test/socket/parcel*.test.ts`; write parcel-import.ts and the wiring per the test header if missing; then implementation review → final review → commit.
+  - **F3**: done (see Try counters); the four parcel calls answer 404 until main.ts wires them with 2a's git runner. (Old note, superseded:) `fleetd/src/socket/handlers/parcels.ts` comes from local job j-9cd604 (asked a question about protocol.ts; answered "the orchestrator wires it"); `parcel-import.ts` and the wiring (the four parcel names removed from LATER_CALLS, `listed` in protocol.test.ts, the fake fleetd; unwired calls answer 404 until main.ts wires them after 2a) come from a Claude implementer that was still running. If either hasn't landed: collect j-9cd604 with `git checkout esa/j-9cd604 -- fleetd/src/socket/handlers/parcels.ts` and its cleanup command, then run `fleetd/test/socket/parcel*.test.ts`; write parcel-import.ts and the wiring per the test header if missing; then implementation review → final review → commit.
   - Next, unblocked by nothing from the owner: step 4's 4c, 4d, 4e, 4g test-writers (4f's unit tests too; its end-to-end waits on 2a). A writer brief for mod items was in the old scratchpad: "read STEP-4-PLAN + BUILD-STATUS rulings; use plugin-authoring; reuse client/socket.ts call() and fixtures/fake-fleetd.ts; one test file each under mod/hooks/client/; claude plugin test mod". 4c registers its tools before the attach (4b review). 4e must retype L1's `Wake` (G88) and extend the fake's poll_wakes (F1 review note). Also the step-0 checks that need nothing (STEP-2-PLAN digest).
   - Blocked on 2a: 2b → 2c → 7a, 6a (also needs 3b, done), 1c (needs 2b), then 5a/5b, 6b–6d, 7b/7c, 8b, 8c, 9b.
 - ESA's repo has someone else's uncommitted work: never edit it. The vendored copy is 0475dfa (0a).
@@ -152,6 +152,7 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 1a | **done** (local j-6ddef6 config, j-ebf596 monitor; impl 1 fix: router reports never clear auth, polled auth re-arms the job set, key gate resets it; final: a job auth report yields to the key gate) | tests 0, impl 1 | open: a read in flight before an auth report can count toward clearing it |
 | 1b | **done** (local j-c9899d; impl 1 fix by the orchestrator: strict schemas, non-empty text, own-property lookups) | tests 0, impl 1 | empty `citations: []` is left to the gate's validator |
 | 3b | **done** (tests 1 fix; impl 0; final send-back: strict tail check, realpath'd binds, --new-session; orchestrator: a ro/rw source covering home throws) | tests 1, impl 1 | open: bwrap re-follows symlinks at mount (TOCTOU; `--bind-fd` would close it) for paths a worker can write; a home bind reached through a symlink mounts at its target |
+| F3 | **done** (tests 2 fixes; send/list/read local j-9cd604, import Claude; impl 2 fixes: writes inside the rollback, 255-byte names, head-name and non-commit refusals, ParcelRepo methods, the test port's EPIPE) | tests 2, impl 2 | the four calls answer 404 until main.ts wires them after 2a |
 | F2 | **done** (tests 2 fixes; local j-66a1af, impl 0) | tests 2, impl 0 | open: each pull scans issue_events past the events cursor, which moves only when an item is returned (fine at household scale; move it to MAX(id) when `more` is false if it matters) |
 | F1 | **done** (impl 0; final send-back: PK-range poll query, IssueRepo.appendEvent, one-row wake_floor) | tests 0, impl 1 | |
 | L1 | **done** (local j-8e556c, j-9a68c7; impl 1 fix: schemas matched to fleetd's zod, safe integers) | tests 1, impl 1 | the mod refuses `rounds.__proto__`, which zod strips (harmless) | digest dropped the oldest wakes; porcelain fixtures not real; `-z`; tag named main |
@@ -244,5 +245,7 @@ From step 2's test reviews (2026-10-20; numbered after STEP-4-PLAN's G72):
 - G104 (F3 review, for the owner): the socket's 1 MiB `MAX_BODY_BYTES` (protocol.ts:21) can't carry a file over ~760 KiB, so DESIGN §3's 50/100 MiB parcel caps are unreachable. Proposed: a staged chunk upload (≤512 KiB per call; `parcel_send` names the staged ids), keeping the body cap and the 30 s fetch limit.
 - G105 (F3): at most one git item per parcel (narrows DESIGN's "git items"); `.git` is refused as an item name; imported files go under `parcel-<id>/`; import resolves the `parcel:<id>` arrival issue; import fetches with `transfer.fsckObjects=true` and a 60 s git timeout. Proposed for later: `parcel_read { parcel, item }` to show a file's contents without importing.
 - For the owner (4b review, for step 6's band): an attach refused by fleetd (403/400) leaves connection 'ok' and attachment null, so the band can't show it; proposed: a 'refused' connection state in the $.state contract.
+- For the owner (F3 review, beside G104): nothing caps a bundle's inflated size (a zlib or delta bomb within the file cap); only the 60 s timeout bounds it.
+- For 2a (F3 review): a git runner writing to a child's stdin needs a `'error'` listener (EPIPE when git exits first).
 - Open for 4b's tests: register.test.ts answers no `http.fetch`; once 4b attaches, its tests must answer a minimal attach reply.
 - Ruling (4a): node:test files never live under `mod/` (`claude plugin test mod` loads every `*.test.ts` there); L1's tests are at the repo root under `test/mod-lib/`.

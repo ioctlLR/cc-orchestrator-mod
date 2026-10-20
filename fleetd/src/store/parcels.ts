@@ -81,6 +81,29 @@ export class ParcelRepo {
     ).map(toParcel);
   }
 
+  /** The id the next create() gets when nothing else inserts first: MAX(id) + 1 (a rolled-back rowid is reused). */
+  nextId(): number {
+    return Number(row(this.store.db, 'SELECT COALESCE(MAX(id), 0) + 1 AS n FROM parcels')!.n);
+  }
+
+  /** Parcels sent to `account`, by id, each with its item count. */
+  inbox(account: AccountName): (ParcelRow & { item_count: number })[] {
+    return this.#box('recipient', account);
+  }
+
+  /** Parcels sent by `account`, by id, each with its item count. */
+  outbox(account: AccountName): (ParcelRow & { item_count: number })[] {
+    return this.#box('sender', account);
+  }
+
+  #box(col: 'recipient' | 'sender', account: AccountName): (ParcelRow & { item_count: number })[] {
+    return rows(this.store.db,
+      `SELECT p.*, (SELECT COUNT(*) FROM parcel_items i WHERE i.parcel = p.id) AS item_count
+       FROM parcels p WHERE p.${col} = ? ORDER BY p.id`,
+      account,
+    ).map((r) => ({ ...toParcel(r), item_count: Number(r.item_count) }));
+  }
+
   /** imported_at = now; throws on an unknown parcel and on one already imported. */
   markImported(id: number): void {
     const at = this.store.clock.now();
