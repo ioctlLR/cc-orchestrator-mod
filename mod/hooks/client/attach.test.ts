@@ -53,7 +53,7 @@
 // poll and a tool call is pinned in socket.test.ts (K10).
 import { test, expect, describe, mock, type Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { fakeFleetd, recordState, ok, down, reattach, protocol, type FakeFleetd, type StateLog } from './fixtures/fake-fleetd.ts'
+import { fakeFleetd, recordState, ok, down, reattach, protocol, err, type FakeFleetd, type StateLog } from './fixtures/fake-fleetd.ts'
 
 const SOCK = '/home/fleet/.cache/fleet/fleetd.sock'
 const CWD = '/home/owner/src/proj'
@@ -499,5 +499,69 @@ describe('no socket configured (U1, G64)', () => {
     expect(w.state.last('connection')).toMatchObject({ state: 'unconfigured' })
     expect(w.state.last('attachment') ?? null).toBeNull()
     expect(w.status.some(t => typeof t === 'string' && /socket/i.test(t))).toBe(true)
+  })
+})
+
+// Final review of 4b (orchestrator): items 1–4.
+describe('review follow-ups', () => {
+  test('a successful attach clears the status line, even with nothing in $.state to show a change (a refusal line from before a reload)', { options: CHAT }, async ($, on) => {
+    const w = world($, on, undefined, { seed: { attachment: null, connection: { state: 'ok' } } })
+    await w.start(START)
+    expect(w.fleetd.of('attach')).toHaveLength(1)
+    expect(w.status.length).toBeGreaterThan(0)
+    expect(lastStatus(w)).toBeUndefined()
+  })
+
+  test('an attach in flight at session.end starts no poll, and the attachment it made late is detached', { options: CHAT }, async ($, on) => {
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    let hold = false
+    // Holds attach's answer once armed (a matched hook, above the fake's).
+    on('http.fetch', { url: /\/v1\/attach$/ }, async ($, e, next) => {
+      if (hold) await held
+      return next(e)
+    })
+    const w = world($, on)
+    w.fleetd.setDown(true)
+    await w.start(START)                 // down: the retry timer runs
+    w.fleetd.setDown(false)
+    hold = true
+    await w.advance(30_000)              // a retry tick's attach is now out, held
+    expect(w.fleetd.attachments).toEqual([])
+    await w.end({ reason: 'prompt_input_exit', sessionId: 'sess-1', resume: { id: 'sess-1' } })
+    release()
+    for (let i = 0; i < 200; i++) await Promise.resolve()
+    await w.advance(INTERVAL * 4)
+    expect(w.fleetd.attachments).toEqual(['att-1'])
+    expect(w.fleetd.of('detach').map(att)).toEqual(['att-1'])
+    expect(w.fleetd.live.has('att-1')).toBe(false)
+    expect(w.fleetd.of('poll_wakes')).toEqual([])
+    expect(w.fleetd.of('attach').length).toBeLessThanOrEqual(1 + 1 + 30 / 5)
+    expect(w.state.last('attachment')).toBeNull()
+  })
+
+  test('a poll whose 410 re-attach is refused (403) stops polling: the refusal on the status line, a retry every 30 s', { options: CHAT }, async ($, on) => {
+    const w = world($, on)
+    await w.start(START)
+    const n = w.fleetd.requests.length
+    w.fleetd.queue('poll_wakes', reattach())
+    w.fleetd.answer('attach', err('forbidden_peer', 'account owner is not this uid'))
+    await w.advance(INTERVAL)
+    expect(w.fleetd.requests.slice(n).map(r => r.call)).toEqual(['poll_wakes', 'attach'])
+    expect(String(lastStatus(w))).toContain('account owner is not this uid')
+    expect(w.state.last('attachment')).toBeNull()
+    await w.advance(20_000)
+    expect(w.fleetd.requests.slice(n).map(r => r.call)).toEqual(['poll_wakes', 'attach'])
+    await w.advance(15_000)
+    expect(w.fleetd.requests.slice(n).map(r => r.call)).toEqual(['poll_wakes', 'attach', 'attach'])
+  })
+
+  test('a poll_interval_ms under a second polls once a second', { options: CHAT }, async ($, on) => {
+    const w = world($, on, { poll_interval_ms: 10 })
+    await w.start(START)
+    expect(w.state.last('attachment')).toMatchObject({ pollIntervalMs: 1_000 })
+    const atStart = w.fleetd.of('poll_wakes').length
+    await w.advance(5_500)
+    expect(w.fleetd.of('poll_wakes').length - atStart).toBe(5)
   })
 })

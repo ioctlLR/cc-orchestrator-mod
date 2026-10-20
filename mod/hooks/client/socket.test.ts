@@ -243,6 +243,17 @@ describe('an unreachable socket (K4, K9)', () => {
   })
 })
 
+describe('the unreachable message is the mod’s (review item 6)', () => {
+  test('it starts fleet:', async () => {
+    const t = fresh()
+    const f = fakeEngine([{ reject: 'connect ECONNREFUSED' }], t.attached(), t.sess)
+    const r = await call(f.$, OPTS, 'status', {})
+    expect(r.ok).toBe(false)
+    if (r.ok) return
+    expect(r.message.startsWith(`fleet: fleetd is not reachable at ${SOCK}`)).toBe(true)
+  })
+})
+
 describe('an answer that is not fleetd’s envelope (K5, K9)', () => {
   const bodies: [string, Http][] = [
     ['an HTML 502', { status: 502, ok: false, headers: { 'content-type': 'text/html' }, text: '<html><body>Bad Gateway</body></html>' }],
