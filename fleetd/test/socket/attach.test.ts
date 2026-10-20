@@ -5,7 +5,7 @@
 //
 // Pinned here (the plan is silent):
 // - attach's body: session_id a non-empty string; cwd an absolute path; account a configured
-//   account (another name → 400 bad_request); kind 'chat' or 'issue:<positive integer>', stored as
+//   account (another name → 400 bad_request) or absent (G62, attach-account.test.ts); kind 'chat' or 'issue:<positive integer>', stored as
 //   kind 'issue' with that issue number; protocol an integer. The protocol is checked first: a
 //   body whose `protocol` is an integer outside [MIN_CLIENT_PROTOCOL, PROTOCOL] is 426 `protocol`
 //   with `server_protocol: PROTOCOL` whatever else it holds or lacks (an older or newer client's
@@ -176,6 +176,7 @@ describe('attach', () => {
     ['no cwd', { cwd: undefined }],
     ['a relative cwd', { cwd: 'src/scratch' }],
     ['a ~ cwd', { cwd: '~/src/scratch' }],
+    // From fleetd's uid with kind chat: attach-account.test.ts's rule 4 (nothing resolves the account, G62).
     ['no account', { account: undefined }],
     ['an unknown account', { account: 'mallory' }],
     ['no kind', { kind: undefined }],

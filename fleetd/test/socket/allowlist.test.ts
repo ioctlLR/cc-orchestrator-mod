@@ -31,7 +31,8 @@
 //   body (400) checks:
 //   - peer.uid === fleetUid: may claim any configured account (an issue chat runs as `fleet` and
 //     attaches for its person). This wins over the next rule, so under --dev, where fleetUid is
-//     the owner's uid, the owner may attach for `second`.
+//     the owner's uid, the owner may attach for `second`. Narrowed by G62 (attach-account.test.ts):
+//     for kind issue:<n> with issue n in the store, the claim must be the issue's account.
 //   - else a uid authorizePeer accepts must claim that uid's account: another → 403
 //     `forbidden_peer`, no row.
 //   - else (neither an account's unix_user nor fleetd's uid) → 403 `forbidden_peer` with reason
