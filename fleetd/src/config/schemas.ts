@@ -200,7 +200,8 @@ export const EsaProfilesSchema = z.record(
 export const ProjectSchema = z.strictObject({
 	account: nonEmpty,
 	forge_remote: nonEmpty.optional(),
-	checkout: nonEmpty.optional(),
+	// Absolute: `fleet project add` stores the checkout's realpath (G33), so cwd → project is lexical.
+	checkout: nonEmpty.refine((p) => p.startsWith('/'), 'checkout must be an absolute path').optional(),
 });
 
 // ---- templates, shape only (§2.4 TemplateDef/NodeDef; semantics are 4a's validateTemplate) ----

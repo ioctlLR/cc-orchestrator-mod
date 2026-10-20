@@ -593,7 +593,12 @@ describe('projects (§12, §2b)', () => {
   it('accepts the fixture, typed as ProjectConfig without the path key', () => {
     const p: Omit<ProjectConfig, 'key'> = ProjectSchema.parse(project);
     assert.equal(p.account, 'owner');
-    assert.equal(p.checkout, '~/src/scratch');
+    assert.equal(p.checkout, '/home/owner/src/scratch');
+  });
+
+  it('a checkout must be absolute (G33)', () => {
+    rejects(ProjectSchema, { account: 'owner', checkout: '~/src/x' });
+    rejects(ProjectSchema, { account: 'owner', checkout: 'src/x' });
   });
 
   it('forge_remote and checkout are optional', () => {

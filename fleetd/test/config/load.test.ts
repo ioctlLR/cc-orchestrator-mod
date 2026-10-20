@@ -107,7 +107,7 @@ describe('loadConfig: the basic tree', () => {
     const p = cfg.projects.get('local/afward/scratch')!;
     assert.equal(p.key, 'local/afward/scratch');
     assert.equal(p.account, 'owner');
-    assert.equal(p.checkout, '~/src/scratch');
+    assert.equal(p.checkout, '/home/owner/src/scratch');
     assert.deepEqual(p.merge, basicJson('projects/local/afward/scratch.merge.json'));
   });
 
