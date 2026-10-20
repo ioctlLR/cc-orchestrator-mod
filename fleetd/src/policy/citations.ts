@@ -86,7 +86,7 @@ export function createCitationValidator(): CitationValidator {
         ? { ok: false, reason: 'citations are required for this tool and none were given' }
         : { ok: true, pinned: [] };
     }
-    const art = normalize(ctx.artifactDir);
+    const art = normalize(ctx.artifactDir).replace(/(.)\/+$/, '$1'); // no trailing separator
     let realArt: string | null = null;
     const pinned: CitationGroup[] = [];
     for (let gi = 0; gi < groups.length; gi++) {
@@ -107,9 +107,11 @@ export function createCitationValidator(): CitationValidator {
           const norm = normalize(p);
           if (norm !== art && !norm.startsWith(art + sep))
             return { ok: false, reason: `citation path "${p}" is outside the worktree and artifact dir` };
-          if (realArt === null) realArt = realpathSync(ctx.artifactDir);
           let real: string;
-          try { real = realpathSync(p); } catch {
+          try {
+            realArt ??= realpathSync(ctx.artifactDir);
+            real = realpathSync(p);
+          } catch {
             return { ok: false, reason: `citation path "${p}" is not a file in the artifact dir` };
           }
           if (real !== realArt && !real.startsWith(realArt + sep))
@@ -125,9 +127,9 @@ export function createCitationValidator(): CitationValidator {
           const norm = normalize(p);
           if (norm === '..' || norm.startsWith('../'))
             return { ok: false, reason: `citation path "${p}" is outside the worktree and artifact dir` };
-          if (ctx.tree.blob(p) === null)
+          if (ctx.tree.blob(norm) === null)
             return { ok: false, reason: `citation path "${p}" is not in the tree` };
-          lineCount = ctx.tree.lineCount(p);
+          lineCount = ctx.tree.lineCount(norm);
         }
         const rr = rangeReason(c, lineCount, p);
         if (rr !== null) return { ok: false, reason: rr };
