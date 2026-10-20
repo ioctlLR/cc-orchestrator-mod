@@ -216,3 +216,19 @@ test('the cut never splits a character: 2-byte, 3-byte and 4-byte (surrogate pai
   assert.ok(bytes(out.text) <= DIGEST_CAP_BYTES);
   assertCleanCut(out.text, '😀'.repeat(5000));
 });
+
+test('a cap smaller than the prefix plus the "more" line still delivers the oldest wake, cut to nothing', () => {
+  const out = formatDigestTurn([digest(2, 'second'), digest(1, 'first')], 5);
+  assert.ok(out);
+  assert.deepEqual(out.delivered, [1]);
+  assert.deepEqual(out.overflow, [2]);
+  assert.match(out.text, /^fleetd:/);
+  assert.ok(!out.text.includes('first') && !out.text.includes('second'), out.text);
+  assert.match(out.text, more(1));
+  const alone = formatDigestTurn([digest(1, 'first')], 5);
+  assert.ok(alone);
+  assert.deepEqual(alone.delivered, [1]);
+  assert.deepEqual(alone.overflow, []);
+  assert.match(alone.text, /^fleetd:/);
+  assert.ok(!alone.text.includes('first'));
+});

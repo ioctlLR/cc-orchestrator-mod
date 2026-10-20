@@ -179,3 +179,41 @@ test('parcel tools: box is in|out, send needs a note, git needs repo and ref', (
 
   assert.equal(validateToolInput('fleet_parcel_import', { parcel: 2, project: 'p' }), null);
 });
+
+test('fleet_assign schema: project, template, task are non-empty; rounds has only test, review, qa (non-negative integers)', () => {
+  const p = TOOL_SCHEMAS.fleet_assign!.properties;
+  for (const k of ['project', 'template', 'task']) assert.deepEqual(p[k], { type: 'string', minLength: 1 }, k);
+  assert.deepEqual(p.rounds, {
+    type: 'object',
+    properties: {
+      test: { type: 'integer', minimum: 0 },
+      review: { type: 'integer', minimum: 0 },
+      qa: { type: 'integer', minimum: 0 },
+    },
+    additionalProperties: false,
+  });
+});
+
+test('integers must be safe integers (zod 4 .int() refuses 2**53 and 1e300)', () => {
+  for (const v of [2 ** 53, 1e300, -(2 ** 53)]) {
+    assert.match(validateToolInput('fleet_cancel', { id: v }) ?? '', /id/, `id ${v}`);
+    assert.match(validateToolInput('fleet_assign', { task: 't', input: 'x', priority: v }) ?? '', /priority/, `priority ${v}`);
+    assert.match(validateToolInput('fleet_assign', { task: 't', input: 'x', rounds: { qa: v } }) ?? '', /qa/, `rounds.qa ${v}`);
+    assert.match(validateToolInput('fleet_assign', { task: 't', input: 'x', active_ms: v }) ?? '', /active_ms/, `active_ms ${v}`);
+  }
+  assert.equal(validateToolInput('fleet_cancel', { id: 2 ** 53 - 1 }), null);
+  assert.equal(validateToolInput('fleet_assign', { task: 't', input: 'x', priority: -(2 ** 53 - 1) }), null);
+});
+
+test('fleet_parcel_send: an unknown key in git is refused, naming it', () => {
+  assert.match(
+    validateToolInput('fleet_parcel_send', { note: 'n', git: { repo: '.', ref: 'main', sha: 'abc' } }) ?? '',
+    /sha/,
+  );
+});
+
+test('inherited Object members are unknown tools, not a TypeError', () => {
+  for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+    assert.match(validateToolInput(name, {}) ?? '', /unknown tool/, name);
+  }
+});
