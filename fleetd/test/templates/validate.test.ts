@@ -397,8 +397,56 @@ describe('validateTemplates: the whole set, the one validation path', () => {
     all.set('software-like', sw);
     const r = validateTemplates(all, AGENT_TYPES);
     assert.equal(r.accepted.has('software-like'), false);
-    assert.ok(r.accepted.has('spec-like'));
-    assertCode(reasons(r.errors).get('software-like')!, 'parent-spawn-node', 'spawn-qa');
+    // spec-like spawns software-like, which is rejected, so spec-like is rejected too.
+    assert.equal(r.accepted.has('spec-like'), false);
+    const m = reasons(r.errors);
+    assertCode(m.get('software-like')!, 'parent-spawn-node', 'spawn-qa');
+    assertCode(m.get('spec-like')!, 'spawn-template-missing', 'spawn-cards');
+  });
+
+  it('the result does not depend on the order the templates were inserted in', () => {
+    const defs = [...validSet()].filter(([n]) => n !== 'qa-like');   // spec-like and software-like cascade out
+    const byName = new Map(defs);
+    const orders = [
+      defs.map(([n]) => n),
+      [...defs.map(([n]) => n)].reverse(),
+      ['software-like', 'checked', 'linear', 'spec-like'],
+    ];
+    const results = orders.map((order) =>
+      validateTemplates(new Map(order.map((n) => [n, byName.get(n)!] as const)), AGENT_TYPES));
+    const first = results[0]!;
+    for (const r of results.slice(1)) {
+      assert.deepEqual(names(r.accepted), names(first.accepted));
+      assert.deepEqual(
+        r.errors.map((e) => [e.name, e.reason]).sort(),
+        first.errors.map((e) => [e.name, e.reason]).sort());
+    }
+  });
+
+  it('a parent chain cascades: B has an absent parent and spawns C; C\'s parent is B; both rejected', () => {
+    const all = validSet();
+    const b: TemplateDef = {
+      name: 'b', input: 'brief', workspace: 'git',
+      parent: { template: 'no-such-template', spawn_node: 'spawn-x' },
+      nodes: [
+        { id: 'list', function: 'produce', by: 'implementer', in: ['brief'], out: ['items[]'] },
+        { id: 'spawn-c', function: 'spawn', spawn: { template: 'c', over: 'items[]' } },
+        { id: 'join', function: 'join', join: 'spawn-c' },
+      ],
+    };
+    const c: TemplateDef = {
+      name: 'c', input: 'brief', workspace: 'git',
+      parent: { template: 'b', spawn_node: 'spawn-c' },
+      nodes: [{ id: 'p', function: 'produce', by: 'implementer', in: ['brief'], out: ['x'] }],
+    };
+    all.set('b', b);
+    all.set('c', c);
+    const r = validateTemplates(all, AGENT_TYPES);
+    assert.equal(r.accepted.has('b'), false);
+    assert.equal(r.accepted.has('c'), false);
+    const m = reasons(r.errors);
+    assertCode(m.get('b')!, 'parent-missing', 'no-such-template');
+    assertCode(m.get('c')!, 'parent-missing', 'b');
   });
 
   it('a by naming an agent type missing from agentTypes → those templates rejected (by-unknown)', () => {
