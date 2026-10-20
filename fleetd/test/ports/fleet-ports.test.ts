@@ -318,9 +318,11 @@ describe('StoreIssues (src/ports/issues.ts)', () => {
   });
 
   it('a store failure is logged, not thrown', () => {
+    // a valid issue (it has a root), so the failure is the closed store, not raise's own validation
+    const root = seedPipeline(store, { account: 'owner' });
     const issues = new StoreIssues({ store });
     store.close();
-    assert.doesNotThrow(() => issues.raiseIssue({ account: 'owner', kind: 'wait', title: 'waiting', text: 'w' }));
+    assert.doesNotThrow(() => issues.raiseIssue({ account: 'owner', kind: 'wait', root, title: 'waiting', text: 'w' }));
     store = memoryStore(); // afterEach closes it
   });
 });

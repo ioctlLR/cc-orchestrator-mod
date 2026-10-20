@@ -27,7 +27,9 @@
 //   clock's now() at the write. One row per (task, name): a rewrite replaces the row (§2.4
 //   "writeArtifact overwrites"; a re-issued effect leaves one row).
 // - File first, then row: a write that fails before the rename leaves the old file and the old
-//   row (or none) and no temp file. The file's mode is 0o600; missing directories are created.
+//   row (or none) and no temp file. Missing directories are created.
+// - Modes (DESIGN §2b: the owner reads fleet state through group `fleet`; only secrets stay 0600):
+//   the artifact file is 0o640 and the artifacts directory 0o750, whatever the umask.
 // - readArtifact reads the file only (no row needed: a worker's own writes into its rw-bound
 //   artifact dir are indexed by whoever records its handoff, not here). It never throws: an
 //   invalid name or task id, a missing file, a non-regular file, a symlink, or a file that is not
@@ -113,9 +115,10 @@ describe('artifactDir and artifactFile', () => {
     assert.equal(artifactFile(p, 12, 'step-2'), path.join(p.tasks, '12', 'artifacts', 'step-2.json'));
   });
 
-  it('artifactFile throws on a bad name or task id', () => {
+  it('artifactFile throws on a bad name or task id; artifactDir on a bad task id', () => {
     for (const name of BAD_NAMES) assert.throws(() => artifactFile(p, 12, name), Error, JSON.stringify(name));
     for (const id of BAD_IDS) assert.throws(() => artifactFile(p, id, 'brief'), Error, String(id));
+    for (const id of BAD_IDS) assert.throws(() => artifactDir(p, id), Error, String(id));
   });
 });
 
@@ -154,9 +157,10 @@ describe('DiskArtifacts: write and read', () => {
     assert.equal(r.created_at, T0 + 42);
   });
 
-  it('the file is mode 0600 and no temp file is left beside it', () => {
+  it('the file is mode 0640, its directory 0750, and no temp file is left beside it', () => {
     port.writeArtifact(row(5), 'brief', { text: 'x' });
-    assert.equal(fs.statSync(artifactFile(p, 5, 'brief')).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(artifactFile(p, 5, 'brief')).mode & 0o777, 0o640);
+    assert.equal(fs.statSync(artifactDir(p, 5)).mode & 0o777, 0o750);
     assert.deepEqual(fs.readdirSync(artifactDir(p, 5)), ['brief.json']);
   });
 
@@ -263,7 +267,7 @@ describe('DiskArtifacts: atomic writes', () => {
       clock.advance(9);
       assert.throws(() => port.writeArtifact(row(5), 'brief', { v: 2 }));
     } finally {
-      fs.chmodSync(dir, 0o700);
+      fs.chmodSync(dir, 0o750);
     }
     assert.deepEqual(port.readArtifact(row(5), 'brief'), { v: 1 });
     assert.deepEqual(fs.readdirSync(dir), ['brief.json']);
@@ -281,7 +285,7 @@ describe('DiskArtifacts: atomic writes', () => {
     try {
       assert.throws(() => port.writeArtifact(row(5), 'brief', { v: 1 }));
     } finally {
-      fs.chmodSync(dir, 0o700);
+      fs.chmodSync(dir, 0o750);
     }
     assert.deepEqual(fs.readdirSync(dir), []);
     assert.equal(rows(store).length, 0);
@@ -300,6 +304,7 @@ describe('DiskArtifacts: names and containment', () => {
       assert.equal(port.readArtifact(row(5), name), undefined, JSON.stringify(name));
     }
     assert.deepEqual(files(base), [], 'nothing was written anywhere');
+    assert.ok(!fs.existsSync(p.tasks), 'no directory was created before validation');
     assert.equal(rows(store).length, 0);
   });
 
@@ -309,6 +314,8 @@ describe('DiskArtifacts: names and containment', () => {
       assert.equal(port.readArtifact(row(id), 'brief'), undefined, String(id));
     }
     assert.deepEqual(files(base), []);
+    assert.ok(!fs.existsSync(p.tasks), 'no directory was created before validation (\'../x\' must not make <state>/x/artifacts)');
+    assert.ok(!fs.existsSync(path.join(base, 'state', 'x')));
     assert.equal(rows(store).length, 0);
   });
 

@@ -18,7 +18,9 @@
 //   later is allowed and does not break these tests.
 // - One row per (task, name): put on an existing (task, name) replaces bytes, sha256, path, kind
 //   and created_at in place and returns the same id (a re-issued writeArtifact after a crash, §2.4
-//   "writeArtifact overwrites", leaves one row). It is one statement or runs in store.tx().
+//   "writeArtifact overwrites", leaves one row). put runs in store.tx() as a SELECT of the
+//   (task, name) row, then an UPDATE of it or an INSERT: schema v1 has no unique index on
+//   (task, name), so an upsert statement cannot do it, and this item adds no migration.
 // - created_at is store.clock.now() at the latest put (the file it names was replaced then).
 // - `name` is stored as given ('cards[]' stays 'cards[]'); `path` is stored as given.
 // - forTask lists that task's rows by name; get of an unknown (task, name) is undefined.
