@@ -20,15 +20,20 @@
 //       clock: Clock;
 //       headerTimeoutMs?: number;                               // default 10_000
 //       maxHeaderBytes?: number;                                // default 16_384
+//       uid?: number;                                           // owner the egress dir must have; default process.getuid()
+//       onAccept?: (sandbox: string) => void;                   // test seam, see below
 //     });
 //     open(id: string, allow: string[]): Promise<{ socket: string; close(): Promise<string[]> }>;
 //   }
 //
 // Rules pinned here that DESIGN.md and the plan leave implicit (G48 fills the rest):
 //   - Socket: `<runDir>/egress/<id>.sock`. The egress dir (and any missing parent) is created; the egress
-//     dir is 0700 whatever the umask. An existing egress dir with any group or other bit, or not a
-//     directory, makes open() reject naming it, mode untouched. A stale socket at the path (its owner
-//     died) is unlinked and replaced; anything else at the path makes open() reject and is left alone.
+//     dir is 0700 whatever the umask. An existing egress dir with any group or other bit, not a
+//     directory, a symlink (to anything, a 0700 directory included; checked with lstat, never
+//     followed), or owned by a uid other than `uid` makes open() reject naming it, mode untouched and
+//     nothing created through it. A stale socket at the path (connecting to it is refused: its owner
+//     died) is unlinked and replaced; a live listener there (another process owns it) and anything
+//     else at the path make open() reject, and are left alone.
 //     A path over 107 bytes (sun_path) rejects with a message naming the limit. id is
 //     /^[A-Za-z0-9][A-Za-z0-9._-]*$/; anything else rejects. A second open() of a live id rejects.
 //     A bad allow entry rejects (parseAllow's error) and creates no socket.
@@ -47,20 +52,29 @@
 //     answer or a failed dial gets 502, is not a refusal (not logged, not in close()'s list).
 //   - A request line that is not `method SP target SP HTTP/1.0|HTTP/1.1` (CRLF-terminated) is 'malformed';
 //     a well-formed line with a method other than CONNECT is 'not-connect', whose
-//     key is an http:// or https:// absolute-URI's normalized "host:port" (default 80 / 443), else
-//     "(not-connect)". Malformed requests share "(malformed)", a TLS ClientHello sent straight at the
-//     proxy included.
+//     key is an http:// or https:// absolute-URI's normalized "host:port" (default 80 / 443; any
+//     userinfo dropped, never logged) when its host is a valid name or IP literal by allowlist.ts's
+//     rules, else "(not-connect)" with host '' and port 0. Malformed requests share "(malformed)", a TLS ClientHello sent
+//     straight at the proxy included, and log host '' and port 0: nothing from a malformed request is
+//     logged verbatim.
 //   - log() is called once per key per sandbox; close() returns that sandbox's keys in first-refusal
 //     order. close() stops listening, unlinks the socket, destroys every live connection and resolves
 //     promptly; calling it again resolves to the same list.
 //   - Header timeout: a connection that has not sent a full request head within headerTimeoutMs of being
 //     accepted (clock time; bytes that trickle in do not extend it) is closed and nothing is dialed. A
 //     head over maxHeaderBytes is answered 400/431 or closed without dialing.
+//   - Seams added for these tests (beyond §2.5's sketch): `uid` (the owner check, so a foreign-owned
+//     egress dir can be tested without root) and `onAccept`, called synchronously once per accepted
+//     connection with the sandbox id, after that connection's header timer is armed on `clock`, so a
+//     test can advance fake time knowing the timer exists instead of sleeping to win a race.
 
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync, chownSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 
@@ -135,6 +149,10 @@ interface Harness {
   dials: { address: string; port: number }[];
   up: Upstream;
   clock: Clock;
+  /** Sandbox ids passed to onAccept, in order. */
+  accepts: string[];
+  /** Resolves once onAccept has been called n times in all. */
+  accepted(n: number): Promise<void>;
 }
 
 const DNS: Record<string, string[]> = { [API]: [API_IP], [NPM]: [NPM_IP], [FILES]: [FILES_IP] };
@@ -147,18 +165,32 @@ async function harness(o: {
   up?: Upstream;
   dialPort?: number; // dial a different local port (e.g. a closed one)
   runDir?: string;
+  uid?: number;
 } = {}): Promise<Harness> {
   const up = o.up ?? (await upstream());
   const dns = o.dns ?? DNS;
   const logs: Refusal[] = [];
   const resolves: string[] = [];
   const dials: { address: string; port: number }[] = [];
+  const accepts: string[] = [];
+  let acceptWaiters: (() => void)[] = [];
+  const accepted = (n: number): Promise<void> => new Promise<void>((r) => {
+    const check = (): void => { if (accepts.length >= n) r(); else acceptWaiters.push(check); };
+    check();
+  });
   const clock = o.clock ?? new FakeClock(T0);
   const runDir = o.runDir ?? freshRun();
   const proxy = new EgressProxy({
     runDir,
     clock,
     log: (r) => logs.push(r),
+    onAccept: (sandbox) => {
+      accepts.push(sandbox);
+      const w = acceptWaiters;
+      acceptWaiters = [];
+      for (const f of w) f();
+    },
+    ...(o.uid !== undefined ? { uid: o.uid } : {}),
     resolve: async (host) => {
       resolves.push(host);
       const a = Object.hasOwn(dns, host) ? dns[host] : undefined;
@@ -174,7 +206,7 @@ async function harness(o: {
     ...(o.maxHeaderBytes !== undefined ? { maxHeaderBytes: o.maxHeaderBytes } : {}),
   });
   after(() => up.close());
-  return { proxy, runDir, logs, resolves, dials, up, clock };
+  return { proxy, runDir, logs, resolves, dials, up, clock, accepts, accepted };
 }
 
 async function openBox(h: Harness, id = 'sbx', allow = ALLOW): Promise<{ socket: string; close(): Promise<string[]> }> {
@@ -297,6 +329,48 @@ describe('open and close', () => {
     assert.equal(existsSync(path.join(h.runDir, 'egress', 'sbx.sock')), false);
   });
 
+  it('refuses a symlinked egress dir, even to a 0700 dir, creating nothing through it', async () => {
+    const h = await harness();
+    const target = path.join(ROOT, `t${++seq}`);
+    mkdirSync(target, { mode: 0o700 });
+    chmodSync(target, 0o700);
+    mkdirSync(h.runDir, { recursive: true });
+    const link = path.join(h.runDir, 'egress');
+    symlinkSync(target, link);
+    await assert.rejects(h.proxy.open('sbx', ALLOW), /egress/);
+    assert.ok(lstatSync(link).isSymbolicLink(), 'the link is left alone');
+    assert.deepEqual(readdirSync(target), [], 'no socket created through the link');
+    assert.equal(statSync(target).mode & 0o777, 0o700);
+  });
+
+  it('refuses an egress dir owned by another uid (the uid seam), leaving it alone', async () => {
+    const me = process.getuid!();
+    const runDir = freshRun();
+    const dir = path.join(runDir, 'egress');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
+    const h = await harness({ runDir, uid: me + 1 });
+    await assert.rejects(h.proxy.open('sbx', ALLOW), /egress/);
+    assert.deepEqual(readdirSync(dir), []);
+    assert.equal(statSync(dir).mode & 0o777, 0o700);
+    // The same dir is fine for its real owner, so the refusal above was the owner check.
+    const mine = await harness({ runDir, uid: me });
+    const box = await openBox(mine);
+    assert.ok(lstatSync(box.socket).isSocket());
+  });
+
+  it('refuses an egress dir chowned to another user (real ownership, default uid)',
+    { skip: process.getuid?.() !== 0 && 'needs root to chown' }, async () => {
+      const h = await harness();
+      const dir = path.join(h.runDir, 'egress');
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      chmodSync(dir, 0o700);
+      chownSync(dir, 65534, 65534);
+      await assert.rejects(h.proxy.open('sbx', ALLOW), /egress/);
+      assert.deepEqual(readdirSync(dir), []);
+      assert.equal(statSync(dir).uid, 65534);
+    });
+
   it('accepts an existing 0700 egress dir', async () => {
     const h = await harness();
     mkdirSync(path.join(h.runDir, 'egress'), { recursive: true, mode: 0o700 });
@@ -353,6 +427,24 @@ describe('open and close', () => {
     const box = await openBox(h);
     const c = await connectReq(h, box.socket, `${API}:443`);
     assert.equal((await c.head()).status, 200);
+  });
+
+  it('refuses when a live listener (another process) owns the socket path, and leaves it serving', async () => {
+    const h = await harness();
+    const dir = path.join(h.runDir, 'egress');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
+    const p = path.join(dir, 'sbx.sock');
+    const child = spawn(process.execPath, ['-e',
+      `require('net').createServer((s) => s.end('theirs')).listen(${JSON.stringify(p)}, () => process.stdout.write('up'))`]);
+    const exited = new Promise<void>((r) => child.once('exit', () => r()));
+    after(async () => { child.kill('SIGKILL'); await exited; });
+    await within(new Promise<void>((r) => child.stdout.once('data', () => r())), 5000, 'live listener');
+    await assert.rejects(h.proxy.open('sbx', ALLOW));
+    assert.ok(lstatSync(p).isSocket(), 'the socket is not unlinked');
+    const c = new Client(p);
+    await within(c.connected, 2000, 'the other process still answers');
+    await c.until(() => c.buf.toString('latin1') === 'theirs', 2000, 'its greeting');
   });
 
   it('refuses when a non-socket file sits at the path, and leaves it alone', async () => {
@@ -643,6 +735,10 @@ describe('refusals', () => {
     ['unique local', ['fd00::5']],
     ['v4-mapped loopback', ['::ffff:127.0.0.1']],
     ['CGNAT', ['100.64.1.1']],
+    ['benchmarking 198.18/15', ['198.18.0.1']],
+    ['NAT64 of a public address', ['64:ff9b::808:808']],
+    ['6to4 of a public address', ['2002:808:808::1']],
+    ['site-local fec0::/10', ['fec0::1']],
     ['public then loopback (rebinding)', [API_IP, '127.0.0.1']],
     ['loopback then public', ['127.0.0.1', API_IP]],
     ['a name, not an address', ['evil.example']],
@@ -693,6 +789,16 @@ describe('refusals', () => {
     [`OPTIONS * HTTP/1.1\r\nHost: ${API}\r\n\r\n`, '(not-connect)'],
     [`TRACE / HTTP/1.1\r\nHost: ${API}\r\n\r\n`, '(not-connect)'],
     [`DELETE http://evil.example/ HTTP/1.1\r\n\r\n`, 'evil.example:80'],
+    // userinfo is dropped from the key and never logged
+    [`GET http://u:SECRET@evil.example/ HTTP/1.1\r\n\r\n`, 'evil.example:80'],
+    [`GET https://SECRET@Evil.Example.:8443/x HTTP/1.1\r\n\r\n`, 'evil.example:8443'],
+    // an absolute URI whose host is not a valid name or IP literal
+    [`GET http://[zz/ HTTP/1.1\r\n\r\n`, '(not-connect)'],
+    [`GET http:///SECRET HTTP/1.1\r\n\r\n`, '(not-connect)'],
+    [`GET http://ev%41l..SECRET/ HTTP/1.1\r\n\r\n`, '(not-connect)'],
+    [`GET http://-SECRET-.example/ HTTP/1.1\r\n\r\n`, '(not-connect)'],
+    [`GET http://evil.example:99999/SECRET HTTP/1.1\r\n\r\n`, '(not-connect)'],
+    [`GET http://evil.example:SECRET/ HTTP/1.1\r\n\r\n`, '(not-connect)'],
   ];
   for (const [req, key] of notConnect) {
     it(`a plain proxy request is 403 'not-connect': ${JSON.stringify(req.split('\r\n')[0])}`, async () => {
@@ -701,6 +807,8 @@ describe('refusals', () => {
       await expectRefused(h, box.socket, req, [403]);
       assert.deepEqual(h.resolves, []);
       assert.deepEqual(h.logs.map((l) => [l.reason, l.key]), [['not-connect', key]]);
+      assert.ok(!JSON.stringify(h.logs).includes('SECRET'), JSON.stringify(h.logs));
+      if (key === '(not-connect)') assert.deepEqual(h.logs.map((l) => [l.host, l.port]), [['', 0]]);
     });
   }
 
@@ -758,8 +866,13 @@ describe('refusals', () => {
     it(`refused, nothing resolved or dialed: ${JSON.stringify(req.slice(0, 60))}`, async () => {
       const h = await harness();
       const box = await openBox(h);
-      await expectRefused(h, box.socket, req, [400, 403]);
+      const status = await expectRefused(h, box.socket, req, [400, 403]);
       assert.deepEqual(h.resolves, []);
+      // A 400 is 'malformed', logged under the shared key with nothing from the request.
+      if (status === 400) {
+        assert.deepEqual(h.logs.map((l) => [l.reason, l.key]), [['malformed', '(malformed)']]);
+        assert.deepEqual(h.logs.map((l) => [l.host, l.port]), [['', 0]]);
+      }
     });
   }
 
@@ -833,7 +946,7 @@ describe('slow clients and many connections', () => {
     const box = await openBox(h);
     const c = new Client(box.socket);
     await c.connected;
-    await sleep(50);
+    await within(h.accepted(1), 3000, 'accepted, header timer armed');
     await clock.advanceAsync(9_999);
     await sleep(50);
     assert.equal(c.isClosed, false);
@@ -848,7 +961,7 @@ describe('slow clients and many connections', () => {
     const box = await openBox(h);
     const c = new Client(box.socket);
     await c.connected;
-    await sleep(30);
+    await within(h.accepted(1), 3000, 'accepted, header timer armed');
     const req = `CONNECT ${API}:443 HTTP/1.1\r\n`;
     for (let i = 0; i < 9; i++) {
       c.write(req[i]!);
@@ -869,7 +982,7 @@ describe('slow clients and many connections', () => {
     const box = await openBox(h);
     const c = new Client(box.socket);
     await c.connected;
-    await sleep(30);
+    await within(h.accepted(1), 3000, 'accepted, header timer armed');
     await clock.advanceAsync(500);
     await within(c.closed, 3000, 'closed at 500 ms');
   });

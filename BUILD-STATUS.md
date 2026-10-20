@@ -138,6 +138,16 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 3a | **done** (3dc08ef; final review: no changes) | tests 1, impl 1 | `asks.scope` missed `type`, fixed |
 | 6a | **done** (e749d3c; final review: no changes) | impl 2 | addon truncated non-integer fds, fixed |
 | 7b | fixtures committed (22cdb24) | — | scaffold |
+| **Step 2** | | | |
+| 0a | tests: fix after review 1 | tests 1 | atomic swap untested; EXDEV across mounts; ruling: VENDORED `dirty` = the copy, plus `source_dirty` |
+| 0b | tests: fix after review 1 | tests 1 | store.test.ts pinned v1; settle/follow-up tx; ruling: `tries` = times issued; raiseIssue dedupe on `key` joins after 0b (needs v2's column) |
+| 0c/0d | tests: fix after review 1 | tests 1 | ruling: a failed load ends its row (model_loaded null), never deleted (overturns 7b); adopted rows give no EWMA sample; a kept-only delta after QA keeps the QA pipeline |
+| 0e | tests passed (8fb45e3, tightened c773ef2); implementing (Claude: FleetPorts; local: artifact stubs) | tests 1 | ruling: artifact files 0640, dirs 0750 (DESIGN §2b: only secrets 0600) |
+| 2a | tests: fix after review 1 | tests 1 | `~/.netrc` and `~/.config/git/ignore` leaked via inherited HOME; repo `credential.helper`; ruling: no-flag default is `fleet`'s home, refuse without a `fleet` user |
+| 3a | tests passed (de31f0b); tightening the [should] items | tests 1 | ruling: also block NAT64, 6to4, 198.18/15, 192.0.0/24, fec0::/10 |
+| 8a | tests: fix after review 1 | tests 1 | current model = in-flight, else resident with ready work; loadMs tie-break; split by rule |
+| 9a | data: re-review after fix 1 | data 1 | spec routing didn't fit planJoinRelease; qa ran build and ci; fact-gatherer lacked Write |
+| 4a, L1 | test-writers running | — | step 4 P0 |
 
 ### Local-model log (the owner wants an assessment at the end: output quality given the brief, MCP tool-design suggestions)
 
@@ -168,3 +178,13 @@ MCP / ESA notes so far:
 ### Proposed design-doc changes
 
 STEP-1-PLAN.md §7, G1–G31 (building on the proposed defaults). G31 is the config defaults no doc gives (aged-ask threshold, retention, parcel caps, n-gram loop settings, ...).
+
+From step 2's test reviews (2026-10-20; numbered after STEP-4-PLAN's G72):
+- G73 (0c, overturns 7b): a failed model load ends its swap row with `model_loaded` null instead of leaving no row, so the scheduler's held/waiting record of the load survives.
+- G74 (0c): on restart the pre-swap set is rebuilt from `model_left` alone; on a GPU with two models a co-resident model can read as new. Accepted loss.
+- G75 (3a): refused egress is persisted by the daemon as JSONL under `<state>/egress/` (3a only exposes a `log` callback); built in 9b.
+- G76 (2a): no `filter.*`, `diff.*.textconv` or `merge.*.driver` key ever enters a clone's config; LFS repos show workers pointer files (gap).
+- G77 (2a, amends G42): `fleet project add`'s no-flag defaults resolve the `fleet` user's home, never the invoker's; without a `fleet` user it refuses.
+- G78 (8a): `ModelView` has no field for where a model may be resident, so a swap conservatively holds work on every other model (including another GPU's).
+- G79 (9a): `bash_prefixes` for reviewer and qa-runner come from the project's test commands, not fixed npm/node lists; and a local type's `write` cannot yet be confined to its artifact dir.
+- G80 (0e): `cards` and `cards[]` share one file; `result` lists one artifact per file.

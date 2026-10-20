@@ -29,9 +29,12 @@
 //     (lowercase, no trailing dot); an IPv6 literal as "[addr]:port" lowercased; every malformed target
 //     shares the one key "(malformed)" so unique garbage cannot grow the log.
 //   - isBlockedAddress is true for anything that is not an IP address (fail closed) and for: 0.0.0.0/8,
-//     10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16, 224/4, 240/4 (with 255.255.255.255);
-//     ::, ::1, ::/96 (IPv4-compatible), fe80::/10, fc00::/7, ff00::/8, and ::ffff:a.b.c.d (in either
-//     text form) when the embedded IPv4 address is blocked.
+//     10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.0.0/24 (IETF protocol assignments),
+//     192.168/16, 198.18/15 (benchmarking), 224/4, 240/4 (with 255.255.255.255); ::, ::1, ::/96
+//     (IPv4-compatible), 64:ff9b::/96 and 64:ff9b:1::/48 (NAT64, whatever the embedded address),
+//     2002::/16 (all of 6to4, whatever the embedded address), fe80::/10, fec0::/10 (deprecated
+//     site-local), fc00::/7, ff00::/8, and ::ffff:0:0/96 (IPv4-mapped, in either text form) judged
+//     by its embedded IPv4 address alone.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -130,6 +133,8 @@ describe('Allowlist.check: refused', () => {
     ['[::1]:443', 'ip-literal', '[::1]:443'],
     ['[2606:4700::1]:443', 'ip-literal', '[2606:4700::1]:443'],
     ['[2606:4700::ABCD]:443', 'ip-literal', '[2606:4700::abcd]:443'],
+    // The key keeps the dotted tail: RFC 5952 §5 recommends the mixed notation for IPv4-mapped
+    // addresses, so this is the canonical text form, not "[::ffff:7f00:1]".
     ['[::ffff:127.0.0.1]:443', 'ip-literal', '[::ffff:127.0.0.1]:443'],
     // names getaddrinfo reads as addresses
     ['2130706433:443', 'ip-literal', '2130706433:443'],
@@ -220,6 +225,21 @@ describe('isBlockedAddress', () => {
     'fe80::1', 'FE80::1', 'febf::1', 'fc00::1', 'fd12:3456::1', 'ff02::1',
     '::ffff:127.0.0.1', '::ffff:7f00:1', '::FFFF:7F00:0001', '::ffff:10.0.0.1', '::ffff:169.254.169.254',
     '::ffff:192.168.1.1', '0:0:0:0:0:ffff:127.0.0.1',
+    // 192.0.0.0/24 and 198.18.0.0/15
+    '192.0.0.0', '192.0.0.1', '192.0.0.8', '192.0.0.170', '192.0.0.255',
+    '198.18.0.0', '198.18.0.1', '198.19.0.1', '198.19.255.255',
+    // IPv4-mapped, judged by the embedded address
+    '::ffff:100.64.0.1', '::ffff:192.0.0.1', '::ffff:198.18.0.1', '::ffff:c612:1', '::ffff:0.0.0.0',
+    '::ffff:224.0.0.1', '::ffff:255.255.255.255',
+    // NAT64 (well-known and local-use prefixes), whatever the embedded address
+    '64:ff9b::', '64:ff9b::7f00:1', '64:ff9b::127.0.0.1', '64:ff9b::8.8.8.8', '64:ff9b::808:808',
+    '64:FF9B::A00:1', '0064:ff9b:0000:0000:0000:0000:0808:0808',
+    '64:ff9b:1::', '64:ff9b:1::1', '64:ff9b:1::8.8.8.8', '64:ff9b:1:ffff:ffff:ffff:ffff:ffff',
+    // all of 6to4, whatever the embedded address
+    '2002::', '2002::1', '2002:7f00:1::1', '2002:808:808::1', '2002:a00:1::1', '2002:ffff:ffff::1',
+    '2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff',
+    // deprecated site-local fec0::/10
+    'fec0::', 'fec0::1', 'FEC0::1', 'fed0::1', 'feff:ffff::1',
     // not addresses at all: fail closed
     '', 'localhost', 'api.anthropic.com', '2130706433', '127.1', '1.2.3', '1.2.3.4.5', '256.1.1.1',
     '[::1]', 'fe80::1%eth0', ' 8.8.8.8',
@@ -232,7 +252,9 @@ describe('isBlockedAddress', () => {
     '8.8.8.8', '1.1.1.1', '93.184.216.34', '160.79.104.10', '9.255.255.255', '11.0.0.1', '100.63.255.255',
     '100.128.0.1', '126.255.255.255', '128.0.0.1', '169.253.0.1', '169.255.0.1', '172.15.255.255',
     '172.32.0.1', '192.167.255.255', '192.169.0.1', '223.255.255.255',
-    '2606:4700::1', '2a00:1450:4001::200e', '2607:6bc0::10', '::ffff:8.8.8.8', 'fec0::1', 'fbff::1',
+    '191.255.255.255', '192.0.1.1', '198.17.255.255', '198.20.0.1',
+    '2606:4700::1', '2a00:1450:4001::200e', '2607:6bc0::10', '::ffff:8.8.8.8', '::ffff:808:808',
+    '::ffff:160.79.104.10', '::ffff:198.20.0.1', '2003::1', '2001:4860:4860::8888', 'fbff::1',
   ];
   for (const a of open) {
     it(`does not block ${a}`, () => assert.equal(isBlockedAddress(a), false));
