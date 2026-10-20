@@ -1,13 +1,17 @@
 // Schema migrations for fleetd's SQLite store (STEP-1-PLAN.md §2.3, sub-item 3a).
-// migrate() is idempotent: it turns on foreign keys, opens the db in WAL mode, and
-// applies SCHEMA_V1 once, recording the version in PRAGMA user_version.
+// migrate() is idempotent: it turns on foreign keys, opens the db in WAL mode, and applies each
+// schema version the database lacks (SCHEMA_V1, then SCHEMA_V2: STEP-2-PLAN §3 0b) in one
+// transaction, recording the version in PRAGMA user_version. A version 1 database keeps its rows.
 
 import type { DatabaseSync } from 'node:sqlite';
 
-import { SCHEMA_V1 } from './schema.sql.ts';
+import { SCHEMA_V1, SCHEMA_V2 } from './schema.sql.ts';
 
 /** The schema version this build of fleetd writes (PRAGMA user_version). */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
+
+/** The DDL that takes a database from version i to i + 1, by index. */
+const STEPS: readonly string[] = [SCHEMA_V1, SCHEMA_V2];
 
 /** Current `PRAGMA user_version` of the database. */
 function userVersion(db: DatabaseSync): number {
@@ -24,8 +28,9 @@ export function migrate(db: DatabaseSync): void {
     db.exec('BEGIN IMMEDIATE;');
     try {
       // Re-check under the write lock: another process may have migrated meanwhile.
-      if (userVersion(db) < SCHEMA_VERSION) {
-        db.exec(SCHEMA_V1);
+      const from = userVersion(db);
+      if (from < SCHEMA_VERSION) {
+        for (let v = from; v < SCHEMA_VERSION; v++) db.exec(STEPS[v] as string);
         db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
       }
       db.exec('COMMIT;');

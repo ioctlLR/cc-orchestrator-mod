@@ -36,9 +36,9 @@ export class StepOnePorts implements Ports {
     return false; // no refs exist before step 2
   }
 
-  raiseIssue(i: IssueSpec): void {
+  raiseIssue(i: IssueSpec, key?: number): void {
     try {
-      const id = this.#store.issues.raise(i);
+      const id = this.#store.issues.raise(i, key);
       log('info', 'ports: issue raised', { issue: id, account: i.account, kind: i.kind, root: i.root });
     } catch (error) {
       log('error', 'ports: raiseIssue failed', { account: i.account, kind: i.kind, root: i.root, error });

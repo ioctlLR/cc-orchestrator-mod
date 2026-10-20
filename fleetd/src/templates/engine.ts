@@ -5,15 +5,25 @@
 //
 // Shape (§2.4 "Plans and effects"): every public mutator runs one store.tx. Inside it, deciders
 // (plain.ts, routing.ts, ladder.ts, delta.ts) turn an event into a Plan over a read-only View
-// and #apply carries out its ops in order, capturing each effect op with its task row. After the
-// commit, onAttemptEnded is called for every attempts row the transaction ended, then the effects
-// are issued in order; an async effect's follow-up plan is applied in a transaction of its own
-// when it resolves, and its failure escalates at fleetd (ruling 3). A throw inside the
-// transaction rolls it back and drops its effects; a synchronous effect that fails after the
-// commit is logged and the commit stands (step 2's outbox makes it durable). handle() and assign()
+// and #apply carries out its ops in order, writing each effect op to the outbox (an `effects` row,
+// pending) in that transaction. After the commit, onAttemptEnded is called for every attempts row
+// the transaction ended, then the effects are issued in order; an async effect's follow-up plan is
+// applied in a transaction of its own when it resolves, and its failure escalates at fleetd
+// (ruling 3). A throw inside the transaction rolls it back with its effect rows; an effect that
+// fails after the commit is settled 'failed' and the commit stands. handle() and assign()
 // never promote; promote() is the only queued → ready path, enters engine-run nodes (user,
 // external, spawn, join, the user rung) itself and settles dep-failed tasks, to a fixpoint.
 // assign() and promote() are synchronous and refuse async effects.
+//
+// The outbox (STEP-2-PLAN §2.4, §3 0b, G45; rules pinned in test/templates/outbox.test.ts): each
+// issue first counts itself (tries + 1, durable, outside any transaction), then calls the port
+// with the row id as its trailing `key`, the task row re-read by id. A sync effect is settled
+// 'done' after the port returns, 'failed' when it throws, and never retried. An async effect is
+// settled 'done' in the transaction that applies its follow-up (a follow-up that throws leaves it
+// pending), 'failed' with its escalation in one transaction when it rejects (no escalation for a
+// pipeline no longer open). resumeEffects() re-issues every pending row at start, in id order,
+// with its same key; a row issued EFFECT_MAX_TRIES times already is settled 'failed' and escalated
+// instead.
 //
 // Steering's chooseType (§5 lever 3, G25) is awaited outside the transaction: a transaction that
 // meets a choice it has no answer for throws NeedsChoice and rolls back; the engine awaits the
@@ -23,6 +33,7 @@ import type { FleetConfig, NodeDef, TemplateDef } from '../config/types.ts';
 import { TERMINAL, type AccountName, type AttemptFailure, type CitationGroup, type Decision, type Outcome,
   type ProjectKey, type RoundName, type Rung, type TaskId, type TaskState } from '../domain.ts';
 import type { PipelineRow, Rounds } from '../store/pipelines.ts';
+import type { EffectRow } from '../store/effects.ts';
 import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
 import type { Clock } from '../util/clock.ts';
@@ -81,11 +92,11 @@ export interface EngineDeps {
   onAttemptEnded?: (attempt: number) => void;
 }
 
-/** An effect op captured in the transaction with the row of the task it names, issued after the commit. */
-interface Effect { op: EffectOp; row: TaskRow | undefined }
+/** One transaction's working set: its config snapshot, effect rows (ids, queue order), ended attempt rows and steering answers. */
+interface Tx { cfg: FleetConfig; fx: number[]; ended: number[]; allowAsync: boolean; choices: Map<string, string> }
 
-/** One transaction's working set: its config snapshot, effect queue, ended attempt rows and steering answers. */
-interface Tx { cfg: FleetConfig; fx: Effect[]; ended: number[]; allowAsync: boolean; choices: Map<string, string> }
+/** How many times resumeEffects lets a pending effect be issued before it settles it 'failed' and escalates (ruling 4). */
+export const EFFECT_MAX_TRIES = 3;
 
 /** The per-pipeline task defaults, carried on the root container (max_attempts, budget, priority). */
 interface TaskDefaults { max_attempts: number; budget_active_ms: number; priority: number }
@@ -238,6 +249,29 @@ export class TemplateEngine {
     });
   }
 
+  /**
+   * At start, before the scheduler: re-issue every effect pending now, in id order, with its own
+   * key (§2.4); a row already issued EFFECT_MAX_TRIES times is settled 'failed' and escalated
+   * instead. Resolves once each row has been dealt with; never rejects, never stops at a failure.
+   */
+  async resumeEffects(): Promise<void> {
+    let pending: EffectRow[];
+    try {
+      pending = this.#store.effects.pending();
+    } catch (err) {
+      log('error', 'template engine: resumeEffects could not read the outbox', { err });
+      return;
+    }
+    for (const r of pending) {
+      try {
+        if (r.tries >= EFFECT_MAX_TRIES) await this.#capped(r);
+        else await this.#issue(r.id);
+      } catch (err) {
+        log('error', 'template engine: a resumed effect was left pending', { effect: r.id, op: r.op.op, err });
+      }
+    }
+  }
+
   /** For each of the task's `in` artifacts, the task holding it (the root for the template input). */
   inputs(task: TaskId): Record<string, TaskId> {
     const t = this.#task(task);
@@ -310,7 +344,7 @@ export class TemplateEngine {
     return { cfg: this.#config(), fx: [], ended: [], allowAsync, choices };
   }
 
-  /** One transaction, then its (synchronous) effects; a failed effect is logged and the result stands. */
+  /** One transaction, then its (synchronous) effects; a failed effect is settled 'failed' and the result stands. */
   #runSync<T>(fn: (tx: Tx) => T): T {
     const tx = this.#newTx(false);
     const result = this.#store.tx(() => {
@@ -319,12 +353,9 @@ export class TemplateEngine {
       return r;
     });
     this.#afterCommit(tx);
-    for (const e of tx.fx) {
-      try {
-        this.#issue(e);
-      } catch (err) {
-        this.#effectFailed(e, err);
-      }
+    for (const id of tx.fx) {
+      const rec = this.#count(id);
+      if (rec) this.#issueSync(rec);
     }
     return result;
   }
@@ -334,19 +365,7 @@ export class TemplateEngine {
     const tx = await this.#commitWithChoices(fn);
     this.#afterCommit(tx);
     let failed: unknown;
-    for (const e of tx.fx) {
-      let follow: Plan | undefined;
-      try {
-        follow = await this.#issue(e);
-      } catch (err) {
-        this.#effectFailed(e, err);
-        if (ASYNC_EFFECT_OPS.has(e.op.op)) failed = await this.#settle(this.#run((t) => this.#effectEscalation(t, e, err)), failed);
-        continue;
-      }
-      if (follow === undefined) continue;
-      const plan = follow;
-      failed = await this.#settle(this.#run((t) => this.#apply(t, plan)), failed);
-    }
+    for (const id of tx.fx) failed = await this.#settle(this.#issue(id), failed);
     if (failed !== undefined) throw failed;
   }
 
@@ -386,39 +405,111 @@ export class TemplateEngine {
     }
   }
 
-  #issue(e: Effect): Plan | undefined | Promise<Plan | undefined> {
-    const row = (): TaskRow => {
-      if (!e.row) throw new Error(`effect ${e.op.op} has no task row`);
-      return e.row;
-    };
-    switch (e.op.op) {
-      case 'raise-issue': this.#ports.raiseIssue(e.op.issue); return undefined;
-      case 'poll-external': this.#ports.pollExternal(row()); return undefined;
-      case 'stop': this.#ports.stopTask(row(), e.op.why); return undefined;
-      case 'write-artifact': this.#ports.writeArtifact(row(), e.op.name, e.op.value); return undefined;
-      case 'deliver-answer': this.#ports.deliverAnswer(row(), e.op.answer); return undefined;
+  /**
+   * Issue one effects row: count it, call its port, settle it. Rejects only when the transaction
+   * that settles an async effect (its follow-up, or its failure and escalation) throws: the row
+   * then stays pending for resumeEffects.
+   */
+  async #issue(id: number): Promise<void> {
+    const rec = this.#count(id);
+    if (!rec) return;
+    if (!ASYNC_EFFECT_OPS.has(rec.op.op)) {
+      this.#issueSync(rec);
+      return;
+    }
+    let plan: Plan;
+    try {
+      plan = await (this.#call(rec) as Promise<Plan>);
+    } catch (err) {
+      this.#effectFailed(rec, err);
+      const error = errorText(err);
+      await this.#run((t) => {
+        this.#store.effects.settle(rec.id, 'failed', error);
+        this.#effectEscalation(t, rec.op, error);
+      });
+      return;
+    }
+    await this.#run((t) => {
+      this.#store.effects.settle(rec.id, 'done');
+      this.#apply(t, plan);
+    });
+  }
+
+  /** A counted sync effect: the port call, then its settle ('failed' with the error when it threw). Never throws. */
+  #issueSync(rec: EffectRow): void {
+    try {
+      this.#call(rec);
+    } catch (err) {
+      this.#effectFailed(rec, err);
+      this.#trySettle(rec.id, 'failed', errorText(err));
+      return;
+    }
+    this.#trySettle(rec.id, 'done');
+  }
+
+  /** The issue counted durably (tries + 1, outside any transaction) before the port call; undefined when it could not be (not issued). */
+  #count(id: number): EffectRow | undefined {
+    try {
+      return this.#store.effects.issued(id);
+    } catch (err) {
+      log('error', 'template engine: an effect was not issued: its issue could not be counted', { effect: id, err });
+      return undefined;
+    }
+  }
+
+  #trySettle(id: number, state: 'done' | 'failed', error?: string): void {
+    try {
+      this.#store.effects.settle(id, state, error);
+    } catch (err) {
+      log('error', 'template engine: an effect could not be settled; it stays pending', { effect: id, state, err });
+    }
+  }
+
+  /** The port call, with the row id as `key` and the task row re-read by id; an async effect returns its follow-up plan. */
+  #call(rec: EffectRow): Promise<Plan> | undefined {
+    const op = rec.op;
+    const key = rec.id;
+    switch (op.op) {
+      case 'raise-issue': this.#ports.raiseIssue(op.issue, key); return undefined;
+      case 'poll-external': this.#ports.pollExternal(this.#task(op.task), key); return undefined;
+      case 'stop': this.#ports.stopTask(this.#task(op.task), op.why, key); return undefined;
+      case 'write-artifact': this.#ports.writeArtifact(this.#task(op.task), op.name, op.value, key); return undefined;
+      case 'deliver-answer': this.#ports.deliverAnswer(this.#task(op.task), op.answer, key); return undefined;
       case 'commit-gate': {
-        const t = row();
-        const then = e.op.then;
-        return this.#ports.commitGate(t).then(({ commit }): Plan => [{ op: 'set-last-gate', root: t.root, commit }, ...then]);
+        const t = this.#task(op.task);
+        const then = op.then;
+        return this.#ports.commitGate(t, key).then(({ commit }): Plan => [{ op: 'set-last-gate', root: t.root, commit }, ...then]);
       }
       case 'snapshot-reset': {
-        const then = e.op.then;
-        return this.#ports.snapshotAndReset(e.op.root, e.op.to).then((): Plan => then);
+        const then = op.then;
+        return this.#ports.snapshotAndReset(op.root, op.to, key).then((): Plan => then);
       }
     }
   }
 
-  #effectFailed(e: Effect, err: unknown): void {
-    log('error', 'template engine: an effect failed after its transaction committed', { op: e.op.op, task: e.row?.id, err });
+  #effectFailed(rec: EffectRow, err: unknown): void {
+    log('error', 'template engine: an effect failed after its transaction committed', { effect: rec.id, op: rec.op.op, task: rec.task, err });
   }
 
-  /** Ruling 3: a failed async effect escalates at fleetd on the task it was issued for; the rung's accept re-issues it. */
-  #effectEscalation(tx: Tx, e: Effect, err: unknown): void {
-    const op = e.op as Extract<EffectOp, { task: TaskId }>;
-    const t = this.#task(op.task);
-    if (this.#pipeline(t.root).row.state !== 'open') return;
-    const trigger = { kind: 'effect', effect: op.op, error: err instanceof Error ? err.message : String(err), op };
+  /** Ruling 4: a row issued EFFECT_MAX_TRIES times is not issued again; settled 'failed' with its escalation, in one transaction. */
+  async #capped(r: EffectRow): Promise<void> {
+    const error = `not issued again: issued ${r.tries} times (the cap is ${EFFECT_MAX_TRIES}) without settling`;
+    log('error', 'template engine: an effect reached the tries cap', { effect: r.id, op: r.op.op, task: r.task, tries: r.tries });
+    await this.#run((t) => {
+      this.#store.effects.settle(r.id, 'failed', error);
+      this.#effectEscalation(t, r.op, error);
+    });
+  }
+
+  /**
+   * Ruling 3: a failed effect escalates at fleetd on the task it was issued for; the rung's accept
+   * re-issues it (a new row). Nothing for an effect with no task, or whose pipeline is no longer open.
+   */
+  #effectEscalation(tx: Tx, op: EffectOp, error: string): void {
+    if (!('task' in op)) return;
+    const t = this.#store.tasks.get(op.task);
+    if (!t || this.#store.pipelines.get(t.root)?.state !== 'open') return;
+    const trigger = { kind: 'effect', effect: op.op, error, op };
     this.#applyOp(tx, { op: 'ladder-open', task: t.id, trigger, rung: landingRung(trigger) });
   }
 
@@ -429,7 +520,9 @@ export class TemplateEngine {
   #applyOp(tx: Tx, op: Op): void {
     if (isEffectOp(op)) {
       if (ASYNC_EFFECT_OPS.has(op.op) && !tx.allowAsync) throw new Error(`${op.op} is async: not allowed in assign or promote`);
-      tx.fx.push({ op, row: 'task' in op ? this.#task(op.task) : undefined });
+      const task = 'task' in op ? this.#task(op.task) : undefined;
+      const root = op.op === 'snapshot-reset' ? op.root : op.op === 'raise-issue' ? op.issue.root : task?.root;
+      tx.fx.push(this.#store.effects.add(op, task?.id, root));
       return;
     }
     switch (op.op) {
@@ -862,6 +955,10 @@ function roundLimits(cfg: FleetConfig, def: TemplateDef, req: Partial<Record<Rou
     }
   }
   return out;
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 function asRecord(v: unknown): Record<string, unknown> {

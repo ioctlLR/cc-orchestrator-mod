@@ -37,8 +37,8 @@
 //   resume. add() writes 0; the engine counts each issue before the port call
 //   (test/templates/outbox.test.ts). The repo method it uses for that is not pinned here.
 // - No foreign keys on effects are pinned (the tests use real task ids anyway).
-// - issue_events.effect is not written by IssueRepo in 0b (raiseIssue's dedupe on the effect id is
-//   the issues port's, 0e); only the column and its uniqueness are pinned.
+// - issue_events.effect is written by IssueRepo.raise(i, effect?), which dedupes on it in one tx
+//   (tested in test/ports/fleet-ports.test.ts); here only the column and its uniqueness are pinned.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';

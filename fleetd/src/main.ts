@@ -149,6 +149,14 @@ async function main(): Promise<number> {
     },
   });
   lc.register({
+    // STEP-2-PLAN §1 "The outbox" (0b): effects a previous process committed but did not settle are
+    // re-issued before anything can start work (the socket here; the scheduler when it lands). After
+    // the gate, since a follow-up may end an attempt (onAttemptEnded). Never rejects.
+    name: 'outbox',
+    start: () => engine.resumeEffects(),
+    stop: () => {},
+  });
+  lc.register({
     name: 'socket',
     start: async () => {
       const calls = buildCalls({

@@ -42,12 +42,22 @@ export class IssueRepo {
     this.store = store;
   }
 
-  /** Upsert by (account, root) or (account, standalone_key); exactly one of root / standalone_key or throw. See the test header for create/update/reopen rules. Returns the issue id. */
-  raise(i: RaiseIssue): number {
+  /**
+   * Upsert by (account, root) or (account, standalone_key); exactly one of root / standalone_key or
+   * throw. See the test header for create/update/reopen rules. Returns the issue id. `effect` is
+   * the outbox row the raise was issued for (0b, §2.4): when an issue_events row already carries
+   * it, the raise was made before (a re-issue after a crash) and changes nothing; its issue's id is
+   * returned.
+   */
+  raise(i: RaiseIssue, effect?: number): number {
     const hasRoot = i.root !== undefined;
     const hasKey = i.standalone_key !== undefined;
     if (hasRoot === hasKey) throw new Error('raise: exactly one of root and standalone_key is required');
     return this.store.tx(() => {
+      if (effect !== undefined) {
+        const done = row(this.store.db, 'SELECT issue FROM issue_events WHERE effect = ?', effect);
+        if (done) return done.issue as number;
+      }
       const at = this.store.clock.now();
       const existing = hasRoot
         ? row(this.store.db, 'SELECT id FROM issues WHERE account = ? AND root = ?', i.account, i.root as TaskId)
@@ -68,8 +78,8 @@ export class IssueRepo {
         );
         id = Number(r.lastInsertRowid);
       }
-      this.store.db.prepare('INSERT INTO issue_events (issue, at, kind, text) VALUES (?, ?, ?, ?)')
-        .run(id, at, i.kind, i.text);
+      this.store.db.prepare('INSERT INTO issue_events (issue, at, kind, text, effect) VALUES (?, ?, ?, ?, ?)')
+        .run(id, at, i.kind, i.text, effect ?? null);
       return id;
     });
   }

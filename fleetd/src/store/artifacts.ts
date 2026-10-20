@@ -2,7 +2,7 @@
 // §3 0e; §6 G47; DESIGN §8 Storage). The rules are pinned in the header of
 // test/store/artifacts.test.ts. Schema v1 has no unique index on (task, name), so put is a
 // select-then-update-or-insert in one transaction, as IssueRepo.raise is; created_at is the
-// clock at the latest put. Built as `new ArtifactRepo(store)`, not wired onto Store.
+// clock at the latest put. Reached as `store.artifacts` (0b); the tests also build it directly.
 
 import type { TaskId } from '../domain.ts';
 import type { Store } from './store.ts';

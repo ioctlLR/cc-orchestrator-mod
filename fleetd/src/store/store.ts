@@ -28,6 +28,8 @@ import { IssueRepo } from './issues.ts';
 import { EndpointRepo } from './endpoints.ts';
 import { ParcelRepo } from './parcels.ts';
 import { UsageRepo } from './usage.ts';
+import { EffectRepo } from './effects.ts';
+import { ArtifactRepo } from './artifacts.ts';
 
 export class Store {
   readonly db: DatabaseSync;
@@ -45,6 +47,8 @@ export class Store {
   readonly endpoints: EndpointRepo;
   readonly parcels: ParcelRepo;
   readonly usage: UsageRepo;
+  readonly effects: EffectRepo;
+  readonly artifacts: ArtifactRepo;
   private depth = 0;
 
   private constructor(db: DatabaseSync, clock: Clock) {
@@ -63,6 +67,8 @@ export class Store {
     this.endpoints = new EndpointRepo(this);
     this.parcels = new ParcelRepo(this);
     this.usage = new UsageRepo(this);
+    this.effects = new EffectRepo(this);
+    this.artifacts = new ArtifactRepo(this);
   }
 
   /** Open (creating if needed) and migrate a database; a file db runs in WAL mode (migrate sets it). */

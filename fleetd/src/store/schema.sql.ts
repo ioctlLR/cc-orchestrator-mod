@@ -378,3 +378,26 @@ CREATE INDEX attachments_account_project_poll ON attachments(account, project, l
 CREATE INDEX issues_account_state ON issues(account, state);
 CREATE INDEX observations_endpoint_at ON observations(endpoint, at);
 `;
+
+// SCHEMA_V2 (STEP-2-PLAN.md §2.4, §3 0b, G45): the effects outbox, and issue_events.effect (the
+// effect id a raise-issue was issued with, so a re-issued raise appends no second event). Run on a
+// version 1 database, fresh or upgraded alike: ADD COLUMN cannot carry UNIQUE, so a unique index
+// makes issue_events.effect unique (NULLs are distinct in SQLite: many events carry none).
+// effects and issue_events rows are append-only: ids are not AUTOINCREMENT, so deleting the highest
+// row would let its id be reused, and a raise keyed on it would be dropped as a duplicate.
+export const SCHEMA_V2: string = `
+CREATE TABLE effects (
+  id INTEGER PRIMARY KEY,
+  root INTEGER,
+  task INTEGER,
+  op TEXT NOT NULL,
+  state TEXT CHECK(state IN ('pending', 'done', 'failed')),
+  tries INTEGER DEFAULT 0,
+  error TEXT,
+  created_at INTEGER,
+  settled_at INTEGER
+);
+
+ALTER TABLE issue_events ADD COLUMN effect INTEGER;
+CREATE UNIQUE INDEX issue_events_effect ON issue_events(effect);
+`;

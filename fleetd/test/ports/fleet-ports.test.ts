@@ -317,6 +317,24 @@ describe('StoreIssues (src/ports/issues.ts)', () => {
     assert.equal(open[0]!.title, 'waiting');
   });
 
+  it('dedupes on the outbox key (0b, §2.4): a re-issued raise with the same key appends no second event', () => {
+    const root = seedPipeline(store, { account: 'owner' });
+    const issues = new StoreIssues({ store });
+    const spec = { account: 'owner', kind: 'wait', root, title: 'waiting', text: 'w' } as const;
+    issues.raiseIssue(spec, 7);
+    issues.raiseIssue({ ...spec, title: 'changed' }, 7); // the re-issue after a crash
+    const open = store.issues.open('owner');
+    assert.equal(open.length, 1);
+    assert.equal(open[0]!.title, 'waiting', 'the re-issue changed nothing');
+    assert.equal(store.issues.events(open[0]!.id).length, 1);
+    const ev = store.db.prepare('SELECT effect FROM issue_events').all().map((r) => ({ ...r }));
+    assert.deepEqual(ev, [{ effect: 7 }], 'the event carries the key');
+
+    issues.raiseIssue(spec, 8); // another effect on the same issue appends
+    issues.raiseIssue(spec); // and so does a raise with no key
+    assert.equal(store.issues.events(open[0]!.id).length, 3);
+  });
+
   it('a store failure is logged, not thrown', () => {
     // a valid issue (it has a root), so the failure is the closed store, not raise's own validation
     const root = seedPipeline(store, { account: 'owner' });

@@ -16,7 +16,7 @@ import path from 'node:path';
 
 import type { TaskId } from '../domain.ts';
 import type { Paths } from '../daemon/paths.ts';
-import { ArtifactRepo } from '../store/artifacts.ts';
+import type { ArtifactRepo } from '../store/artifacts.ts';
 import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
 import { atomicWrite } from '../util/atomic-write.ts';
@@ -61,7 +61,7 @@ export class DiskArtifacts implements ArtifactsPort {
   constructor(d: { store: Store; paths: Paths }) {
     this.store = d.store;
     this.paths = d.paths;
-    this.repo = new ArtifactRepo(d.store);
+    this.repo = d.store.artifacts;
   }
 
   /** A query: the parsed JSON of the task's <name>.json, or undefined. Never throws. */

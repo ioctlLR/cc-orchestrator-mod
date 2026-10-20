@@ -5,6 +5,11 @@
 // Every method but the two queries (readArtifact, ownsRef) is an effect: the engine calls it
 // only after its transaction commits, in the order the transaction queued it. The queries are
 // synchronous and may be called inside the transaction.
+//
+// The outbox (STEP-2-PLAN §2.4, 0b): every effect method takes, last, `key`, the id of the
+// effects row it is issued for. A re-issue after a crash passes the same key, so a port can
+// dedupe on it; the engine always passes it (optional here so a port that needs no dedupe, or a
+// fake, may leave it out).
 
 import type { AccountName, TaskId } from '../domain.ts';
 import type { TaskRow } from '../store/tasks.ts';
@@ -13,24 +18,24 @@ export interface IssueSpec { account: AccountName; kind: string; root?: TaskId; 
 
 export interface Ports {
   /** §4 Commits: at a gate's accept (4d). */
-  commitGate(task: TaskRow): Promise<{ commit: string }>;
+  commitGate(task: TaskRow, key?: number): Promise<{ commit: string }>;
   /** §4 Revisions, rollback_to (4d). */
-  snapshotAndReset(root: TaskId, to: 'last_gate' | string): Promise<void>;
+  snapshotAndReset(root: TaskId, to: 'last_gate' | string, key?: number): Promise<void>;
   /** A query: whether a rollback_to ref belongs to the pipeline (4d). */
   ownsRef(root: TaskId, ref: string): boolean;
-  raiseIssue(i: IssueSpec): void;
+  raiseIssue(i: IssueSpec, key?: number): void;
   /** A check by external:<name>; answered later with an 'external' event. */
-  pollExternal(task: TaskRow): void;
+  pollExternal(task: TaskRow, key?: number): void;
   /** A running worker's task was cancelled or superseded. */
-  stopTask(task: TaskRow, why: 'cancel' | 'superseded'): void;
+  stopTask(task: TaskRow, why: 'cancel' | 'superseded', key?: number): void;
   /** Haiku in step 3; the first candidate in fakes (4d, steering). */
   chooseType(candidates: string[], task: TaskRow): Promise<string>;
   /** needs-input → running (4d). */
-  deliverAnswer(task: TaskRow, answer: unknown): void;
+  deliverAnswer(task: TaskRow, answer: unknown, key?: number): void;
   /** A query: a completed task's declared `out` artifact (step 2: its artifact dir); undefined when none. */
   readArtifact(task: TaskRow, name: string): unknown;
   /** An effect: the pipeline input on its root, and the implicit spec parent's `cards[]` on its decompose. */
-  writeArtifact(task: TaskRow, name: string, value: unknown): void;
+  writeArtifact(task: TaskRow, name: string, value: unknown, key?: number): void;
 }
 
 /** One item of a list artifact (`cards[]`, `qa-runs[]`); `deps` are 0-based indices of earlier items of the same list. */
