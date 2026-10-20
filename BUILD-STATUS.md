@@ -2,12 +2,12 @@
 
 ## For humans
 
-What changed: 2026-10-20 09:22 -05:00. 11 of step 1's sub-items done; 4c, 5a, 6b, 7b in progress; one ruling for you to check (bash prefixes).
-Human section checked: 2026-10-20 09:22 -05:00
+What changed: 2026-10-20 10:06 -05:00. 17 of step 1's sub-items done; 4d and 6c in tests; one ruling for you to check (bash prefixes).
+Human section checked: 2026-10-20 10:06 -05:00
 
 **Read this first**
 
-- Now: step 1 (fleetd core): 1a, 1b, 2a, 2b, 3a, 3b, 4a, 4b, 5b, 6a, 7a done; 4c, 5a, 6b, 7b in progress; then 4d, 5c, 6c and the daemon wiring.
+- Now: step 1 (fleetd core): every sub-item done except 4d (routing) and 6c (socket handlers), both in tests; then the daemon wiring and one end-to-end test. 7c waits for your router key.
 - Blocked: nothing.
 - Needs you: nothing yet. Your queue is below.
 - The plan proposes defaults where DESIGN.md is silent (STEP-1-PLAN.md §7, G1–G32). Building follows them; rule on any you disagree with.
@@ -64,10 +64,11 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 2b | **done** (663579e) | tests 1, impl 2 | symlink leak; last-good templates not re-validated; both fixed |
 | 4a | **done** (6caa136; final review: real order regression test) | tests 1, impl 1 | order-dependent cascade; a test contradicted its header (ruled for the header) |
 | 5a | **done** (34bc1ed) | tests 1; bash impl 2 (+ a data-flow ruling); evaluator impl 1 | tests: arithmetic bypass, grey key laundering, open `fleet_*`; bash: here-doc continuation, `time`, NUL, quoted subscripts; evaluator: `@`/`~`/`file://` paths, malformed search paths, glued git options, unparsable skipping grey |
-| 4c | tests passed (e62d30d, try 2); impl try 2 | tests 1, impl 1 | card cancel left its spec running; async effect seam for 4d |
+| 4c | **done** (5e485b2; final review: last-gate only on an open pipeline) | tests 1, impl 1 | card cancel left its spec running; async effect seam for 4d |
+| 4d, 6c | tests writing | 0 | |
 | 6b | **done** (a8c89dc) | tests 1, impl 1 | 404 drain, idle connections; ruling: attachment bound to its uid (G9) |
 | 7b | **done** (1be38a7; final review: auth cleared only by the read kind that raised it) | tests 1, impl 1 | prototype keys, hostile body, stale config error |
-| 5c | tests passed (d89f88a, try 2); impl try 2 | tests 1, impl 1 | non-atomic settle; approvals repo untested; ruling: replacements keyed by attempt |
+| 5c | **done** (fcb3715) | tests 1, impl 1 | non-atomic settle; approvals repo untested; ruling: replacements keyed by attempt |
 | 5b | **done** (013e892; final review: missing artifact dir, trailing slash) | tests 1, impl 0 | |
 | 3a | **done** (3dc08ef; final review: no changes) | tests 1, impl 1 | `asks.scope` missed `type`, fixed |
 | 6a | **done** (e749d3c; final review: no changes) | impl 2 | addon truncated non-integer fds, fixed |
