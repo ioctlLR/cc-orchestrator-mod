@@ -58,9 +58,12 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 1b | **done** (0219300; final review: no changes) | tests 1, impl 1 | chmodded socket dirs it didn't create, fixed |
 | 2a | **done** (52c8a72; final review: shared ThinkingLevel, exact drift check) | tests 1, impl 1 | home_binds accepted whole-home paths, fixed |
 | 7a | **done** (f68ca31; final review: no changes, a gate note for 7b) | tests 1, impl 1 | endless stdin hung; malformed key could leak via a header error; fixed |
-| 3b | tests passed (1153cd6, try 2); core by Claude, 11 repos on 4 local jobs | tests 1 | |
-| 2b, 4a, 4b | tests: 2b writing, 4a and 4b in review | 0 | |
-| 5a | tests: 1 failed review, re-review (840) | tests 1 | arithmetic-expansion bypass; grey scope-key laundering; open `fleet_*` prefix |
+| 3b | **done** (36c85c3; final review: no changes) | tests 1, impl 1 | check-then-write outside tx; inconsistent unknown-id handling; fixed |
+| 4b | **done** (ca71bb4; final review: cancel in one tx) | tests 0, impl 0 | |
+| 4c | tests writing | 0 | |
+| 2b | tests passed (c3e4bbb, try 2); implementing | tests 1 | duplicated 4a's `by` rule; ruling: 4a owns template rules |
+| 4a | tests passed (ec3573e, try 2); impl (local) running | tests 1 | seam mismatch with 2b; ruling: whole-set `validateTemplates` |
+| 5a | tests passed (955c75c, try 2); bash/keys (Claude) in review; classify/paths (local) running | tests 1 | arithmetic-expansion bypass; grey scope-key laundering; open `fleet_*` prefix |
 | 5b | **done** (013e892; final review: missing artifact dir, trailing slash) | tests 1, impl 0 | |
 | 3a | **done** (3dc08ef; final review: no changes) | tests 1, impl 1 | `asks.scope` missed `type`, fixed |
 | 6a | **done** (e749d3c; final review: no changes) | impl 2 | addon truncated non-integer fds, fixed |
@@ -79,6 +82,8 @@ Ignore j-7c68d7's speed: the GPU was shared with another 100k+ session at the ti
 | j-ac44b1 | implement | 2a types + zod schemas (438 lines) | ~7 min, 2 sessions (relayed) | success, 110/110; failed review try 1 | `home_binds` accepted `~/`, `.` (whole home): model, a security edge the tests didn't pin. Type drift check one-directional. |
 | j-e40fd4 | implement | 2a fix (from a temp `wip/` commit) | ~3 min | success; passed review | Drift check still missed optional-only fields (fixed in final review). |
 | j-6e3a2a | implement | 5b citations (168 lines) | ~4.5 min, ran alongside j-e40fd4 (2 slots) | success, 24/24; passed review first time | Edge cases only (missing artifact dir threw; trailing slash), fixed in final review. |
+| j-f165eb, j-af0e55, j-83bece, j-2936b8 | implement | 3b: 11 repos from typed stubs, 2–3 files per job, 4 jobs at once on 2 slots | ~7 min wall for all four | all success, 1 session each; 105/105 store tests on merge; failed review try 1 | Check-then-write outside tx in 5 methods; unknown-id handling differed per job (no shared rule in the brief: brief gap). Fixed by one Claude pass. |
+| j-9b05c7 | implement | 4b state machine + setState wiring | ~2.5 min | success, 268/268; passed review first time | Only a nit (cancel not in one tx). |
 
 MCP / ESA notes so far:
 - `job_status` long-polls only 50 s. Every poll costs the orchestrator a full context resend. Waiting with a background shell loop on `<cwd>/.esa/jobs/<job>/result.json` works and costs nothing until it fires. A blocking `wait_jobs([ids])`, or a completion notification, would avoid the workaround.
