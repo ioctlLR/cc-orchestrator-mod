@@ -46,4 +46,49 @@ describe('log', () => {
     assert.equal(second.level, 'warn');
     assert.equal(second.msg, 'two\nlines', 'a newline in msg stays inside the one JSON line');
   });
+
+  function oneLine(r: { stderr: string; status: number | null }): Record<string, unknown> {
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stderr.endsWith('\n'));
+    const lines = r.stderr.slice(0, -1).split('\n');
+    assert.equal(lines.length, 1, `one line: ${JSON.stringify(r.stderr)}`);
+    return JSON.parse(lines[0]!) as Record<string, unknown>;
+  }
+
+  it('does not throw on a BigInt field and writes it as a string', () => {
+    const rec = oneLine(runLog(`log('info', 'big', { n: 12345678901234567890n });`));
+    assert.equal(rec.msg, 'big');
+    assert.equal(rec.n, '12345678901234567890');
+  });
+
+  it('does not throw on a cyclic field and marks the repeat', () => {
+    const rec = oneLine(runLog(`const a = { name: 'a' }; a.self = a;\nlog('warn', 'cyc', { a });`));
+    assert.equal(rec.msg, 'cyc');
+    assert.deepEqual(rec.a, { name: 'a', self: '[Circular]' });
+  });
+
+  it('renders an Error field as { name, message, stack }', () => {
+    const rec = oneLine(runLog(`log('error', 'boom', { err: new RangeError('bad range') });`));
+    const err = rec.err as Record<string, unknown>;
+    assert.equal(err.name, 'RangeError');
+    assert.equal(err.message, 'bad range');
+    assert.equal(typeof err.stack, 'string');
+  });
+
+  it('writes a logError line when a field throws during serialization', () => {
+    const rec = oneLine(runLog(`log('info', 'bad', { toJSON: undefined, x: { toJSON() { throw new Error('nope'); } } });`));
+    assert.equal(rec.level, 'info');
+    assert.equal(rec.msg, 'bad');
+    assert.equal(typeof rec.ts, 'string');
+    assert.equal(rec.logError, 'nope');
+  });
+
+  it('does not let fields override ts, level or msg', () => {
+    const rec = oneLine(runLog(`log('info', 'real', { msg: 'fake', level: 'error', ts: 'yesterday', other: 1 });`));
+    assert.equal(rec.msg, 'real');
+    assert.equal(rec.level, 'info');
+    assert.notEqual(rec.ts, 'yesterday');
+    assert.equal(new Date(rec.ts as string).toISOString(), rec.ts);
+    assert.equal(rec.other, 1);
+  });
 });

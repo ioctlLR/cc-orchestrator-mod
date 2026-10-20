@@ -207,6 +207,61 @@ describe('atomicWrite', () => {
     assert.equal(readFileSync(join(sub, 'state.json'), 'utf8'), 'old');
   });
 
+  it('closes the temp fd once, removes the temp file and rethrows when closeSync fails', () => {
+    const dir = tmpDir();
+    const p = join(dir, 'state.json');
+    const boom = Object.assign(new Error('EIO: simulated close failure'), { code: 'EIO' });
+    const closed: number[] = [];
+    const real = fs.closeSync;
+    fs.closeSync = (fd: number): void => {
+      closed.push(fd);
+      if (closed.length === 1) {
+        real(fd);
+        throw boom;
+      }
+      real(fd);
+    };
+    syncBuiltinESMExports();
+    let error: unknown;
+    try {
+      atomicWrite(p, 'x', 0o600);
+    } catch (e) {
+      error = e;
+    } finally {
+      fs.closeSync = real;
+      syncBuiltinESMExports();
+    }
+    assert.equal(error, boom);
+    assert.equal(closed.length, 1, 'the failed fd is not closed a second time');
+    assert.deepEqual(entries(dir), []);
+  });
+
+  it('fsyncs the directory after the rename', () => {
+    const dir = tmpDir();
+    const p = join(dir, 'router.key');
+    const events: string[] = [];
+    const realRename = fs.renameSync;
+    const realFsync = fs.fsyncSync;
+    fs.renameSync = (from: fs.PathLike, to: fs.PathLike): void => {
+      realRename(from, to);
+      events.push('rename');
+    };
+    fs.fsyncSync = (fd: number): void => {
+      events.push(fs.fstatSync(fd).isDirectory() ? 'fsync-dir' : 'fsync-file');
+      realFsync(fd);
+    };
+    syncBuiltinESMExports();
+    try {
+      atomicWrite(p, 'k', 0o600);
+    } finally {
+      fs.renameSync = realRename;
+      fs.fsyncSync = realFsync;
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(events, ['fsync-file', 'rename', 'fsync-dir']);
+    assert.equal(readFileSync(p, 'utf8'), 'k');
+  });
+
   it('throws when the parent directory does not exist', () => {
     const dir = tmpDir();
     assert.throws(() => atomicWrite(join(dir, 'missing', 'f'), 'x', 0o600), { code: 'ENOENT' });
