@@ -33,7 +33,7 @@ import {
 } from './protocol.ts';
 import { attachCall } from './handlers/attach.ts';
 import { detachCall } from './handlers/detach.ts';
-import { pollCall } from './handlers/poll.ts';
+import { pollWakesCall } from './handlers/wakes.ts';
 
 export interface ServerDeps {
   store: Store;
@@ -98,7 +98,7 @@ export class SocketServer {
 
   constructor(deps: ServerDeps) {
     this.#deps = deps;
-    const builtins: BuiltinSpec<any, any>[] = [attachCall(deps), detachCall(deps), pollCall(deps)];
+    const builtins: BuiltinSpec<any, any>[] = [attachCall(deps), detachCall(deps), pollWakesCall(deps)];
     const reserved = new Set<string>([...builtins.map((b) => b.name), ...Object.keys(LATER_CALLS)]);
     for (const b of builtins) {
       this.#routes.set(b.name, {

@@ -1,17 +1,18 @@
 // Schema migrations for fleetd's SQLite store (STEP-1-PLAN.md §2.3, sub-item 3a).
 // migrate() is idempotent: it turns on foreign keys, opens the db in WAL mode, and applies each
-// schema version the database lacks (SCHEMA_V1, then SCHEMA_V2: STEP-2-PLAN §3 0b) in one
+// schema version the database lacks (SCHEMA_V1, then SCHEMA_V2: STEP-2-PLAN §3 0b, then SCHEMA_V3:
+// STEP-4-PLAN §3 F1, the wake queue and its floor) in one
 // transaction, recording the version in PRAGMA user_version. A version 1 database keeps its rows.
 
 import type { DatabaseSync } from 'node:sqlite';
 
-import { SCHEMA_V1, SCHEMA_V2 } from './schema.sql.ts';
+import { SCHEMA_V1, SCHEMA_V2, SCHEMA_V3 } from './schema.sql.ts';
 
 /** The schema version this build of fleetd writes (PRAGMA user_version). */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /** The DDL that takes a database from version i to i + 1, by index. */
-const STEPS: readonly string[] = [SCHEMA_V1, SCHEMA_V2];
+const STEPS: readonly string[] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3];
 
 /** Current `PRAGMA user_version` of the database. */
 function userVersion(db: DatabaseSync): number {

@@ -111,3 +111,16 @@ describe('issues.open and resolve', () => {
     assert.equal(store.issues.get(id)?.resolved_at, T0 + 5);
   });
 });
+
+describe('issues.appendEvent (F1)', () => {
+  it('appends one event at now without changing the issue; throws on an unknown issue', () => {
+    const id = store.issues.raise({ account: 'owner', kind: 'completion', root: 1, title: 't', text: 'x' });
+    store.issues.resolve(id);
+    const before = store.issues.get(id);
+    clock.advance(3);
+    store.issues.appendEvent(id, 'ff_done', 'fast-forward: ff');
+    assert.deepEqual(store.issues.events(id).at(-1), { at: T0 + 3, kind: 'ff_done', text: 'fast-forward: ff' });
+    assert.deepEqual(store.issues.get(id), before);
+    assert.throws(() => store.issues.appendEvent(id + 100, 'ff_done', 'x'), /unknown issue/);
+  });
+});

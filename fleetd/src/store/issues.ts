@@ -103,6 +103,18 @@ export class IssueRepo {
     return rows(this.store.db, sql, ...(account === undefined ? [] : [account])).map(toIssue);
   }
 
+  /**
+   * Append one issue_events row (at = now) without touching the issue itself: its state, and so a
+   * resolved issue stays resolved (F1's ff_done). Throws on an unknown issue.
+   */
+  appendEvent(issue: number, kind: string, text: string): void {
+    this.store.tx(() => {
+      if (!row(this.store.db, 'SELECT id FROM issues WHERE id = ?', issue)) throw new Error(`appendEvent: unknown issue ${issue}`);
+      this.store.db.prepare('INSERT INTO issue_events (issue, at, kind, text) VALUES (?, ?, ?, ?)')
+        .run(issue, this.store.clock.now(), kind, text);
+    });
+  }
+
   /** state 'resolved', resolved_at = now; throws on an unknown issue and on one not open. */
   resolve(id: number): void {
     const at = this.store.clock.now();

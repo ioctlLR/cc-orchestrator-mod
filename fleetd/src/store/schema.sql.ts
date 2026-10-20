@@ -401,3 +401,56 @@ CREATE TABLE effects (
 ALTER TABLE issue_events ADD COLUMN effect INTEGER;
 CREATE UNIQUE INDEX issue_events_effect ON issue_events(effect);
 `;
+
+// SCHEMA_V3 (STEP-4-PLAN.md §3 F1; G65, G67, G68, G87, G88, G102): wake queue tables.
+// - wakes: one row per digest turn (DESIGN §0 wake), per account and pipeline project; roots is a
+//   JSON array of task ids. AUTOINCREMENT: a wake id is never reused, even after the top row is
+//   deleted (the mod skips a resent id it already delivered, G67).
+// - wake_cursors: the last task_events id taken into a digest, one row per (account, project).
+//   project_key is the project, or '' for a pipeline with none (never a valid project key), so the
+//   primary key holds one row for the null project too.
+// - ff_requests: fast-forward requests for a chat in the project (not wakes, G88); done once the
+//   first ff_done reports them.
+// - wake_floor: exactly one row (id 1), the highest task_events id when this migration ran (0 on a fresh
+//   database); digests take only events above it, so a live database's history is never digested.
+//   Its own table, not meta: meta's keys are its users' (test/store/store.test.ts).
+export const SCHEMA_V3: string = `
+CREATE TABLE wakes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account TEXT NOT NULL,
+  project TEXT,
+  text TEXT NOT NULL,
+  roots TEXT NOT NULL,
+  created_at INTEGER,
+  acked_at INTEGER
+);
+CREATE INDEX wakes_account_acked ON wakes(account, acked_at);
+
+CREATE TABLE wake_cursors (
+  account TEXT NOT NULL,
+  project_key TEXT NOT NULL,
+  event INTEGER NOT NULL,
+  PRIMARY KEY (account, project_key)
+);
+
+CREATE TABLE ff_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account TEXT NOT NULL,
+  project TEXT NOT NULL,
+  root INTEGER,
+  target TEXT NOT NULL,
+  head TEXT NOT NULL,
+  checkout TEXT NOT NULL,
+  created_at INTEGER,
+  done_at INTEGER,
+  outcome TEXT CHECK(outcome IN ('ff', 'dirty', 'not-checked-out-moved', 'diverged')),
+  done_head TEXT
+);
+CREATE INDEX ff_requests_account_done ON ff_requests(account, done_at);
+
+CREATE TABLE wake_floor (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  event INTEGER NOT NULL
+);
+INSERT INTO wake_floor (id, event) SELECT 1, COALESCE(MAX(id), 0) FROM task_events;
+`;

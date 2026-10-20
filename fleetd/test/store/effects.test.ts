@@ -82,8 +82,8 @@ describe('schema version 2: effects and issue_events.effect (0b)', () => {
     const db = new DatabaseSync(':memory:');
     try {
       migrate(db);
-      assert.equal(SCHEMA_VERSION, 2);
-      assert.equal(userVersion(db), 2);
+      assert.ok(SCHEMA_VERSION >= 2, 'version 2 or later');
+      assert.equal(userVersion(db), SCHEMA_VERSION);
       assert.deepEqual(columns(db, 'effects').sort(),
         ['created_at', 'error', 'id', 'op', 'root', 'settled_at', 'state', 'task', 'tries'].sort());
       assert.ok(columns(db, 'issue_events').includes('effect'), 'issue_events.effect');
@@ -103,7 +103,7 @@ describe('schema version 2: effects and issue_events.effect (0b)', () => {
       assert.ok(!columns(db, 'issue_events').includes('effect'));
 
       migrate(db);
-      assert.equal(userVersion(db), 2);
+      assert.equal(userVersion(db), SCHEMA_VERSION);
       assert.ok(columns(db, 'effects').length > 0, 'effects exists');
       const ev = db.prepare('SELECT * FROM issue_events').all() as Row[];
       assert.equal(ev.length, 1);
@@ -118,7 +118,7 @@ describe('schema version 2: effects and issue_events.effect (0b)', () => {
       assert.throws(() => ins.run(5), UNIQUE_FAILED);
 
       assert.doesNotThrow(() => migrate(db), 'migrating again is a no-op');
-      assert.equal(userVersion(db), 2);
+      assert.equal(userVersion(db), SCHEMA_VERSION);
     } finally {
       db.close();
     }

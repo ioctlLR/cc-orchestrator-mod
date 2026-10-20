@@ -42,6 +42,7 @@ STEP-2-PLAN.md §3 0f has the detail. Building uses the stopgaps the plan names.
 | R18 | Export the forwarder, the mount ordering and masks, and a session-file handoff for a job that has ended | fleetd copies the forwarder and imports `dist/handoff.js` by file URL |
 | R19 | `ask_parent` takes fleetd's citation groups (or a caller-supplied schema), and its 500-character cap is stated | fleetd maps the flat citations into one group |
 | R20 | `LeaseKeeper.renewOnce` emits `wanted` only when `wanted_by` is non-empty (confirmed, src/lease.ts:216), so a want that goes away is never cleared; emit `wanted` with `[]` when the list empties | at most one needless yield per departed waiter (cleared on `released`); 8b may refresh wants from `/status` leases |
+| R21 | Security: ESA's `home_binds` (and ro/rw bind) checks are lexical only (src/config.ts:280-288, src/sandbox.ts:171): a symlinked bind source can point outside HOME (a fleetd probe got rw access to the host root this way). Realpath each source, check it, and bind the resolved path | fleetd's own bwrap lines (3b) realpath their binds; for local workers, only owner-written agent types name home binds |
 
 ### Your queue (from BUILD-PLAN.md, not on the build path until you act)
 
@@ -154,13 +155,14 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 0e | **done** (final review: write-side size cap, tasks dir 0750 whatever the umask) | tests 1, impl 1 | FIFO artifact could hang fleetd (O_NONBLOCK); no size cap; join with 0b: `store.artifacts`, `key?` on Ports, StoreIssues dedupe on key | ruling: artifact files 0640, dirs 0750 (DESIGN §2b: only secrets 0600) |
 | 2a | **BLOCKED for the owner** (tests: 3 tries, a Fable ruling (G98), the final fix, and a failed final review; see "2a block" below) | tests 4 | `~/.netrc` and `~/.config/git/ignore` leaked via inherited HOME; repo `credential.helper`; ruling: no-flag default is `fleet`'s home, refuse without a `fleet` user |
 | 3a | **done** (impl 1 fix: key cap, timers, Teredo, dial fallback; final send-back: live-tunnel cap, in-flight DNS slots) | tests 1, impl 1 | ruling: also block NAT64, 6to4, 198.18/15, 192.0.0/24, fec0::/10 |
-| 8a | tests: re-review after fix 1 | tests 1 | current model = in-flight, else resident with ready work; loadMs tie-break; split by rule |
+| 8a | **done** (tests 2 fixes; impl 3 tries + a Fable ruling, R1–R10 in helpers.ts; fuzzed 500k inputs) | tests 2, impl 4 | STEP-2-PLAN §2.7 is stale: `by: number|null`, `kind`, the extra SchedInput fields | current model = in-flight, else resident with ready work; loadMs tie-break; split by rule |
 | 9a | **done** (data passed re-review; two test nits by the orchestrator) | data 1 | spec routing didn't fit planJoinRelease; qa ran build and ci; fact-gatherer lacked Write |
 | 4a | **done** (tests 4201f6f; impl passed review; final review: attempt validated, author, test name) | tests 0, impl 0 | |
 | F4 | **done** (final review: an issue whose account is no longer configured is refused) | tests 1, impl 0 | |
 | 1d | **done** (local j-65001a; final review: unsubscribe on close, listener throws kept from ESA) | tests 0, impl 0 | |
 | 1a | tests passed (fe49847); local jobs j-6ddef6 (config), j-ebf596 (monitor) | tests 0 | |
 | 1b | **done** (local j-c9899d; impl 1 fix by the orchestrator: strict schemas, non-empty text, own-property lookups) | tests 0, impl 1 | empty `citations: []` is left to the gate's validator |
+| F1 | **done** (impl 0; final send-back: PK-range poll query, IssueRepo.appendEvent, one-row wake_floor) | tests 0, impl 1 | |
 | L1 | **done** (local j-8e556c, j-9a68c7; impl 1 fix: schemas matched to fleetd's zod, safe integers) | tests 1, impl 1 | the mod refuses `rounds.__proto__`, which zod strips (harmless) | digest dropped the oldest wakes; porcelain fixtures not real; `-z`; tag named main |
 
 ### Local-model log (the owner wants an assessment at the end: output quality given the brief, MCP tool-design suggestions)
@@ -231,5 +233,12 @@ From step 2's test reviews (2026-10-20; numbered after STEP-4-PLAN's G72):
 - G99 (F2 review): no plan item raises the completion issue (DESIGN §9: spec merged; a task or pipeline done, failed or cancelled), so `unseen` returns no completions until one does; producers import `UNSEEN_EVENT_KINDS`. Assign to step 2's close path (9b) and 8b.
 - G100 (F2 review, amends G66): a deferred digest wake is not "kept for fleet_unseen" (F2 reads only issue_events and parcels); digest acks and issue-chat delivery don't move the unseen cursor, so `unseen` may repeat news already delivered.
 - Rulings (F2): `unseen` returns at most 100 items (id order per source, merged by `at`, `{ items, more }`); only the newest unseen wait per issue; items carry the issue title.
+- G101 (F2 review): the mod's `status.unseen` (STEP-4-PLAN:116, the band) has no source: fleetd's `StatusRes` has no unseen count, and calling `unseen` moves the cursor. Proposed: `status` returns `unseen` from `SeenRepo.peek(account)` (capped at 100) plus `more`. STEP-4-PLAN:136's unseen reply also needs `title` and `more`.
+- Ruling (3b review): `paths.egressRun` is the egress proxy's socket dir, never inside socketDir or configDir; `egress` stays the refused-log dir (G75).
+- G102 (F1): digests never go to issue chats (narrows DESIGN §2's "anywhere"; §9 gives issue chats their own socket news); the plain renderer tells only changes into done, failed, dep-failed, cancelled, needs-input, needs-approval, escalated (narrows G65); acks are by account and idempotent; one wake cursor per (account, project), an unacked wake resent and holding its key; `ff_done` appends to the merge's issue without reopening it.
+- G103 (F1, for 5a): the issue-chat `poll_wakes` fallback (DESIGN §9) is 5a's ("delivery into a chat"); it adds a third reply key, absent when empty.
+- For 4e/4f (F1 review): L1's `Wake` type still has a `kind: 'ff'` variant (mod/hooks/lib/digest.ts, test/mod-lib/digest.test.ts): retype it as the digest shape only (G88). STEP-4-PLAN §2.2 sends `ff_done: {wake, …}` but F1's strict schema takes `{id, outcome, head?}`. 4b's fake fleetd answers `{ wakes: [] }` to every poll and validates no body: give it a copy of F1's strict schema, resends and `ff_requests`, checked by the sync test.
+- G104 (F3 review, for the owner): the socket's 1 MiB `MAX_BODY_BYTES` (protocol.ts:21) can't carry a file over ~760 KiB, so DESIGN §3's 50/100 MiB parcel caps are unreachable. Proposed: a staged chunk upload (≤512 KiB per call; `parcel_send` names the staged ids), keeping the body cap and the 30 s fetch limit.
+- G105 (F3): at most one git item per parcel (narrows DESIGN's "git items"); `.git` is refused as an item name; imported files go under `parcel-<id>/`; import resolves the `parcel:<id>` arrival issue; import fetches with `transfer.fsckObjects=true` and a 60 s git timeout. Proposed for later: `parcel_read { parcel, item }` to show a file's contents without importing.
 - Open for 4b's tests: register.test.ts answers no `http.fetch`; once 4b attaches, its tests must answer a minimal attach reply.
 - Ruling (4a): node:test files never live under `mod/` (`claude plugin test mod` loads every `*.test.ts` there); L1's tests are at the repo root under `test/mod-lib/`.
