@@ -2,13 +2,13 @@
 
 ## For humans
 
-What changed: 2026-10-20 11:31 -05:00. Step 1 (fleetd core) is built and committed on `build/step-1`: 2360 tests pass and the type check is clean. Only 7c, the live router check, is left, and it needs your router key.
-Human section checked: 2026-10-20 11:31 -05:00
+What changed: 2026-10-20 12:02 -05:00. Handoff to a new session. Step 1 (fleetd core) is built on `build/step-1` (2360 tests pass, types clean). Step 2 has started on `build/step-2`: its first test-writers were running when the session was paused at your request.
+Human section checked: 2026-10-20 12:02 -05:00
 
 **Read this first**
 
 - Step 1 is done: config, store, templates and routing, the policy evaluator and gate, the socket with the peer allowlist, router monitors, and the daemon wiring with an end-to-end test.
-- Blocked: nothing. Next: the parts of steps 0, 2 and 4 that need nothing from you.
+- On hold at your request (12:00). Resuming means the next session reviews the test files left by step 2's first group, then carries on per STEP-2-PLAN.md's digest.
 - Needs you: the router key (for 7c) and the rest of your queue below.
 - Rulings I made where the docs were silent are listed below. Please check them, especially the first.
 - Where DESIGN.md is silent, the build follows STEP-1-PLAN.md §7's proposals (G1–G35).
@@ -54,6 +54,30 @@ STEP-2-PLAN.md §3 0f has the detail. Building uses the stopgaps the plan names.
 <!-- agents: read the whole file. Humans can stop here. -->
 
 ## Agent detail
+
+### Handoff (2026-10-20 12:02 -05:00): read this first
+
+- Branch `build/step-2` (from `build/step-1`, last commit c35fdbd). The owner said "hold" at 12:00: get a go-ahead before resuming.
+- In flight when the previous session ended (their reports reached the old session, not you):
+  - Claude test-writers for STEP-2-PLAN.md sub-items 0a (ESA vendoring from commit 0475dfa; real-pi smoke under `fleetd/test/integration/`), 0b (effects outbox), 0c+0d (swap row at first loading poll; delta after QA cancels the old QA pipeline), 0e (FleetPorts, artifact port), 2a (git runner, `fleet project add`), 3a (egress proxy), 8a (scheduler planner). Their files will be untracked or modified under `fleetd/test/**` (and `scripts/` untouched). Treat each as "tests written, not yet reviewed": run `git status`, map files to sub-items, and send each through test review (fresh reviewer) → commit → implementer → review → final review, per the process below. If a file looks half-written (the session ended mid-write), give it back to a fresh test-writer.
+  - Local job `j-3f153c` (scaffold, 9a template and agent-type JSON): its result is in `.esa/jobs/j-3f153c/result.json`; take the files with `git checkout esa/j-3f153c -- <paths>`, clean up with the result's command, then have a Claude reviewer check them against DESIGN §4.
+- Next after that: STEP-2-PLAN.md "Orchestrator digest" (read only the digest, ≤80 lines) and STEP-4-PLAN.md's digest. Step 4's P0 (4a, L1, F1–F4) was not started.
+- ESA's repo has someone else's uncommitted work: never edit it; vendor from a commit. The current vendored `dist/` was built this morning from that dirty tree; 0a replaces it.
+- Waiting script: `esa-wait` (in the old session's scratchpad, not the repo); recreate it from the "Waiting on a local job" bullet below.
+
+### Local-model assessment (the owner asked for it at the end)
+
+Over 19 jobs: scaffold (Flash-Next) for tests, fixtures, small modules; implement (Qwen3.8-27B) for typed modules from committed tests.
+- **Quality:** with failing tests and a typed stub, both models reach green on the first session, and their judgement calls are sensible and reported honestly. Review then finds about one real defect per job. These are edge cases the tests did not pin: a dropped enum value, a logger that could throw, a double fd close, a whole-home bind path, a cascade bent to fit one test. They are rarely structural. The 27B was the stronger of the two on code, and Flash-Next was fine for data and for tests.
+- **What decided the outcome was the brief, not the model.** With a shared rules module, an exemplar and typed stubs (6c), three parallel jobs came back consistent. Without them (3b), each invented its own rules. Big test tables (j-0a1e38: 249 path rows) blow the ~50k context: 4 relays, 730k prompt tokens, 35 min, and it strayed out of scope. Keep each job to one small test file and 2–3 stub files.
+- **Throughput:** most jobs took 2–7 min, and 3–4 concurrent jobs on the 27B's two slots finished in about 7 min of wall time.
+- **MCP/ESA suggestions:**
+  - A blocking `wait_jobs([ids])`, or a completion and question notification, instead of 50 s `job_status` polls, each of which costs a full orchestrator context resend.
+  - A question surfaced to the caller (one went unseen and timed out).
+  - Per-delegate `dep_dirs`, or `*/node_modules`, so a nested package needs no workspace.
+  - `result.base` plus a "files changed" list, so a caller can take files without diffing against a moved HEAD.
+  - R17–R19 above.
+
 
 ### Process (a successor session follows this exactly)
 
