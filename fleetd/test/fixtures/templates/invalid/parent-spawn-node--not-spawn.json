@@ -1,0 +1,9 @@
+{
+  "name": "parent-spawn-node--not-spawn",
+  "input": "card",
+  "workspace": "git",
+  "parent": { "template": "spec-like", "spawn_node": "join-cards" },
+  "nodes": [
+    { "id": "a", "function": "produce", "by": "implementer", "in": ["card"] }
+  ]
+}

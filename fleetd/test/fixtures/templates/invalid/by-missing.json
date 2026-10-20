@@ -1,0 +1,9 @@
+{
+  "name": "by-missing",
+  "input": "brief",
+  "workspace": "git",
+  "nodes": [
+    { "id": "a", "function": "produce", "by": "implementer", "in": ["brief"], "out": ["x"] },
+    { "id": "bad", "function": "produce", "in": ["x"] }
+  ]
+}

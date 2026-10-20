@@ -1,0 +1,9 @@
+{
+  "name": "commit-not-gate--produce",
+  "input": "brief",
+  "workspace": "git",
+  "nodes": [
+    { "id": "a", "function": "produce", "by": "implementer", "in": ["brief"], "out": ["x"] },
+    { "id": "bad", "function": "produce", "by": "judge", "in": ["x"], "commit": true }
+  ]
+}

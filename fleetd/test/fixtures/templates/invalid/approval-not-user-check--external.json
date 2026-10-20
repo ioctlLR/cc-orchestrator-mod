@@ -1,0 +1,9 @@
+{
+  "name": "approval-not-user-check--external",
+  "input": "brief",
+  "workspace": "git",
+  "nodes": [
+    { "id": "a", "function": "produce", "by": "implementer", "in": ["brief"], "out": ["x"] },
+    { "id": "bad", "function": "check", "by": "external:ci", "in": ["x"], "approval": "merge" }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "name": "join-not-spawn--missing",
+  "input": "brief",
+  "workspace": "git",
+  "nodes": [
+    { "id": "a", "function": "produce", "by": "implementer", "in": ["brief"], "out": ["x"] },
+    { "id": "bad", "function": "join" }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "name": "send-back-order--revise-forward",
+  "input": "brief",
+  "workspace": "git",
+  "nodes": [
+    { "id": "a", "function": "produce", "by": "implementer", "in": ["brief"], "out": ["x"] },
+    { "id": "bad", "function": "check", "by": "reviewer", "in": ["x"], "send_back": ["r"] },
+    { "id": "r", "function": "revise", "by": "fixer", "returns_to": "d" },
+    { "id": "d", "function": "check", "by": "reviewer", "in": ["x"] }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "name": "approval-not-user-check--judge",
+  "input": "brief",
+  "workspace": "git",
+  "nodes": [
+    { "id": "a", "function": "produce", "by": "implementer", "in": ["brief"], "out": ["x"] },
+    { "id": "bad", "function": "check", "by": "judge", "in": ["x"], "approval": "merge" }
+  ]
+}

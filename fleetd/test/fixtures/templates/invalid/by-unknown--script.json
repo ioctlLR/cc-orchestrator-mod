@@ -1,0 +1,9 @@
+{
+  "name": "by-unknown--script",
+  "input": "brief",
+  "workspace": "git",
+  "nodes": [
+    { "id": "a", "function": "produce", "by": "implementer", "in": ["brief"], "out": ["x"] },
+    { "id": "bad", "function": "act", "by": "script:", "in": ["x"] }
+  ]
+}

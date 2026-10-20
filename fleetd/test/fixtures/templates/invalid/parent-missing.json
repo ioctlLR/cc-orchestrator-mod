@@ -1,0 +1,9 @@
+{
+  "name": "parent-missing",
+  "input": "card",
+  "workspace": "git",
+  "parent": { "template": "no-such-template", "spawn_node": "spawn-cards" },
+  "nodes": [
+    { "id": "a", "function": "produce", "by": "implementer", "in": ["card"] }
+  ]
+}

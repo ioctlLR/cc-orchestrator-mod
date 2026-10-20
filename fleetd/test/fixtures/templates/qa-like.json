@@ -1,0 +1,9 @@
+{
+  "name": "qa-like",
+  "input": "qa-run",
+  "workspace": "git",
+  "nodes": [
+    { "id": "ci", "function": "check", "by": "external:ci", "in": ["qa-run"] },
+    { "id": "qa", "function": "produce", "by": "reviewer", "in": ["qa-run"], "out": ["defects"] }
+  ]
+}

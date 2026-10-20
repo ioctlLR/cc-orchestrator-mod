@@ -1,0 +1,10 @@
+{
+  "name": "spawn-template-missing",
+  "input": "brief",
+  "workspace": "git",
+  "nodes": [
+    { "id": "a", "function": "produce", "by": "implementer", "in": ["brief"], "out": ["items[]"] },
+    { "id": "bad", "function": "spawn", "spawn": { "template": "no-such-template", "over": "items[]" } },
+    { "id": "j", "function": "join", "join": "bad" }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "name": "returns-to-not-check--produce",
+  "input": "brief",
+  "workspace": "git",
+  "nodes": [
+    { "id": "a", "function": "produce", "by": "implementer", "in": ["brief"], "out": ["x"] },
+    { "id": "c", "function": "check", "by": "reviewer", "in": ["x"], "send_back": ["bad"] },
+    { "id": "bad", "function": "revise", "by": "fixer", "returns_to": "a" }
+  ]
+}

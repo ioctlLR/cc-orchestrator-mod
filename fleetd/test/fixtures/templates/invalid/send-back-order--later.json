@@ -1,0 +1,10 @@
+{
+  "name": "send-back-order--later",
+  "input": "brief",
+  "workspace": "git",
+  "nodes": [
+    { "id": "a", "function": "produce", "by": "implementer", "in": ["brief"], "out": ["x"] },
+    { "id": "bad", "function": "check", "by": "judge", "in": ["x"], "send_back": ["d"] },
+    { "id": "d", "function": "produce", "by": "implementer", "in": ["x"] }
+  ]
+}

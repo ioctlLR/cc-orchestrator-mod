@@ -1,0 +1,9 @@
+{
+  "name": "in-unproduced--later",
+  "input": "brief",
+  "workspace": "git",
+  "nodes": [
+    { "id": "bad", "function": "produce", "by": "implementer", "in": ["b-notes"], "out": ["a-notes"] },
+    { "id": "b", "function": "produce", "by": "implementer", "in": ["brief"], "out": ["b-notes"] }
+  ]
+}

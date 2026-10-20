@@ -1,0 +1,9 @@
+{
+  "name": "duplicate-node",
+  "input": "brief",
+  "workspace": "git",
+  "nodes": [
+    { "id": "bad", "function": "produce", "by": "implementer", "in": ["brief"], "out": ["x"] },
+    { "id": "bad", "function": "produce", "by": "implementer", "in": ["x"] }
+  ]
+}

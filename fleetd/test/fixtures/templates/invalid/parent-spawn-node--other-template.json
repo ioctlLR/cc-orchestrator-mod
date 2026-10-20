@@ -1,0 +1,9 @@
+{
+  "name": "parent-spawn-node--other-template",
+  "input": "card",
+  "workspace": "git",
+  "parent": { "template": "spec-like", "spawn_node": "spawn-qa" },
+  "nodes": [
+    { "id": "a", "function": "produce", "by": "implementer", "in": ["card"] }
+  ]
+}
