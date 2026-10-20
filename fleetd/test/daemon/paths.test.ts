@@ -2,7 +2,11 @@
 //
 // Seam: paths(args) in src/daemon/paths.ts, pure. Paths has stateDir, configDir, socket,
 // socketDir (dirname of socket), db, lock, esaState, tasks, worktrees, workers, chats,
-// parcels, pkg, routerKey.
+// parcels, pkg, routerKey, and (step 2, 2a) projects and gitconfig (STEP-2-PLAN §2 Paths, G42,
+// G43). `PathArgs.projects` is optional: absent, `projects` is `<state>/projects`; given, it is
+// taken as given (resolved). The no-flag default is `~/projects` (G42), set by parseArgs from the
+// home it is given: the daemon's own; for `fleet project add`, the `fleet` user's home looked up
+// with `getent passwd fleet`, and the CLI refuses when there is no `fleet` user (G77).
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,6 +33,14 @@ describe('paths', () => {
     assert.equal(p.parcels, '/srv/st/parcels');
     assert.equal(p.pkg, '/srv/st/pkg');
     assert.equal(p.routerKey, '/srv/cfg/router.key');
+    assert.equal(p.gitconfig, '/srv/st/gitconfig');
+    assert.equal(p.projects, '/srv/st/projects', 'projects defaults to <state>/projects when absent');
+  });
+
+  it('takes projects as given when present', () => {
+    const p = paths({ ...args, projects: '/srv/clones/' });
+    assert.equal(p.projects, '/srv/clones');
+    assert.equal(p.gitconfig, '/srv/st/gitconfig');
   });
 
   it('carries the socket and its dir', () => {
@@ -46,6 +58,11 @@ describe('paths', () => {
     assert.equal(p.esaState, '/home/fleet/.cache/fleet/esa');
     assert.equal(p.routerKey, '/home/fleet/.config/fleet/router.key');
     assert.equal(p.socketDir, '/home/fleet/run');
+    assert.equal(p.gitconfig, '/home/fleet/.cache/fleet/gitconfig');
+    assert.equal(p.projects, '/home/fleet/projects', 'G42: ~/projects without --state-dir');
+    const s = parseArgs(['--state-dir', '/srv/st'], { home: '/home/fleet' });
+    if ('error' in s) assert.fail(s.error);
+    assert.equal(paths(s).projects, '/srv/st/projects', 'G42: <state-dir>/projects with --state-dir');
   });
 
   it('normalizes a trailing slash on the dirs', () => {
