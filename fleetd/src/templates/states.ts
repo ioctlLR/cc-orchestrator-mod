@@ -101,9 +101,11 @@ export function claim(store: Store, task: TaskId): { attempt: number; replacemen
  */
 export function cancel(store: Store, task: TaskId, reason?: string):
   { changed: true } | { changed: false; reason: string } {
-  const t = store.tasks.get(task);
-  if (!t) throw new Error(`cancel: unknown task ${task}`);
-  if (TERMINAL.has(t.state)) return { changed: false, reason: `task ${task} is already ${t.state}` };
-  store.tasks.setState(task, 'cancelled', reason);
-  return { changed: true };
+  return store.tx(() => {
+    const t = store.tasks.get(task);
+    if (!t) throw new Error(`cancel: unknown task ${task}`);
+    if (TERMINAL.has(t.state)) return { changed: false as const, reason: `task ${task} is already ${t.state}` };
+    store.tasks.setState(task, 'cancelled', reason);
+    return { changed: true as const };
+  });
 }
