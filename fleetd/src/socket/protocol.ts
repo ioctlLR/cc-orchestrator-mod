@@ -99,7 +99,7 @@ export type ActingCall = typeof ACTING_CALLS[number];
 
 /** Calls registered in step 1 but answered 501 until the build step named here implements them
  * (BUILD-PLAN's order: results, guidance, gc, the scheduler's pause/resume/stop and the token
- * files are step 2; unseen and the parcel calls come with the client mod, step 4). */
+ * files are step 2; the parcel calls come with the client mod, step 4; unseen is built, F2). */
 export const LATER_CALLS: Readonly<Record<string, number>> = Object.freeze({
   result: 2, guide: 2, gc: 2, pause: 2, resume: 2, stop: 2, token: 2,
   parcel_send: 4, parcel_list: 4, parcel_read: 4, parcel_import: 4,
