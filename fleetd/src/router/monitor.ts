@@ -95,6 +95,7 @@ export class RouterMonitor extends EventEmitter<{ change: [EndpointView]; health
   #modelList: ServerModel[] | null = null;
   #anySuccess = false;
   #configError: Extract<EndpointHealth, { state: 'config_error' }> | null = null;
+  #authKind: ReadKind | null = null;
   readonly #fails: Record<ReadKind, number> = { router: 0, status: 0, models: 0 };
   readonly #lastFail: Partial<Record<ReadKind, Failure>> = {};
   #seq = 0;
@@ -267,11 +268,16 @@ export class RouterMonitor extends EventEmitter<{ change: [EndpointView]; health
   #succeeded(kind: ReadKind): void {
     this.#fails[kind] = 0;
     this.#anySuccess = true;
-    this.#clearAuth();
+    this.#clearAuth(kind);
   }
 
-  #clearAuth(): void {
-    if (this.#configError?.reason === 'auth') this.#configError = null;
+  /** An auth error is cleared only by the read kind that raised it: a key lacking scope for /router
+   * (403 insufficient_scope) must not be cleared by a /v1/models success in the same poll. */
+  #clearAuth(kind: ReadKind): void {
+    if (this.#configError?.reason === 'auth' && this.#authKind === kind) {
+      this.#configError = null;
+      this.#authKind = null;
+    }
   }
 
   #failed(kind: ReadKind, error: unknown, key: string): void {
@@ -282,6 +288,7 @@ export class RouterMonitor extends EventEmitter<{ change: [EndpointView]; health
         reason: 'auth',
         message: `llama-router rejected the key in ${this.#keyFile}${status}; put a client key there with: fleet router-key set`,
       };
+      this.#authKind = kind;
       return;
     }
     const reason: DownReason = error instanceof RouterError && error.status !== undefined ? 'bad_response' : 'unreachable';
@@ -290,7 +297,7 @@ export class RouterMonitor extends EventEmitter<{ change: [EndpointView]; health
 
   /** A failure that is not an auth error: counts toward down_after, and a key the router rejected is no longer the cause. */
   #failedWith(kind: ReadKind, reason: DownReason, message: string): void {
-    this.#clearAuth();
+    this.#clearAuth(kind);
     this.#fails[kind] += 1;
     this.#lastFail[kind] = { reason, message, seq: ++this.#seq };
   }
