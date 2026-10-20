@@ -46,6 +46,17 @@ function world(on: On, forbidden: readonly string[]): World {
   on('ui.log', ($, e) => { w.logs.push(e.text); return { value: undefined } as never })
   on('ui.status', () => ({ value: undefined }) as never)
   on('ui.toast', () => ({ value: undefined }) as never)
+  // A minimal fleetd for a client that attaches (4b): attach, poll_wakes and detach answered on
+  // fleetd's wire (fleetd/src/socket/protocol.ts); left out where http.fetch is forbidden.
+  if (!forbidden.includes('http.fetch')) {
+    on('http.fetch', ($, e) => {
+      const call = /\/v1\/([^/?#]+)$/.exec(e.url)?.[1]
+      const data = call === 'attach'
+        ? { attachment: 'att-test-1', project: null, project_target: null, protocol: 1, poll_interval_ms: 5000 }
+        : call === 'poll_wakes' ? { wakes: [] } : {}
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ ok: true, data }) } } as never
+    })
+  }
   for (const ev of forbidden) {
     if (ev === 'process.spawn') {
       // a streaming event: its hook is an async generator
@@ -199,7 +210,7 @@ export const stateContract: {
     { state: 'protocol', message: 'fleetd speaks protocol 2; update the mod' },
     { state: 'unconfigured' },
   ],
-  attachment: [null, { id: 'att-1', sessionId: 'sess-1', project: null, target: null }, { id: 'att-2', sessionId: 'sess-2', project: 'proj', target: 'main' }],
+  attachment: [null, { id: 'att-1', sessionId: 'sess-1', project: null, target: null, pollIntervalMs: 5000 }, { id: 'att-2', sessionId: 'sess-2', project: 'proj', target: 'main', pollIntervalMs: 5000 }],
   mode: [true, false],
   wakes: { lastDelivered: 0, deferred: 0 },
   status: [null, { running: 1, queued: 2, asks: 0, unseen: 3 }],

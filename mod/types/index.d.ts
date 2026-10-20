@@ -11,6 +11,8 @@ export type FleetAttachment = {
   sessionId: string
   project: string | null
   target: string | null
+  /** attach's poll_interval_ms: a reused attachment (after a hot reload) polls at it. */
+  pollIntervalMs: number
 } | null
 
 export type FleetWakes = { lastDelivered: number; deferred: number }
