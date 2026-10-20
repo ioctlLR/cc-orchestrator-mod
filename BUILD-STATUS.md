@@ -152,7 +152,7 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | F4 | **done** (final review: an issue whose account is no longer configured is refused) | tests 1, impl 0 | |
 | 1d | **done** (local j-65001a; final review: unsubscribe on close, listener throws kept from ESA) | tests 0, impl 0 | |
 | 1a | tests passed (fe49847); local jobs j-6ddef6 (config), j-ebf596 (monitor) | tests 0 | |
-| 1b | tests passed (d6b1f66); local job j-c9899d | tests 0 | |
+| 1b | **done** (local j-c9899d; impl 1 fix by the orchestrator: strict schemas, non-empty text, own-property lookups) | tests 0, impl 1 | empty `citations: []` is left to the gate's validator |
 | L1 | tests passed (cf45a5e, 4ab56fa); local jobs j-8e556c, j-9a68c7 implementing | tests 1 | digest dropped the oldest wakes; porcelain fixtures not real; `-z`; tag named main |
 
 ### Local-model log (the owner wants an assessment at the end: output quality given the brief, MCP tool-design suggestions)

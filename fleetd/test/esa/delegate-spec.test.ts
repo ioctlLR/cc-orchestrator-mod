@@ -157,6 +157,7 @@ test('a replacement starts from its handoff (X10); a first launch has none', () 
 test('refusals: a network type, an unknown profile, a declared skill with no text', () => {
   assert.throws(() => buildDelegate(input({ spec: attempt({ type: type({ network: true }) }) })), /network/);
   assert.throws(() => buildDelegate(input({ profile: 'no-such-profile' })), /no-such-profile/);
+  assert.throws(() => buildDelegate(input({ profile: 'constructor' })), /constructor/, 'an inherited key is not a profile');
   assert.throws(() => buildDelegate(input({ spec: attempt({ type: type({ skills: ['ghost-skill'] }) }) })), /ghost-skill/);
 });
 

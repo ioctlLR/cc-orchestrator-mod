@@ -24,7 +24,7 @@
 //   Group          { header: string, citations: Citation[] }                    (§4a; domain.ts CitationGroup)
 //   Citation       { path: string, lines?: [int,int][], seconds?: [number,number][],
 //                    region?: [n,n,n,n], note?: string }                         (§4a; `rev` is fleetd's to pin)
-// ESA's flat ask_parent form ({ path, lines: "12-40" } with no group, G37) is refused here: fleetd's own tools
+// ESA's flat ask_parent form ({ path, lines: "12-40" } with no group; DESIGN §4a, §10) is refused here: fleetd's own tools
 // carry groups. Bounds, header word caps and file existence are the gate's citation validator's job, not the
 // schema's, so nothing below pins them. pi coerces strings to numbers before validating, so the refusal of
 // lines [['1', '2']] below holds at the schema level only, not in a live job.
@@ -52,6 +52,7 @@ function accepts(t: ResultTool, args: unknown): boolean {
 
 const GROUP = { header: 'The change and its test', citations: [{ path: 'src/a.ts', lines: [[3, 9]] }] };
 const HANDOFF = { outcome: 'done', summary: 'Added the parser.', citations: [GROUP] };
+const withCitation = (c: unknown) => ({ ...HANDOFF, citations: [{ header: 'h', citations: [c] }] });
 
 test('RESULT_TOOLS is fleet_handoff then fleet_escalate, each an ESA-acceptable object schema with a description', () => {
   assert.deepEqual(RESULT_TOOLS.map((t) => t.name), ['fleet_handoff', 'fleet_escalate']);
@@ -103,7 +104,6 @@ test('fleet_escalate takes { reason, citations }', () => {
 
 test('citations are groups of fleetd citations, in every form §4a names', () => {
   const h = tool(RESULT_TOOLS, 'fleet_handoff');
-  const withCitation = (c: unknown) => ({ ...HANDOFF, citations: [{ header: 'h', citations: [c] }] });
   assert.ok(accepts(h, withCitation({ path: 'src/a.ts' })), 'a whole file');
   assert.ok(accepts(h, withCitation({ path: 'src/a.ts', lines: [[1, 2], [7, 30]], note: 'the two call sites' })));
   assert.ok(accepts(h, withCitation({ path: 'take.wav', seconds: [[0, 1.5]] })), 'audio');
@@ -111,7 +111,7 @@ test('citations are groups of fleetd citations, in every form §4a names', () =>
   assert.ok(accepts(h, { ...HANDOFF, citations: [GROUP, { header: 'Second', citations: [{ path: 'b.md' }] }] }));
 });
 
-test('ESA\'s flat citation form and header-less groups are refused (G37: fleetd\'s tools carry groups)', () => {
+test('ESA\'s flat citation form and header-less groups are refused (DESIGN §4a, §10: fleetd\'s tools carry groups)', () => {
   const h = tool(RESULT_TOOLS, 'fleet_handoff');
   assert.ok(!accepts(h, { ...HANDOFF, citations: [{ path: 'src/a.ts', lines: '12-40' }] }), 'flat list, no group');
   assert.ok(!accepts(h, { ...HANDOFF, citations: [{ header: 'h', citations: [{ path: 'src/a.ts', lines: '12-40' }] }] }),
@@ -122,4 +122,17 @@ test('ESA\'s flat citation form and header-less groups are refused (G37: fleetd\
     'line numbers are numbers');
   const e = tool(RESULT_TOOLS, 'fleet_escalate');
   assert.ok(!accepts(e, { reason: 'x', citations: [{ path: 'src/a.ts', lines: '1-2' }] }));
+});
+
+test('every object refuses unknown keys and empty text (a typo must not drop a field silently)', () => {
+  const h = tool(RESULT_TOOLS, 'fleet_handoff');
+  const e = tool(RESULT_TOOLS, 'fleet_escalate');
+  assert.ok(!accepts(h, { ...HANDOFF, next_step: 'typo' }), 'handoff key');
+  assert.ok(!accepts(h, withCitation({ path: 'src/a.ts', line: 12 })), 'citation key (would widen to a whole file)');
+  assert.ok(!accepts(h, { ...HANDOFF, citations: [{ ...GROUP, title: 'x' }] }), 'group key');
+  assert.ok(!accepts(e, { reason: 'r', citations: [GROUP], extra: 1 }), 'escalate key');
+  assert.ok(!accepts(h, { ...HANDOFF, summary: '' }), 'empty summary');
+  assert.ok(!accepts(e, { reason: '', citations: [GROUP] }), 'empty reason');
+  assert.ok(!accepts(h, { ...HANDOFF, citations: [{ header: '', citations: [] }] }), 'empty header');
+  assert.ok(!accepts(h, withCitation({ path: '' })), 'empty path');
 });
