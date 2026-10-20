@@ -1,0 +1,375 @@
+// SCHEMA_V1: the DDL for every table and index of STEP-1-PLAN.md §2.3 (sub-item 3a).
+// Columns and CHECKs follow §2.3 verbatim, plus one addition: tasks.state is
+// CHECKed against domain.ts's TASK_STATES (§2.3 lists no CHECK there). Times are INTEGER ms since epoch;
+// JSON columns are TEXT; `id PK` becomes `id INTEGER PRIMARY KEY` (attachments.id TEXT).
+
+import { TASK_STATES } from '../domain.ts';
+
+/** `CHECK(state IN (...))` list built from domain.ts's TASK_STATES. */
+const TASK_STATE_LIST = TASK_STATES.map((s) => `'${s}'`).join(', ');
+
+export const SCHEMA_V1: string = `
+CREATE TABLE meta (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+
+CREATE TABLE accounts (
+  name TEXT PRIMARY KEY,
+  wait_class TEXT,
+  engineer INTEGER,
+  unix_user TEXT,
+  uid INTEGER,
+  updated_at INTEGER
+);
+
+CREATE TABLE projects (
+  key TEXT PRIMARY KEY,
+  account TEXT,
+  forge_remote TEXT,
+  checkout TEXT,
+  updated_at INTEGER
+);
+
+CREATE TABLE tasks (
+  id INTEGER PRIMARY KEY,
+  project TEXT,
+  template TEXT,
+  node TEXT,
+  function TEXT,
+  root INTEGER REFERENCES tasks(id) DEFERRABLE INITIALLY DEFERRED,
+  parent INTEGER,
+  seq INTEGER,
+  performer TEXT,
+  agent_type TEXT,
+  model TEXT,
+  judge TEXT CHECK(judge IS NULL OR judge IN ('project', 'general')),
+  state TEXT CHECK(state IN (${TASK_STATE_LIST})),
+  state_reason TEXT,
+  trigger TEXT,
+  attempt INTEGER DEFAULT 0,
+  failed_attempts INTEGER DEFAULT 0,
+  max_attempts INTEGER,
+  priority INTEGER,
+  worktree TEXT,
+  branch TEXT,
+  in_artifacts TEXT,
+  out_artifacts TEXT,
+  budget_active_ms INTEGER,
+  created_by TEXT,
+  handoff TEXT,
+  notes TEXT,
+  carry_snapshot INTEGER,
+  rollback_to TEXT,
+  created_at INTEGER,
+  updated_at INTEGER,
+  started_at INTEGER,
+  ended_at INTEGER
+);
+
+CREATE TABLE pipelines (
+  root INTEGER PRIMARY KEY REFERENCES tasks(id) DEFERRABLE INITIALLY DEFERRED,
+  template TEXT,
+  template_def TEXT,
+  account TEXT,
+  parent_task INTEGER,
+  state TEXT CHECK(state IN ('open', 'closed', 'cancelled')),
+  rounds TEXT,
+  round_limits TEXT,
+  last_gate_commit TEXT,
+  implicit_parent INTEGER,
+  waiting_reapproval INTEGER DEFAULT 0,
+  stale_marked_at INTEGER,
+  created_at INTEGER,
+  closed_at INTEGER
+);
+
+CREATE TABLE task_deps (
+  task INTEGER,
+  dep INTEGER,
+  PRIMARY KEY(task, dep)
+);
+
+CREATE TABLE task_events (
+  id INTEGER PRIMARY KEY,
+  task INTEGER,
+  at INTEGER,
+  from_state TEXT,
+  to_state TEXT,
+  reason TEXT
+);
+
+CREATE TABLE attempts (
+  id INTEGER PRIMARY KEY,
+  task INTEGER,
+  n INTEGER,
+  state TEXT,
+  endpoint TEXT,
+  model TEXT,
+  account TEXT,
+  agent_type_def TEXT,
+  template_def TEXT,
+  outcome TEXT,
+  ended_by TEXT,
+  error_class TEXT,
+  failure TEXT,
+  handoff TEXT,
+  nudges INTEGER,
+  policy_violations TEXT,
+  active_ms INTEGER,
+  started_at INTEGER,
+  ended_at INTEGER,
+  UNIQUE(task, n)
+);
+
+CREATE TABLE sessions (
+  id INTEGER PRIMARY KEY,
+  attempt INTEGER,
+  seq INTEGER,
+  esa_job TEXT,
+  engine_session_id TEXT,
+  conversation_id TEXT,
+  started_at INTEGER,
+  ended_at INTEGER
+);
+
+CREATE TABLE snapshots (
+  id INTEGER PRIMARY KEY,
+  attempt INTEGER,
+  seq INTEGER,
+  ref TEXT,
+  tree TEXT,
+  created_at INTEGER
+);
+
+CREATE TABLE tool_calls (
+  id INTEGER PRIMARY KEY,
+  attempt INTEGER,
+  session INTEGER,
+  seq INTEGER,
+  tool TEXT,
+  input TEXT,
+  verdict TEXT,
+  reason TEXT,
+  result TEXT,
+  is_error INTEGER,
+  started_at INTEGER,
+  ended_at INTEGER
+);
+
+CREATE TABLE questions (
+  id INTEGER PRIMARY KEY,
+  task INTEGER,
+  attempt INTEGER,
+  question TEXT,
+  citations TEXT,
+  rung TEXT,
+  state TEXT CHECK(state IN ('open', 'answered', 'withdrawn')),
+  answer TEXT,
+  answered_by TEXT,
+  raised_at INTEGER,
+  answered_at INTEGER
+);
+
+CREATE TABLE asks (
+  id INTEGER PRIMARY KEY,
+  task INTEGER,
+  attempt INTEGER,
+  tool TEXT,
+  input TEXT,
+  input_key TEXT,
+  scope_key TEXT,
+  reason TEXT,
+  routed_to TEXT,
+  state TEXT CHECK(state IN ('pending', 'approved', 'denied', 'withdrawn')),
+  scope TEXT CHECK(scope IS NULL OR scope IN ('once', 'task', 'type')),
+  answered_by TEXT,
+  deny_reason TEXT,
+  raised_at INTEGER,
+  answered_at INTEGER,
+  issue_raised_at INTEGER
+);
+
+CREATE TABLE approvals (
+  id INTEGER PRIMARY KEY,
+  ask INTEGER,
+  task INTEGER,
+  kind TEXT CHECK(kind IN ('once', 'task', 'replacement')),
+  tool TEXT,
+  scope_key TEXT,
+  input_key TEXT,
+  consumed_at INTEGER,
+  created_at INTEGER
+);
+
+CREATE TABLE grants (
+  id INTEGER PRIMARY KEY,
+  agent_type TEXT,
+  tool TEXT,
+  scope_key TEXT,
+  ask INTEGER,
+  created_by TEXT,
+  created_at INTEGER,
+  revoked_at INTEGER,
+  revoked_by TEXT
+);
+
+CREATE TABLE escalations (
+  id INTEGER PRIMARY KEY,
+  task INTEGER,
+  trigger TEXT,
+  rung TEXT,
+  state TEXT CHECK(state IN ('open', 'resolved')),
+  resolution TEXT,
+  created_at INTEGER,
+  resolved_at INTEGER
+);
+
+CREATE TABLE attachments (
+  id TEXT PRIMARY KEY,
+  session_id TEXT,
+  cwd TEXT,
+  project TEXT,
+  account TEXT,
+  kind TEXT CHECK(kind IN ('chat', 'issue')),
+  issue INTEGER,
+  protocol INTEGER,
+  peer_uid INTEGER,
+  peer_pid INTEGER,
+  attached_at INTEGER,
+  last_poll_at INTEGER,
+  detached_at INTEGER,
+  expired_at INTEGER
+);
+
+CREATE TABLE parcels (
+  id INTEGER PRIMARY KEY,
+  sender TEXT,
+  recipient TEXT,
+  note TEXT,
+  created_at INTEGER,
+  imported_at INTEGER
+);
+
+CREATE TABLE parcel_items (
+  id INTEGER PRIMARY KEY,
+  parcel INTEGER,
+  kind TEXT CHECK(kind IN ('text', 'link', 'file', 'git')),
+  value TEXT,
+  path TEXT,
+  bytes INTEGER
+);
+
+CREATE TABLE issues (
+  id INTEGER PRIMARY KEY,
+  account TEXT,
+  kind TEXT,
+  root INTEGER,
+  standalone_key TEXT,
+  title TEXT,
+  state TEXT CHECK(state IN ('open', 'resolved')),
+  created_at INTEGER,
+  updated_at INTEGER,
+  resolved_at INTEGER,
+  UNIQUE(account, root),
+  UNIQUE(account, standalone_key)
+);
+
+CREATE TABLE issue_events (
+  id INTEGER PRIMARY KEY,
+  issue INTEGER,
+  at INTEGER,
+  kind TEXT,
+  text TEXT
+);
+
+CREATE TABLE issue_chats (
+  id INTEGER PRIMARY KEY,
+  issue INTEGER,
+  pid INTEGER,
+  session_id TEXT,
+  socket_path TEXT,
+  log_path TEXT,
+  started_at INTEGER,
+  closed_at INTEGER
+);
+
+CREATE TABLE artifacts (
+  id INTEGER PRIMARY KEY,
+  task INTEGER,
+  name TEXT,
+  path TEXT,
+  kind TEXT,
+  bytes INTEGER,
+  sha256 TEXT,
+  created_at INTEGER
+);
+
+CREATE TABLE manifests (
+  id INTEGER PRIMARY KEY,
+  task INTEGER,
+  attempt INTEGER,
+  session INTEGER,
+  groups TEXT,
+  delivered_at INTEGER
+);
+
+CREATE TABLE endpoint_state (
+  endpoint TEXT PRIMARY KEY,
+  state TEXT CHECK(state IN ('up', 'down', 'config_error')),
+  reason TEXT,
+  message TEXT,
+  since INTEGER,
+  updated_at INTEGER
+);
+
+CREATE TABLE observations (
+  id INTEGER PRIMARY KEY,
+  endpoint TEXT,
+  at INTEGER,
+  kind TEXT,
+  body TEXT
+);
+
+CREATE TABLE model_stats (
+  model TEXT PRIMARY KEY,
+  load_ms_ewma REAL,
+  decode_tok_s REAL,
+  prefill_tok_s REAL,
+  updated_at INTEGER
+);
+
+CREATE TABLE swaps (
+  id INTEGER PRIMARY KEY,
+  endpoint TEXT,
+  gpu TEXT,
+  model_left TEXT,
+  model_loaded TEXT,
+  started_at INTEGER,
+  ended_at INTEGER,
+  held TEXT,
+  waiting TEXT
+);
+
+CREATE TABLE usage (
+  account TEXT,
+  model TEXT,
+  span_s INTEGER,
+  window_start INTEGER,
+  input INTEGER,
+  output INTEGER,
+  cache_read INTEGER,
+  cache_write INTEGER,
+  weighted REAL,
+  PRIMARY KEY(account, model, span_s, window_start)
+);
+
+CREATE INDEX tasks_root ON tasks(root);
+CREATE INDEX tasks_state ON tasks(state);
+CREATE INDEX task_deps_dep ON task_deps(dep);
+CREATE INDEX attempts_task ON attempts(task);
+CREATE INDEX asks_state_routed ON asks(state, routed_to);
+CREATE INDEX attachments_account_project_poll ON attachments(account, project, last_poll_at);
+CREATE INDEX issues_account_state ON issues(account, state);
+CREATE INDEX observations_endpoint_at ON observations(endpoint, at);
+`;

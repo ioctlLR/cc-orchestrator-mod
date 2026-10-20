@@ -169,6 +169,20 @@ describe('store schema migrations (3a)', () => {
     }
   });
 
+  it('accepts ask scope once, task, type and NULL, and rejects an unknown one (CHECK)', () => {
+    const db = freshDb();
+    try {
+      const insert = db.prepare('INSERT INTO asks (id, scope) VALUES (?, ?)');
+      [['once', 1], ['task', 2], ['type', 3], [null, 4]].forEach(([scope, id]) => {
+        assert.doesNotThrow(() => insert.run(id as number, scope as string | null), `scope ${scope} refused`);
+      });
+      assert.throws(() => insert.run(5, 'bogus'), CHECK_FAILED);
+      assert.equal(count(db, 'asks'), 4);
+    } finally {
+      db.close();
+    }
+  });
+
   it('accepts a known attachment kind and rejects an unknown one (CHECK)', () => {
     const db = freshDb();
     try {
