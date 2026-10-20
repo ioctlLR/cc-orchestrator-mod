@@ -36,7 +36,7 @@ Human section checked: 2026-10-20 11:31 -05:00
 
 | What | Unblocks |
 |---|---|
-| Router key: add a `client` key named `fleetd` to llama-router's `api_keys_file`, then in `fleetd/` run `printf %s '<key>' \| node --import tsx src/cli/fleet.ts router-key set` and `FLEET_LIVE_ROUTER=1 npm run test:live` (read-only: no model load or swap) | step 1 item 7c, the live `/status` check; I record the result in SPIKE.md and DESIGN §13 |
+| Router key: add a `client` key named `fleetd` to llama-router's `api_keys_file`, then in `fleetd/` run `node --import tsx src/cli/fleet.ts router-key set` (it prompts with echo off, so the key stays out of shell history) and `FLEET_LIVE_ROUTER=1 npm run test:live` (read-only: no model load or swap) | step 1 item 7c, the live `/status` check; I record the result in SPIKE.md and DESIGN §13 |
 | `claude setup-token` | step 0 A-S checks, step 2 Anthropic half |
 | Create the `fleet` user | bare-clone checks, step 7 |
 | Issue-chat checks that need the app or your phone (N-S5 to N-S9) | N-P6, N-P5, step 5a |
