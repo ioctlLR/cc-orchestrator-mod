@@ -423,6 +423,25 @@ describe('validateTemplates: the whole set, the one validation path', () => {
     }
   });
 
+  it('order independence where a parent-reason rejection sits mid-chain (u spawns t; t has an absent parent and spawns s; s is invalid)', () => {
+    const def = (name: string, spawn?: string, parent?: string): TemplateDef => ({
+      name, input: 'brief', workspace: 'git',
+      ...(parent ? { parent: { template: parent, spawn_node: 'spawn' } } : {}),
+      nodes: [
+        { id: 'list', function: 'produce', by: name === 's' ? 'nobody' : 'implementer', in: ['brief'], out: ['items[]'] },
+        ...(spawn ? [
+          { id: 'spawn', function: 'spawn' as const, spawn: { template: spawn, over: 'items[]' } },
+          { id: 'join', function: 'join' as const, join: 'spawn' },
+        ] : []),
+      ],
+    });
+    const defs = new Map([['s', def('s')], ['t', def('t', 's', 'absent')], ['u', def('u', 't')]]);
+    for (const order of [['s', 't', 'u'], ['t', 's', 'u'], ['u', 't', 's']]) {
+      const r = validateTemplates(new Map(order.map((n) => [n, defs.get(n)!] as const)), AGENT_TYPES);
+      assert.deepEqual(names(r.accepted), [], `order ${order.join(',')}`);
+    }
+  });
+
   it('a parent chain cascades: B has an absent parent and spawns C; C\'s parent is B; both rejected', () => {
     const all = validSet();
     const b: TemplateDef = {
