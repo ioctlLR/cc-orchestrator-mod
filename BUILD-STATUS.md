@@ -2,15 +2,16 @@
 
 ## For humans
 
-What changed: 2026-10-20 08:04 -05:00. Step 1 plan adopted (STEP-1-PLAN.md); item 1a's package scaffold committed.
-Human section checked: 2026-10-20 08:04 -05:00
+What changed: 2026-10-20 09:22 -05:00. 11 of step 1's sub-items done; 4c, 5a, 6b, 7b in progress; one ruling for you to check (bash prefixes).
+Human section checked: 2026-10-20 09:22 -05:00
 
 **Read this first**
 
-- Now: step 1 (fleetd core), item 1a. The package is a root npm workspace so local-model sandboxes can see its dependencies.
+- Now: step 1 (fleetd core): 1a, 1b, 2a, 2b, 3a, 3b, 4a, 4b, 5b, 6a, 7a done; 4c, 5a, 6b, 7b in progress; then 4d, 5c, 6c and the daemon wiring.
 - Blocked: nothing.
 - Needs you: nothing yet. Your queue is below.
-- The plan proposes 30 defaults where DESIGN.md is silent (STEP-1-PLAN.md §7, G1–G30). Building follows them; rule on any you disagree with.
+- The plan proposes defaults where DESIGN.md is silent (STEP-1-PLAN.md §7, G1–G32). Building follows them; rule on any you disagree with.
+- One ruling to check: a reviewer showed that `bash_prefixes` can be escaped by commands a worker writes to a file and a builtin re-evaluates. I ruled it a documented gap, not a parser defect, citing DESIGN §6 (prefix lists narrow, the sandbox confines). Say if you want those forms refused.
 
 ### Progress
 
@@ -61,7 +62,7 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 3b | **done** (36c85c3; final review: no changes) | tests 1, impl 1 | check-then-write outside tx; inconsistent unknown-id handling; fixed |
 | 4b | **done** (ca71bb4; final review: cancel in one tx) | tests 0, impl 0 | |
 | 4c | tests writing | 0 | |
-| 2b | impl committed (a3d1055); final-review send-back failed review → impl try 2 | tests 1, impl 1 | symlink leak (fixed); last-good templates not re-validated (fixing) |
+| 2b | **done** (663579e) | tests 1, impl 2 | symlink leak; last-good templates not re-validated; both fixed |
 | 4a | **done** (6caa136; final review: real order regression test) | tests 1, impl 1 | order-dependent cascade; a test contradicted its header (ruled for the header) |
 | 5a | tests passed (955c75c, try 2); bash/keys (Claude) in review; classify/paths (local) running | tests 1 | arithmetic-expansion bypass; grey scope-key laundering; open `fleet_*` prefix |
 | 5b | **done** (013e892; final review: missing artifact dir, trailing slash) | tests 1, impl 0 | |
