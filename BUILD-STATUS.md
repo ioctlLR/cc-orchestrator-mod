@@ -30,7 +30,7 @@ Human section checked: 2026-10-20 11:31 -05:00
 |---|---|
 | 1, fleetd core | built, except 7c (needs the router key) |
 | 0, checks needing nothing | the `SO_PEERCRED` check is done (SPIKE.md §8); the others are next |
-| 2, 4 | next: the parts that wait on nothing from you |
+| 2, 4 | in progress on branch `build/step-2` (cut from `build/step-1`): the parts that wait on nothing from you; plans STEP-2-PLAN.md, STEP-4-PLAN.md |
 
 ### Asks for ESA (raise them when convenient; nothing here blocks the build)
 
