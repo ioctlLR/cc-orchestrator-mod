@@ -5,6 +5,7 @@
 import type { Store } from './store.ts';
 import { fromBool, fromJson, orNull, toBool, toJson, type Param, type Raw, row, rows } from './json.ts';
 import { TERMINAL, type Fn, type Performer, type ProjectKey, type TaskId, type TaskState, type AccountName } from '../domain.ts';
+import { assertTransition } from '../templates/states.ts';
 
 export interface TaskRow {
   id: TaskId; project: ProjectKey | null; template: string; node: string; fn: Fn | null; root: TaskId;
@@ -121,11 +122,17 @@ export class TaskRepo {
     return r ? toTask(r) : undefined;
   }
 
-  /** Change state, set state_reason and updated_at, append a task_events row. Throws on an unknown id. */
+  /** Change state, set state_reason and updated_at, append a task_events row. Throws on an unknown id
+   *  and on an illegal transition (4b's table, plus the max_attempts gate for failed → queued),
+   *  writing nothing. */
   setState(id: TaskId, to: TaskState, reason?: string): void {
     this.store.tx(() => {
-      const cur = row(this.store.db, 'SELECT state FROM tasks WHERE id = ?', id);
+      const cur = row(this.store.db, 'SELECT * FROM tasks WHERE id = ?', id);
       if (!cur) throw new Error(`setState: unknown task ${id}`);
+      assertTransition(cur.state as TaskState, to, {
+        failed_attempts: Number(cur.failed_attempts ?? 0),
+        max_attempts: cur.max_attempts as number,
+      });
       const at = this.store.clock.now();
       this.store.db.prepare('UPDATE tasks SET state = ?, state_reason = ?, updated_at = ? WHERE id = ?')
         .run(to, reason ?? null, at, id);
