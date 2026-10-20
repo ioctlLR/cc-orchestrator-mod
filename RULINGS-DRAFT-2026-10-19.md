@@ -1,14 +1,14 @@
-# Draft rulings for ten §15 items — 2026-10-19
+# Draft rulings for nine §15 items — 2026-10-19
 
 ## For humans
 
-What changed: first draft, written 2026-10-19 19:45 -05:00 from a crosscheck of DESIGN.md §15 against DESIGN.md, `FLEET-USER-2026-10-19.md`, SPIKE.md, RC-SPIKE-2026-10-17.md and ESA's docs. Nothing here is ruled yet and DESIGN.md is unchanged.
-Human section checked: 2026-10-19 19:45 -05:00
+What changed: 2026-10-19 21:09 -05:00, gaps 2 and 3 ruled as recommended and folded into DESIGN.md as D-P5 (socket allowlist) and D-P6 (Anthropic agents behind the egress proxy); the item count corrected to nine. First draft written 19:45 from a crosscheck of DESIGN.md §15 against DESIGN.md, `FLEET-USER-2026-10-19.md`, SPIKE.md, RC-SPIKE-2026-10-17.md and ESA's docs. None of the nine items is ruled yet.
+Human section checked: 2026-10-19 21:09 -05:00
 
 **Read this first**
 
-- Ten open items: A-P2, A-P4, A-P6, D-P1, N-P1, N-P2, N-P4, N-P5, N-P6. Three are housekeeping (A-P6, N-P1, A-P4), six need your ruling.
-- The crosscheck found four problems §15 doesn't list; two of them change the rulings (see "Gaps found").
+- Nine open items: A-P2, A-P4, A-P6, D-P1, N-P1, N-P2, N-P4, N-P5, N-P6. Three are housekeeping (A-P6, N-P1, A-P4), six need your ruling.
+- The crosscheck found four problems §15 doesn't list. Gaps 2 and 3 are now ruled; gaps 1 and 4 go with N-P6 and D-P1 (see "Gaps found").
 - Biggest one: the second person has no way to approve her own spec or merge today. N-P6 is that way, not a nicety.
 - Recommended in one line each: no writable Anthropic types in v1; settle the networked-type shape now, build it later; a standing home chat per person instead of the Remote Control daemon; retire the MCP front; approvals in chat through the engine's own permission prompt.
 - Needs you: accept, change or reject each recommendation below, then they get folded into DESIGN.md.
@@ -16,8 +16,8 @@ Human section checked: 2026-10-19 19:45 -05:00
 ### Gaps found
 
 1. **The second person can't approve anything.** Approvals happen only at the pane or with `/fleet`, which she never uses, and the chat tools have no approve tool. Her spec and merge approvals have no path.
-2. **The socket check blocks chat approvals and lets daemon sessions through.** fleetd refuses approvals from its own issue chats, so any in-chat approval is refused. Sessions a Remote Control daemon starts aren't fleetd's, so they would be accepted.
-3. **Anthropic agents still share the host network.** The fleet-user discussion recommended putting every sandbox behind fleetd's proxy; only the bootstrap fetch got it.
+2. **The socket check blocks chat approvals and lets daemon sessions through.** fleetd refuses approvals from its own issue chats, so any in-chat approval is refused. Sessions a Remote Control daemon starts aren't fleetd's, so they would be accepted. *Ruled 2026-10-19 (D-P5): an allowlist by Unix user, today only yours; N-P6 would add one narrow exception.*
+3. **Anthropic agents still share the host network.** The fleet-user discussion recommended putting every sandbox behind fleetd's proxy; only the bootstrap fetch got it. *Ruled 2026-10-19 (D-P6): every Anthropic agent goes behind the proxy from the start, with only the Anthropic API allowed.*
 4. **Networked types clash with the download rule.** A networked type with a shell could install packages with the network open, which the D-P4 ruling forbids.
 
 ### Housekeeping
@@ -32,7 +32,7 @@ Human section checked: 2026-10-19 19:45 -05:00
 
 | Item | Question | Recommendation |
 |---|---|---|
-| A-P2 | Any Anthropic worker types that write code, in v1? | No. Revisit after the first end-to-end run. Separately, put all Anthropic agents behind the egress proxy now (gap 3) |
+| A-P2 | Any Anthropic worker types that write code, in v1? | No. Revisit after the first end-to-end run. (Its network precondition is already met by the gap 3 ruling.) |
 | D-P1 | How agent types with network access work | Settle the shape now, build it with the first cloud project: a proxy with a per-type host list, cloud credentials added outside the sandbox, no package registries on the list |
 | N-P2 | Starting new work from the phone or laptop | A standing home chat per person, launched like an issue chat; not the Remote Control daemon |
 | N-P4 | How long issue chats live, how many at once | Idle-close only chats with nothing waiting on the person; overflow goes to the home chat; a closed issue's news starts a new chat; numbers set at step 5 |
@@ -46,8 +46,8 @@ Human section checked: 2026-10-19 19:45 -05:00
 ### Gaps, with sources
 
 1. DESIGN.md §10: "There is no approve, merge or token tool: those are a person's, through the pane and `/fleet`." §3 Accounts: the second person uses none of the owner's tools and gets "plain decisions about their own work (approve this result, send this back)". §6 "Who answers" scopes N-P6 to permission asks only. So `user` checks on her pipelines (spec approval, merge approval) are unanswerable as written. Her pipelines' grey-zone asks go to the owner, so for her, N-P6 is *only* about checks.
-2. §2b Service: fleetd accepts `approve`, `deny`, `grants`, `revoke` "only from a peer that is not one of its issue chats, checked with `SO_PEERCRED` against the issue chats' pids". The mod's socket calls come from the `claude` process, so an in-chat approval has an issue chat's pid. It is a denylist: any `fleet`-uid process fleetd did not launch passes, which includes sessions spawned by a `claude remote-control` daemon. Consider making it an allowlist (the owner's uid; `sudo -u fleet` CLI calls by their own route) regardless of N-P6.
-3. §6 Sandboxes, Anthropic agents: "with the network shared … and no proxy. The shared network is accepted for today's read-only types". `FLEET-USER-2026-10-19.md` second pass recommended "every sandbox in its own network namespace behind fleetd's proxies"; the ruling (§2b last bullet) cites only "§4 Bootstrap, Egress". Read-only types have no Bash, so the present risk is low (loopback services, abstract sockets), but A-P2 and D-P1 both depend on it. A-S4 tests the shared-network line and would change.
+2. §2b Service: fleetd accepts `approve`, `deny`, `grants`, `revoke` "only from a peer that is not one of its issue chats, checked with `SO_PEERCRED` against the issue chats' pids". The mod's socket calls come from the `claude` process, so an in-chat approval has an issue chat's pid. It is a denylist: any `fleet`-uid process fleetd did not launch passes, which includes sessions spawned by a `claude remote-control` daemon. Consider making it an allowlist (the owner's uid; `sudo -u fleet` CLI calls by their own route) regardless of N-P6. Ruled so as D-P5: DESIGN.md §2b (the peer's uid must be an account's `unix_user`, new in §12's `accounts/<name>.json`; `fleet token set` and `fleet router-key set` write files and never call), §16 step 1.
+3. §6 Sandboxes, Anthropic agents: "with the network shared … and no proxy. The shared network is accepted for today's read-only types". `FLEET-USER-2026-10-19.md` second pass recommended "every sandbox in its own network namespace behind fleetd's proxies"; the ruling (§2b last bullet) cites only "§4 Bootstrap, Egress". Read-only types have no Bash, so the present risk is low (loopback services, abstract sockets), but A-P2 and D-P1 both depend on it. A-S4 tests the shared-network line and would change. Ruled as D-P6, built up front: DESIGN.md §2, §4 Bootstrap (Egress), §6 Sandboxes, §11a (forwarder, `HTTPS_PROXY`/`HTTP_PROXY`, `NO_PROXY` unset), §15 A-P2, D-P1 and A-S4, §16 step 2. The owner noted that Claude Code supports `HTTP_PROXY` and `HTTPS_PROXY` officially; A-S4 still measures the wire hook and stream-json through it, and the proxy's refused log shows any other host the engine tries.
 4. §4 Bootstrap: "Code the fleet downloads runs only in a sandbox, and never while the network is open (§1; ruled 2026-10-19, D-P4)." A networked type with Bash breaks that unless the allowlist excludes registries.
 
 ### A-P6
@@ -66,7 +66,7 @@ Human section checked: 2026-10-19 19:45 -05:00
 
 - Under §2b, `fleet` holds both Anthropic tokens, both issue-chat logins, the router key and both GitHub tokens; §2b already says to revisit `fleet-agent` "if Bash-bearing or networked types make an escape the likelier failure".
 - Fable's escalation already gives Anthropic judgement on hard cards; its guidance is acted on by a local worker. Revisit after §16 step 8 with local failure rates.
-- Egress for all Anthropic agents (gap 3): reuse the bootstrap proxy, allowlist the Anthropic API only. Verify `claude` honours `HTTPS_PROXY` for API traffic, and the wire hook and stream-json unaffected; fold into A-S4.
+- Egress for all Anthropic agents (gap 3): ruled and folded as D-P6 (see Gaps, 3).
 - A-P4 options as written: the Bash-policy deny is unenforceable, since §6 does not check paths in Bash ("a path rule would reject `/usr/bin/python`") and any interpreter bypasses a prefix rule. Remaining: mask `/proc` in the sandbox (likely breaks tooling; and the parent's environ is readable by the same uid in the same pid namespace), or accept. Not explored: whether the engine scrubs credentials from Bash subprocess environments, or a non-dumpable parent; verify before relying on either. With egress limited to the Anthropic API, a leaked token's remaining exits are the work product (worktree, handoff) and extra API use on the account.
 
 ### D-P1
