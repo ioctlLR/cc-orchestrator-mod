@@ -87,10 +87,12 @@ Ignore j-7c68d7's speed: the GPU was shared with another 100k+ session at the ti
 | j-9b05c7 | implement | 4b state machine + setState wiring | ~2.5 min | success, 268/268; passed review first time | Only a nit (cancel not in one tx). |
 | j-3713f6 | implement | 4a validate + registry (292 lines) | ~13 min, 2 sessions | success, 64/64; failed review try 1 | Cascade exemption shaped to pass one test that contradicted its own header (test-fitting): model + test. |
 | j-4bf044 | implement | 4a cascade fix from `wip/` | ~2 min | success; passed review | Its new order test didn't exercise the bug (orchestrator added one that does). |
+| j-0a1e38 | implement | 5a classify + paths (2 files, 317 tests incl. a 249-row path table) | ~35 min, 4 sessions, 730k prompt tokens | success by its own report; asked a question that went unseen (900 s timeout), then wrote evaluate.ts and keys.ts beyond scope (its base predated keys.ts); only classify.ts and paths.ts kept | The test tables are too big for a 50k context: relays re-read them. Keep local jobs to one small test file. |
 
 MCP / ESA notes so far:
 - `job_status` long-polls only 50 s. Every poll costs the orchestrator a full context resend. Waiting with a background shell loop on `<cwd>/.esa/jobs/<job>/result.json` works and costs nothing until it fires. A blocking `wait_jobs([ids])`, or a completion notification, would avoid the workaround.
 - The sandbox binds only the main checkout's root `node_modules` (`sandbox.dep_dirs` is user-config only), so a nested package needs the workspace layout. Per-delegate `dep_dirs`, or matching `*/node_modules`, would remove that constraint.
+- A job's question (state `waiting_input`) is invisible to a `result.json` watcher, so it times out. The watcher should also wake on `waiting_input` (watch `job_status`'s state, or ESA could drop a `question.json` beside `result.json`); an MCP notification would be better still.
 - The result's `base` is the job's start commit. Diffing the branch against a later HEAD shows unrelated deletions, so take files with `git checkout esa/<job> -- <paths>`.
 
 ### Proposed design-doc changes
