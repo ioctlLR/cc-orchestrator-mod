@@ -1,0 +1,739 @@
+// Sub-item 5c: the policy gate: asks, held calls, approval scopes, grants, the error streak
+// (STEP-1-PLAN §2.5 PolicyGate, §3 Item 5 "5c", §7 G11, G14, G19, G26, G29; DESIGN §0 park,
+// §3 Accounts, §4 States, §4 Loop detection, §4a Out, §6 Grey zone, Approval scope, Who answers,
+// Replacement; ESA R12, the hook's abort signal). The pure evaluator is 5a's (evaluate.test.ts,
+// ctx.ts P1–P9) and the validator 5b's (citations.test.ts); this file drives the stateful layer
+// over a real in-memory Store, the basic config tree, the real evaluator and the real validator.
+//
+// Seam (src/policy/gate.ts), §2.5 plus these additions, which this file pins:
+//
+//   export interface AttemptRef { task: TaskId; attempt: number; ctx: CallContext }
+//       `attempt` is the attempts row id (what tool_calls.attempt and asks.attempt hold), not n.
+//   export class PolicyGate {
+//     constructor(deps: { store: Store; config: () => FleetConfig; clock: Clock;
+//       engine: Pick<TemplateEngine, 'handle'>; citations: CitationValidator;
+//       tree: (ref: AttemptRef) => TreeView });      // ADDED: the tree fleetd snapshots at the call (§4a Out)
+//     check(ref, call, { signal }): Promise<{ allow: true; pinned?: CitationGroup[] } | { allow: false; reason: string }>
+//       // ADDED: `pinned`, set for the five fleet result tools: the validator's pinned groups,
+//       // kept for the engine event (which the call's recorder, step 2, builds; the gate emits none)
+//     recordResult(ref, { tool, isError, denied }): void
+//     approve(ask, scope, by): void;  deny(ask, reason, by): void;  sweep(now): void
+//   }
+//   Refusals from approve and deny are thrown Errors carrying `code` (6c maps them to the socket's
+//   codes): 'not_found' (no such ask), 'conflict' (the ask is not pending: answered or withdrawn),
+//   'forbidden' (by is not the ask's routed_to; ADDED, the socket answers it 403).
+//
+// Pinned here (the plan is silent; the simplest rule that fits it):
+// - check runs evaluate(call, ctx, approvals) with ctx.stopping forced true once the attempt's
+//   streak tripped. Approvals: granted(type, tool, scopeKey) is an unrevoked grant in the store
+//   (read per call, so a revoke takes effect at once) or a task-scope approval of this task;
+//   takeReplacement consumes a replacement approval of this task (below).
+// - Fleet result tools (fleet_handoff, fleet_ask, fleet_verdict, fleet_answer, fleet_escalate,
+//   ask_parent), after evaluate allows them: fleet_verdict and fleet_answer are allowed only on a
+//   task whose fn is 'check' (a template's check node or a ladder rung, G19); elsewhere deny. Then
+//   input.citations (absent = []) goes to the validator with { tree: deps.tree(ref), artifactDir:
+//   ctx.task.artifactDir, headerWords: policy.citation_header_words, required: the task's
+//   out_artifacts is non-empty (G26: "the node declares outputs") }. A failure is a deny with the
+//   validator's reason verbatim; a pass is { allow: true, pinned }.
+// - tool_calls: one row per check, written when the call settles: verdict 'allow' (reason null)
+//   or 'deny' (the evaluator's, the validator's or the person's reason); a withdrawn held call is
+//   'withdrawn'. input is the call's input as issued.
+// - needs-human (writable types only; read-only ones are denied by evaluate): one ask, pending,
+//   with task, attempt, tool, input, input_key and scope_key from the verdict, reason, routed_to;
+//   then { kind: 'parked', task, ask } to the engine. The promise has no timeout, and the gate
+//   starts no timers at all (sweep(now) is driven by the daemon's lifecycle). Settling emits { kind: 'unparked', task, ask }: on approve (allow),
+//   on deny ({ allow: false, reason: <the person's reason> }), and on the signal (the ask
+//   withdrawn, the promise resolves { allow: false, reason }, never rejects, since ESA ignores a
+//   late verdict, R12). A signal firing after the call settled changes nothing. A signal already
+//   aborted at check resolves deny at once, leaving no pending ask (one created is withdrawn) and
+//   parked/unparked balanced (neither, or both). The gate never writes tasks.state: the engine moves the task from
+//   parked/unparked (so with this fake engine the task stays 'running').
+// - Routing (§3 Accounts): routed_to is the pipeline's account when it is the engineer (the
+//   config account with engineer: true), else the engineer. approve and deny are refused unless
+//   by === routed_to.
+// - Scopes: 'once' allows the held call only (an identical call later asks again; nothing is
+//   left over for a replacement); 'task' also records a task approval for (task, tool, scope_key);
+//   'type' also adds a grant { agent_type, tool, scope_key, ask, by }, agent_type being the attempt's type
+//   (the held call's ctx.type.name; with no live check, tasks.agent_type, the same name). Revocation
+//   is GrantRepo.revoke (the socket's `revoke`), with no gate method.
+// - Replacement (§6, G29): an ask approved while no live check waits on it (fleetd restarted: a
+//   new PolicyGate over the same store) records a one-shot replacement approval for (task, tool,
+//   input_key); the replacement session's first call with that tool and normalised input
+//   (inputKeyOf) is allowed without an ask, and the next identical call asks again. It emits no
+//   event (the replacement session is the engine's, not pinned). An abort, by contrast, withdraws
+//   the ask (R12), so a process that dies while fleetd runs leaves nothing to replace.
+// - Error streak (§6, §4 Loop detection): counted from recordResult only, per attempt (ref.attempt);
+//   a result with isError || denied extends it, any other resets it. At loops.error_streak in a
+//   row: the attempt is stopping for the gate (only fleet_handoff passes, evaluate's stop reason)
+//   and { kind: 'attempt-failed', task, failure: 'loop' } is emitted once. check's own denies do
+//   not count until the engine reports their results.
+// - sweep(now): each pending ask with now - raised_at >= policy.ask_issue_after_ms and no issue
+//   yet raises the issue { account: routed_to, kind: 'ask', root: the task's top-level pipeline root (the tests use top-level pipelines only) }
+//   (IssueRepo.raise upserts, so asks of one pipeline share an issue, one event each, §9) and
+//   marks the ask's issue_raised_at; never twice for one ask.
+
+import { describe, it, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { FakeClock } from '../helpers/clock.ts';
+import { T0, memoryStore, seedPipeline, SEED_BUDGET_MS } from '../helpers/store.ts';
+import { BASIC_CONFIG, loadDeps } from '../helpers/config-tree.ts';
+import { fsTreeView, type FsTreeView } from '../helpers/tree-view.ts';
+import { STOP_REASON, agentType, call, fakeApprovals, makeCtx, policyTree } from './ctx.ts';
+import { loadConfig } from '../../src/config/load.ts';
+import type { AgentType, FleetConfig } from '../../src/config/types.ts';
+import type { Store } from '../../src/store/store.ts';
+import type { CitationGroup, Fn, TaskId } from '../../src/domain.ts';
+import { evaluate, type ToolCall } from '../../src/policy/evaluate.ts';
+import { inputKeyOf } from '../../src/policy/keys.ts';
+import { createCitationValidator, type CitationValidator } from '../../src/policy/citations.ts';
+import { PolicyGate, type AttemptRef } from '../../src/policy/gate.ts';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const t = policyTree();
+
+const implementer = agentType('implementer');                 // esa, writable, grey `Bash:npm publish`
+const porter: AgentType = { ...structuredClone(implementer), name: 'porter' };   // another writable type, same grey
+const judge = agentType('judge');                             // claude, read-only, git
+
+// ---------------------------------------------------------------------------------------
+// Harness.
+
+/** The events the gate emits (STEP-1-PLAN §2.4 EngineEvent's parked, unparked, attempt-failed), declared here so
+ *  this file does not wait on 4c's engine.ts. */
+type GateEvent =
+  | { kind: 'parked'; task: TaskId; ask: number } | { kind: 'unparked'; task: TaskId; ask: number }
+  | { kind: 'attempt-failed'; task: TaskId; failure: string; handoff?: unknown }
+  | { kind: string; [k: string]: unknown };
+type EngineEvent = GateEvent;
+
+class FakeEngine {
+  events: EngineEvent[] = [];
+  async handle(ev: EngineEvent): Promise<void> {
+    this.events.push(ev);
+  }
+  of(kind: EngineEvent['kind']): EngineEvent[] {
+    return this.events.filter((e) => e.kind === kind);
+  }
+}
+
+type ValidateCtx = Parameters<CitationValidator['validate']>[1];
+interface SpyValidator extends CitationValidator { calls: { groups: CitationGroup[]; ctx: ValidateCtx }[] }
+
+function spyValidator(): SpyValidator {
+  const real = createCitationValidator();
+  const v: SpyValidator = {
+    calls: [],
+    validate(groups, ctx) {
+      v.calls.push({ groups, ctx });
+      return real.validate(groups, ctx);
+    },
+    manifest: (groups, current) => real.manifest(groups, current),
+  };
+  return v;
+}
+
+interface H {
+  clock: FakeClock; store: Store; cfg: FleetConfig; engine: FakeEngine; validator: SpyValidator;
+  tree: FsTreeView; gate: PolicyGate;
+}
+
+let h: H;
+
+function newGate(x: Omit<H, 'gate'>): PolicyGate {
+  return new PolicyGate({
+    store: x.store, config: () => x.cfg, clock: x.clock, engine: x.engine, citations: x.validator, tree: () => x.tree,
+  });
+}
+
+function setup(): H {
+  const clock = new FakeClock(T0);
+  const store = memoryStore(clock);
+  const cfg = loadConfig(BASIC_CONFIG, loadDeps());
+  assert.deepEqual(cfg.errors, [], 'the basic config tree loads cleanly');
+  const base = { clock, store, cfg, engine: new FakeEngine(), validator: spyValidator(), tree: fsTreeView(t.worktree, 'rev1') };
+  // A filler attempt first, so attempt row ids and attempt numbers differ below.
+  const filler = seedAttempt({ ...base, gate: undefined as unknown as PolicyGate }, {});
+  store.attempts.end(filler.attempt, { state: 'done' });
+  return { ...base, gate: newGate(base) };
+}
+
+interface SeedOpts { account?: string; type?: AgentType; node?: string; fn?: Fn; out?: string[]; root?: TaskId }
+
+/** A running task on a software-like pipeline and its running attempt; the AttemptRef for it. */
+function seedAttempt(x: H, o: SeedOpts = {}): AttemptRef {
+  const type = o.type ?? implementer;
+  const root = o.root ?? seedPipeline(x.store, { account: o.account ?? 'owner', template: 'software-like' });
+  x.store.db.prepare('UPDATE pipelines SET template_def = ? WHERE root = ?')
+    .run(JSON.stringify(x.cfg.templates.get('software-like')), root);
+  const task = x.store.tasks.insert({
+    template: 'software-like', node: o.node ?? 'implement', fn: o.fn ?? 'produce', root, seq: 1, state: 'running',
+    performer: { kind: 'agent', type: type.name }, agent_type: type.name, out_artifacts: o.out ?? [],
+    max_attempts: 2, budget_active_ms: SEED_BUDGET_MS, created_by: 'test',
+  });
+  const attempt = x.store.attempts.start({
+    task, endpoint: type.model !== undefined ? 'anthropic' : 'llama-router', model: type.model ?? 'flash-next',
+    account: o.account ?? 'owner', agent_type_def: type, template_def: {},
+  });
+  return { task, attempt, ctx: makeCtx(type, { taskId: task }) };
+}
+
+const rootOf = (ref: AttemptRef): TaskId => h.store.tasks.get(ref.task)!.root;
+const sig = (): AbortSignal => new AbortController().signal;
+const check = (ref: AttemptRef, c: ToolCall, signal: AbortSignal = sig()) => h.gate.check(ref, c, { signal });
+
+const publish = (command = 'npm publish'): ToolCall => call('bash', { command });
+
+/** 'pending' unless p settled by the next macrotask. Never await a promise expected to stay pending. */
+async function settledState<T>(p: Promise<T>): Promise<'pending' | 'settled'> {
+  let done = false;
+  p.then(() => { done = true; }, () => { done = true; });
+  await new Promise((r) => setImmediate(r));
+  return done ? 'settled' : 'pending';
+}
+
+function assertCode(fn: () => void, code: string): void {
+  assert.throws(fn, (e: unknown) => {
+    assert.equal((e as { code?: unknown }).code, code, `error code (message: ${(e as Error).message})`);
+    return true;
+  });
+}
+
+/** Hold a grey call and return its promise and its ask id (the one new pending ask). */
+async function hold(ref: AttemptRef, c: ToolCall = publish(), signal: AbortSignal = sig()) {
+  const before = new Set(h.store.asks.pending().map((a) => a.id));
+  const p = h.gate.check(ref, c, { signal });
+  assert.equal(await settledState(p), 'pending', 'a grey-zone call is held');
+  const fresh = h.store.asks.pending().filter((a) => !before.has(a.id));
+  assert.equal(fresh.length, 1, 'exactly one new ask');
+  return { p, ask: fresh[0]!.id };
+}
+
+const cite = (header: string, path = 'src/a.ts', lines: [number, number][] = [[1, 1]]): CitationGroup[] =>
+  [{ header, citations: [{ path, lines }] }];
+const LONG_HEADER = Array.from({ length: 41 }, (_, i) => `w${i}`).join(' ');
+
+/** What the real validator says for these groups at this test's tree and cap. */
+function expected(groups: CitationGroup[], required = false) {
+  return createCitationValidator().validate(groups, { tree: h.tree, artifactDir: t.artifacts, headerWords: 40, required });
+}
+
+beforeEach(() => { h = setup(); });
+afterEach(() => h.store.close());
+
+// ---------------------------------------------------------------------------------------
+
+describe('allow and deny pass straight through, each recorded (§6 one audit trail)', () => {
+  it('an allowed call resolves allow at once and is recorded with verdict allow', async () => {
+    const ref = seedAttempt(h);
+    assert.notEqual(ref.attempt, 1, 'the harness offsets attempt ids from n');
+    const c = call('read', { path: 'src/a.ts' });
+    assert.deepEqual(await check(ref, c), { allow: true });
+    const rows = h.store.attempts.toolCalls(ref.attempt);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.tool, 'read');
+    assert.deepEqual(rows[0]!.input, c.input);
+    assert.equal(rows[0]!.verdict, 'allow');
+    assert.equal(rows[0]!.reason, null);
+    assert.deepEqual(h.store.asks.pending(), []);
+    assert.deepEqual(h.engine.events, []);
+  });
+
+  it('a denied call resolves with the evaluator\'s reason and is recorded with verdict deny', async () => {
+    const ref = seedAttempt(h);
+    const c = call('write', { path: '.gitignore', content: 'x\n' });
+    const v = evaluate(c, makeCtx(implementer, { taskId: ref.task }), fakeApprovals());
+    assert.equal(v.v, 'deny');
+    const r = await check(ref, c);
+    assert.deepEqual(r, { allow: false, reason: (v as { reason: string }).reason });
+    const rows = h.store.attempts.toolCalls(ref.attempt);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.verdict, 'deny');
+    assert.equal(rows[0]!.reason, (v as { reason: string }).reason);
+    assert.deepEqual(h.store.asks.pending(), []);
+    assert.deepEqual(h.engine.events, []);
+  });
+
+  it('every check is one row, in call order, on its own attempt', async () => {
+    const a = seedAttempt(h);
+    const b = seedAttempt(h);
+    await check(a, call('read', { path: 'src/a.ts' }));
+    await check(a, call('write', { path: 'sub/.gitignore', content: '' }));
+    await check(b, call('ls', { path: '.' }));
+    await check(a, call('bash', { command: 'ls' }));
+    assert.deepEqual(h.store.attempts.toolCalls(a.attempt).map((r) => [r.tool, r.verdict]),
+      [['read', 'allow'], ['write', 'deny'], ['bash', 'allow']]);
+    assert.deepEqual(h.store.attempts.toolCalls(b.attempt).map((r) => [r.tool, r.verdict]), [['ls', 'allow']]);
+  });
+
+  it('a read-only type is never held: what would ask is denied (G11, §6 Grey zone)', async () => {
+    const mcpJudge: AgentType = { ...structuredClone(judge), mcp: ['srv:tool'] };   // an MCP call in the list would ask
+    const ref = seedAttempt(h, { type: mcpJudge, node: 'judge-tests', fn: 'check' });
+    const r = await check(ref, call('mcp__srv__tool', { q: 'x' }));
+    assert.match((r as { reason?: string }).reason ?? '', /read-only types never ask/);
+    assert.equal(r.allow, false);
+    assert.deepEqual(h.store.asks.pending(), []);
+    assert.deepEqual(h.engine.events, []);
+  });
+});
+
+describe('fleet result tools: citations validated at the check (§4a Out, G26)', () => {
+  it('a failing group is denied with the validator\'s reason, recorded, and the agent keeps its turn', async () => {
+    const ref = seedAttempt(h);
+    const groups = cite(LONG_HEADER);
+    const want = expected(groups);
+    assert.equal(want.ok, false);
+    const r = await check(ref, call('fleet_handoff', { outcome: 'done', summary: 's', citations: groups }));
+    assert.deepEqual(r, { allow: false, reason: (want as { reason: string }).reason });
+    const rows = h.store.attempts.toolCalls(ref.attempt);
+    assert.equal(rows.at(-1)!.verdict, 'deny');
+    assert.equal(rows.at(-1)!.reason, (want as { reason: string }).reason);
+    assert.deepEqual(h.engine.events, [], 'no event: the denial does not end or fail the attempt');
+  });
+
+  it('a citation of a missing file is denied naming it', async () => {
+    const ref = seedAttempt(h);
+    const r = await check(ref, call('fleet_handoff', { outcome: 'done', summary: 's', citations: cite('the fix', 'src/nope.ts') }));
+    assert.equal(r.allow, false);
+    assert.match((r as { reason: string }).reason, /src\/nope\.ts/);
+  });
+
+  it('a passing list is allowed with the pinned groups (rev = the snapshot tree\'s) and no engine event', async () => {
+    const ref = seedAttempt(h);
+    const groups = cite('where the parser starts');
+    const want = expected(groups);
+    assert.equal(want.ok, true);
+    const r = await check(ref, call('fleet_handoff', { outcome: 'done', summary: 's', citations: groups }));
+    assert.equal(r.allow, true);
+    assert.deepEqual((r as { pinned?: CitationGroup[] }).pinned, (want as { pinned: CitationGroup[] }).pinned);
+    assert.equal((r as { pinned: CitationGroup[] }).pinned[0]!.citations[0]!.rev, 'rev1');
+    assert.equal(h.store.attempts.toolCalls(ref.attempt).at(-1)!.verdict, 'allow');
+    assert.deepEqual(h.engine.events, [], 'the handoff event is the recorder\'s (step 2), not the gate\'s');
+  });
+
+  it('the validator gets the snapshot tree, the artifact dir and policy.json\'s header cap', async () => {
+    h.cfg.policy.citation_header_words = 3;
+    const ref = seedAttempt(h);
+    const groups = cite('one two three four');
+    const r = await check(ref, call('fleet_escalate', { reason: 'spec flaw', citations: groups }));
+    assert.equal(r.allow, false, 'a four-word header over a cap of 3');
+    assert.equal(h.validator.calls.length, 1);
+    const { groups: g, ctx } = h.validator.calls[0]!;
+    assert.deepEqual(g, groups);
+    assert.equal(ctx.tree.rev, 'rev1');
+    assert.equal(ctx.artifactDir, t.artifacts);
+    assert.equal(ctx.headerWords, 3);
+  });
+
+  it('citations are required exactly where the node declares outputs (G26)', async () => {
+    const facts = seedAttempt(h, { type: h.cfg.agents.get('fact-gatherer')!, node: 'facts', fn: 'produce', out: ['fact-sheet'] });
+    const r1 = await check(facts, call('fleet_handoff', { outcome: 'done', summary: 's', citations: [] }));
+    assert.equal(r1.allow, false);
+    assert.equal((r1 as { reason: string }).reason, (expected([], true) as { reason: string }).reason);
+    assert.equal(h.validator.calls.at(-1)!.ctx.required, true);
+
+    const impl = seedAttempt(h, { node: 'implement', fn: 'produce', out: [] });
+    const r2 = await check(impl, call('fleet_handoff', { outcome: 'done', summary: 's' }));   // citations absent = []
+    assert.deepEqual(r2, { allow: true, pinned: [] });
+    assert.equal(h.validator.calls.at(-1)!.ctx.required, false);
+    assert.deepEqual(h.validator.calls.at(-1)!.groups, []);
+  });
+
+  it('every result tool on its backend is validated: fleet_ask, fleet_verdict, fleet_answer, fleet_escalate (claude); fleet_handoff, fleet_escalate, ask_parent (esa)', async () => {
+    const bad = cite(LONG_HEADER);
+    const reason = (expected(bad) as { reason: string }).reason;
+    const j = seedAttempt(h, { type: judge, node: 'judge-tests', fn: 'check' });
+    for (const tool of ['fleet_ask', 'fleet_verdict', 'fleet_answer', 'fleet_escalate', 'fleet_handoff']) {
+      assert.deepEqual(await check(j, call(tool, { citations: bad })), { allow: false, reason }, tool);
+    }
+    const w = seedAttempt(h);
+    for (const tool of ['fleet_handoff', 'fleet_escalate', 'ask_parent']) {
+      assert.deepEqual(await check(w, call(tool, { citations: bad })), { allow: false, reason }, tool);
+    }
+    assert.equal(h.validator.calls.length, 8);
+  });
+
+  it('fleet_verdict and fleet_answer only on a check node: a gate or a ladder rung (G19)', async () => {
+    const ok = cite('the failing assertion');
+    const producer = seedAttempt(h, { type: h.cfg.agents.get('fact-gatherer')!, node: 'facts', fn: 'produce', out: ['fact-sheet'] });
+    for (const tool of ['fleet_verdict', 'fleet_answer']) {
+      const r = await check(producer, call(tool, { decision: 'accept', notes: 'n', citations: ok }));
+      assert.equal(r.allow, false, `${tool} on a produce node`);
+      assert.equal(h.store.attempts.toolCalls(producer.attempt).at(-1)!.verdict, 'deny');
+    }
+    const gate = seedAttempt(h, { type: judge, node: 'judge-tests', fn: 'check' });
+    assert.equal((await check(gate, call('fleet_verdict', { decision: 'accept', notes: 'n', citations: ok }))).allow, true);
+    const root = rootOf(gate);
+    const rung = seedAttempt(h, { type: judge, node: '@question', fn: 'check', root });
+    assert.equal((await check(rung, call('fleet_answer', { answer: 'yes', citations: ok }))).allow, true);
+    // The producer's own result tool still passes.
+    assert.equal((await check(producer, call('fleet_handoff', { outcome: 'done', summary: 's', citations: ok }))).allow, true);
+  });
+});
+
+describe('needs-human: the held call (§6 Grey zone, §4 States)', () => {
+  it('creates one pending ask, emits parked, and stays pending with the clock a year on', async () => {
+    const ref = seedAttempt(h);
+    const c = publish();
+    const { p, ask } = await hold(ref, c);
+    const a = h.store.asks.get(ask)!;
+    assert.equal(a.state, 'pending');
+    assert.equal(a.task, ref.task);
+    assert.equal(a.attempt, ref.attempt);
+    assert.equal(a.tool, 'bash');
+    assert.deepEqual(a.input, c.input);
+    assert.equal(a.input_key, inputKeyOf(c));
+    assert.equal(a.scope_key, 'npm publish');
+    assert.match(a.reason ?? '', /npm publish/);
+    assert.equal(a.routed_to, 'owner');
+    assert.deepEqual(h.engine.events, [{ kind: 'parked', task: ref.task, ask }]);
+
+    await h.clock.advanceAsync(365 * DAY_MS);
+    assert.equal(await settledState(p), 'pending', 'no timeout (§6)');
+    assert.equal(h.clock.pending, 0, 'the gate takes no timer for a held call');
+    assert.equal(h.store.asks.get(ask)!.state, 'pending');
+    assert.equal(h.store.asks.pending().length, 1);
+    assert.equal(h.store.tasks.get(ref.task)!.state, 'running', 'the gate never writes task state');
+    assert.equal(h.store.attempts.get(ref.attempt)!.state, 'running');
+    assert.equal(h.store.attempts.toolCalls(ref.attempt).length, 0, 'a held call is recorded when it settles');
+  });
+
+  it('approve(once) resolves allow, emits unparked, records the answer; an identical call later asks again', async () => {
+    const ref = seedAttempt(h);
+    const { p, ask } = await hold(ref);
+    h.clock.advance(5000);
+    h.gate.approve(ask, 'once', 'owner');
+    assert.deepEqual(await p, { allow: true });
+    const a = h.store.asks.get(ask)!;
+    assert.equal(a.state, 'approved');
+    assert.equal(a.scope, 'once');
+    assert.equal(a.answered_by, 'owner');
+    assert.equal(a.answered_at, T0 + 5000);
+    assert.deepEqual(h.engine.events, [{ kind: 'parked', task: ref.task, ask }, { kind: 'unparked', task: ref.task, ask }]);
+    const rows = h.store.attempts.toolCalls(ref.attempt);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.tool, 'bash');
+    assert.equal(rows[0]!.verdict, 'allow');
+
+    const again = await hold(ref);
+    assert.notEqual(again.ask, ask, 'once is that call only; nothing is left for a replacement');
+  });
+
+  it('deny(reason) resolves deny with that reason and unparks; the task is not failed (§4 States)', async () => {
+    const ref = seedAttempt(h);
+    const { p, ask } = await hold(ref);
+    h.gate.deny(ask, 'not from a worker, please', 'owner');
+    assert.deepEqual(await p, { allow: false, reason: 'not from a worker, please' });
+    const a = h.store.asks.get(ask)!;
+    assert.equal(a.state, 'denied');
+    assert.equal(a.deny_reason, 'not from a worker, please');
+    assert.equal(a.answered_by, 'owner');
+    assert.deepEqual(h.engine.events, [{ kind: 'parked', task: ref.task, ask }, { kind: 'unparked', task: ref.task, ask }]);
+    assert.equal(h.store.attempts.get(ref.attempt)!.state, 'running');
+    assert.equal(h.store.tasks.get(ref.task)!.state, 'running');
+    const rows = h.store.attempts.toolCalls(ref.attempt);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.verdict, 'deny');
+    assert.equal(rows[0]!.reason, 'not from a worker, please');
+  });
+
+  it('approve(task): the same prefix in the same task is allowed without an ask; in another task, even of the same pipeline, it is asked', async () => {
+    const ref = seedAttempt(h);
+    const { p, ask } = await hold(ref);
+    h.gate.approve(ask, 'task', 'owner');
+    assert.deepEqual(await p, { allow: true });
+    assert.equal(h.store.asks.get(ask)!.scope, 'task');
+
+    const asksBefore = h.store.asks.pending().length;
+    assert.deepEqual(await check(ref, publish('npm publish --tag next')), { allow: true });
+    assert.deepEqual(await check(ref, publish('npm test && npm publish')), { allow: true });
+    assert.equal(h.store.asks.pending().length, asksBefore, 'no new ask in the approved task');
+    assert.deepEqual(h.store.grants.active('implementer'), [], 'a task scope is not a grant');
+
+    const sameType = seedAttempt(h, { root: rootOf(ref) });
+    await hold(sameType, publish('npm publish --tag next'));
+  });
+
+  it('approve(type) adds a grant: allowed in another task of that type, asked in a task of another type, asked again after revoke', async () => {
+    const ref = seedAttempt(h);
+    const { p, ask } = await hold(ref);
+    h.gate.approve(ask, 'type', 'owner');
+    assert.deepEqual(await p, { allow: true });
+    const grants = h.store.grants.active('implementer');
+    assert.equal(grants.length, 1);
+    assert.equal(grants[0]!.tool, 'bash');
+    assert.equal(grants[0]!.scope_key, 'npm publish');
+    assert.equal(grants[0]!.ask, ask);
+    assert.equal(grants[0]!.created_by, 'owner');
+
+    const sibling = seedAttempt(h);
+    assert.deepEqual(await check(sibling, publish('npm publish --dry-run')), { allow: true });
+    const otherType = seedAttempt(h, { type: porter });
+    const held = await hold(otherType);
+
+    h.store.grants.revoke(grants[0]!.id, 'owner');
+    await hold(sibling, publish('npm publish --dry-run'));
+    h.gate.deny(held.ask, 'no', 'owner');
+    await held.p;
+  });
+});
+
+describe('abort: the call\'s signal withdraws the ask (R12)', () => {
+  it('withdraws, emits unparked, resolves deny, records withdrawn; a later approve or deny is a conflict', async () => {
+    const ref = seedAttempt(h);
+    const ac = new AbortController();
+    const { p, ask } = await hold(ref, publish(), ac.signal);
+    ac.abort();
+    const r = await p;
+    assert.equal(r.allow, false);
+    assert.equal(h.store.asks.get(ask)!.state, 'withdrawn');
+    assert.deepEqual(h.engine.events, [{ kind: 'parked', task: ref.task, ask }, { kind: 'unparked', task: ref.task, ask }]);
+    assert.deepEqual(h.store.attempts.toolCalls(ref.attempt).map((r) => r.verdict), ['withdrawn']);
+    assertCode(() => h.gate.approve(ask, 'once', 'owner'), 'conflict');
+    assertCode(() => h.gate.deny(ask, 'late', 'owner'), 'conflict');
+    assert.equal(h.store.asks.get(ask)!.state, 'withdrawn');
+    assert.equal(h.engine.events.length, 2, 'nothing more is emitted');
+  });
+
+  it('an abort after the answer changes nothing: the ask stays approved, no more events or rows', async () => {
+    const ref = seedAttempt(h);
+    const ac = new AbortController();
+    const { p, ask } = await hold(ref, publish(), ac.signal);
+    h.gate.approve(ask, 'once', 'owner');
+    assert.deepEqual(await p, { allow: true });
+    ac.abort();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(h.store.asks.get(ask)!.state, 'approved');
+    assert.deepEqual(h.engine.events, [{ kind: 'parked', task: ref.task, ask }, { kind: 'unparked', task: ref.task, ask }]);
+    assert.deepEqual(h.store.attempts.toolCalls(ref.attempt).map((r) => r.verdict), ['allow']);
+  });
+
+  it('a signal already aborted when check is called: deny, no pending ask, no unbalanced parked', async () => {
+    const ref = seedAttempt(h);
+    const ac = new AbortController();
+    ac.abort();
+    const p = check(ref, publish(), ac.signal);
+    assert.equal(await settledState(p), 'settled', 'not held');
+    assert.equal((await p).allow, false);
+    assert.deepEqual(h.store.asks.pending(), []);
+    const asks = h.store.db.prepare('SELECT state FROM asks WHERE task = ?').all(ref.task) as { state: string }[];
+    assert.ok(asks.every((a) => a.state === 'withdrawn'), 'an ask, if created, is withdrawn');
+    const kinds = h.engine.events.map((e) => e.kind);
+    assert.ok(kinds.length === 0 || (kinds.length === 2 && kinds[0] === 'parked' && kinds[1] === 'unparked'),
+      `parked and unparked balance: ${JSON.stringify(kinds)}`);
+  });
+
+  it('an answered ask is a conflict the second time, with no extra grant or event; an unknown ask is not_found', async () => {
+    const ref = seedAttempt(h);
+    const { p, ask } = await hold(ref);
+    h.gate.approve(ask, 'type', 'owner');
+    await p;
+    assertCode(() => h.gate.approve(ask, 'type', 'owner'), 'conflict');
+    assertCode(() => h.gate.deny(ask, 'no', 'owner'), 'conflict');
+    assert.equal(h.store.grants.active('implementer').length, 1);
+    assert.equal(h.engine.events.length, 2);
+    assert.equal(h.store.asks.get(ask)!.state, 'approved');
+    assertCode(() => h.gate.approve(9999, 'once', 'owner'), 'not_found');
+    assertCode(() => h.gate.deny(9999, 'no', 'owner'), 'not_found');
+  });
+});
+
+describe('who answers (§3 Accounts, §6 Who answers)', () => {
+  it('an ask on the owner\'s pipeline and one on the second person\'s are both routed to the engineer', async () => {
+    assert.equal(h.cfg.accounts.get('owner')!.engineer, true);
+    assert.notEqual(h.cfg.accounts.get('second')!.engineer, true);
+    const mine = await hold(seedAttempt(h, { account: 'owner' }));
+    const hers = await hold(seedAttempt(h, { account: 'second' }));
+    assert.equal(h.store.asks.get(mine.ask)!.routed_to, 'owner');
+    assert.equal(h.store.asks.get(hers.ask)!.routed_to, 'owner');
+    assert.deepEqual(h.store.asks.pending('second'), []);
+  });
+
+  it('approve or deny by an account other than routed_to is refused and changes nothing', async () => {
+    const ref = seedAttempt(h, { account: 'second' });
+    const { p, ask } = await hold(ref);
+    assertCode(() => h.gate.approve(ask, 'type', 'second'), 'forbidden');
+    assertCode(() => h.gate.deny(ask, 'no', 'second'), 'forbidden');
+    assert.equal(h.store.asks.get(ask)!.state, 'pending');
+    assert.equal(await settledState(p), 'pending');
+    assert.deepEqual(h.store.grants.active('implementer'), []);
+    assert.equal(h.engine.of('unparked').length, 0);
+    h.gate.approve(ask, 'once', 'owner');
+    assert.deepEqual(await p, { allow: true });
+    assert.equal(h.store.asks.get(ask)!.answered_by, 'owner');
+  });
+});
+
+describe('aged asks raise an issue (§6 Who answers, §9)', () => {
+  it('an ask aged past ask_issue_after_ms raises one event on its pipeline\'s issue for routed_to, and never again', async () => {
+    const a = seedAttempt(h, { account: 'owner' });
+    const held = await hold(a);
+    h.clock.advance(HOUR_MS - 1);
+    h.gate.sweep(h.clock.now());
+    assert.deepEqual(h.store.issues.open(), [], 'not yet aged');
+    assert.equal(h.store.asks.get(held.ask)!.issue_raised_at, null);
+
+    h.clock.advance(1);
+    h.gate.sweep(h.clock.now());
+    const open = h.store.issues.open();
+    assert.equal(open.length, 1);
+    assert.equal(open[0]!.account, 'owner');
+    assert.equal(open[0]!.kind, 'ask');
+    assert.equal(open[0]!.root, rootOf(a));
+    assert.equal(h.store.issues.events(open[0]!.id).length, 1);
+    assert.equal(h.store.asks.get(held.ask)!.issue_raised_at, T0 + HOUR_MS);
+
+    h.clock.advance(DAY_MS);
+    h.gate.sweep(h.clock.now());
+    assert.equal(h.store.issues.open().length, 1);
+    assert.equal(h.store.issues.events(open[0]!.id).length, 1, 'not raised again');
+    assert.equal(await settledState(held.p), 'pending', 'raising an issue does not settle the call');
+  });
+
+  it('asks on two pipelines raise two issues; the second person\'s goes to the owner; answered asks raise none', async () => {
+    const mine = seedAttempt(h, { account: 'owner' });
+    const hers = seedAttempt(h, { account: 'second' });
+    const done = seedAttempt(h, { account: 'owner' });
+    const h1 = await hold(mine);
+    const h2 = await hold(hers);
+    const h3 = await hold(done);
+    h.gate.approve(h3.ask, 'once', 'owner');
+    await h3.p;
+    h.clock.advance(2 * HOUR_MS);
+    h.gate.sweep(h.clock.now());
+    const open = h.store.issues.open();
+    assert.deepEqual(open.map((i) => [i.account, i.root]).sort(), [['owner', rootOf(mine)], ['owner', rootOf(hers)]].sort());
+    assert.deepEqual(h.store.issues.open('second'), []);
+    assert.notEqual(h.store.asks.get(h1.ask)!.issue_raised_at, null);
+    assert.notEqual(h.store.asks.get(h2.ask)!.issue_raised_at, null);
+    assert.equal(h.store.asks.get(h3.ask)!.issue_raised_at, null);
+  });
+
+  it('two aged asks of one pipeline share its issue, one event each (§9: one issue per pipeline)', async () => {
+    const a = seedAttempt(h);
+    const b = seedAttempt(h, { root: rootOf(a) });
+    await hold(a);
+    await hold(b);
+    h.clock.advance(HOUR_MS);
+    h.gate.sweep(h.clock.now());
+    const open = h.store.issues.open();
+    assert.equal(open.length, 1);
+    assert.equal(h.store.issues.events(open[0]!.id).length, 2);
+  });
+});
+
+describe('the error streak (§6 last policy bullet, §4 Loop detection, loops.json)', () => {
+  const err = { tool: 'bash', isError: true, denied: false };
+  const ok = { tool: 'bash', isError: false, denied: false };
+  const handoff = () => call('fleet_handoff', { outcome: 'gave-up', summary: 'stopped', citations: [] });
+
+  it('error_streak (4) errors in a row: stopping, and one attempt-failed loop event', async () => {
+    const ref = seedAttempt(h);
+    for (let i = 0; i < 3; i++) h.gate.recordResult(ref, err);
+    assert.deepEqual(h.engine.events, []);
+    assert.equal((await check(ref, call('bash', { command: 'ls' }))).allow, true, 'three is not yet a streak');
+    h.gate.recordResult(ref, err);
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(h.engine.of('attempt-failed'), [{ kind: 'attempt-failed', task: ref.task, failure: 'loop' }]);
+
+    const r = await check(ref, call('bash', { command: 'ls' }));
+    assert.equal(r.allow, false);
+    assert.match((r as { reason: string }).reason, new RegExp(STOP_REASON));
+    assert.equal((await check(ref, handoff())).allow, true, 'fleet_handoff is the one call still allowed');
+
+    h.gate.recordResult(ref, err);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(h.engine.of('attempt-failed').length, 1, 'emitted once');
+  });
+
+  it('a success in between resets the count', async () => {
+    const ref = seedAttempt(h);
+    for (let i = 0; i < 3; i++) h.gate.recordResult(ref, err);
+    h.gate.recordResult(ref, ok);
+    for (let i = 0; i < 3; i++) h.gate.recordResult(ref, err);
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(h.engine.events, []);
+    assert.equal((await check(ref, call('bash', { command: 'ls' }))).allow, true);
+    h.gate.recordResult(ref, err);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(h.engine.of('attempt-failed').length, 1);
+  });
+
+  it('denies count: a denied result extends the streak', async () => {
+    const ref = seedAttempt(h);
+    h.gate.recordResult(ref, { tool: 'write', isError: true, denied: true });
+    h.gate.recordResult(ref, err);
+    h.gate.recordResult(ref, { tool: 'write', isError: false, denied: true });
+    h.gate.recordResult(ref, { tool: 'bash', isError: true, denied: true });
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(h.engine.of('attempt-failed'), [{ kind: 'attempt-failed', task: ref.task, failure: 'loop' }]);
+  });
+
+  it('check\'s own denies do not count until their results are reported', async () => {
+    const ref = seedAttempt(h);
+    for (let i = 0; i < 6; i++) assert.equal((await check(ref, call('write', { path: '.gitignore', content: '' }))).allow, false);
+    assert.deepEqual(h.engine.events, []);
+    assert.equal((await check(ref, call('bash', { command: 'ls' }))).allow, true);
+  });
+
+  it('the streak is per attempt', async () => {
+    const a = seedAttempt(h);
+    const b = seedAttempt(h);
+    for (let i = 0; i < 3; i++) h.gate.recordResult(a, err);
+    h.gate.recordResult(b, err);
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(h.engine.events, []);
+    h.gate.recordResult(a, err);
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(h.engine.of('attempt-failed'), [{ kind: 'attempt-failed', task: a.task, failure: 'loop' }]);
+    assert.equal((await check(b, call('bash', { command: 'ls' }))).allow, true);
+  });
+
+  it('the threshold is loops.json\'s error_streak', async () => {
+    h.cfg.loops.error_streak = 2;
+    const ref = seedAttempt(h);
+    h.gate.recordResult(ref, err);
+    h.gate.recordResult(ref, err);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(h.engine.of('attempt-failed').length, 1);
+  });
+});
+
+describe('replacement: a recorded approval allows one matching call (§6 Replacement, G29)', () => {
+  it('after a restart, approving the parked ask lets the replacement session make that call once', async () => {
+    const ref = seedAttempt(h);
+    const c = call('bash', { command: 'npm publish', timeout: 120 });
+    const first = await hold(ref, c);
+    // fleetd restarts: the held promise is gone with the old process; the ask stays pending.
+    const restarted = newGate(h);
+    h.gate = restarted;
+    const eventsBefore = h.engine.events.length;
+    restarted.approve(first.ask, 'once', 'owner');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(h.store.asks.get(first.ask)!.state, 'approved');
+    assert.equal(h.engine.events.length, eventsBefore, 'no live waiter: no event');
+    assert.equal(await settledState(first.p), 'pending', 'the old process\'s promise is not this gate\'s');
+
+    // The replacement session: same task, same attempts row (G29), a fresh ctx.
+    const replacement: AttemptRef = { task: ref.task, attempt: ref.attempt, ctx: makeCtx(implementer, { taskId: ref.task }) };
+    const asksBefore = h.store.asks.pending().length;
+    const different = await hold(replacement, publish('npm publish --tag next'));   // same prefix, other input: asked
+    restarted.deny(different.ask, 'not that one', 'owner');
+    await different.p;
+    // Normalised input (G14): key order and whitespace at string ends do not matter.
+    assert.deepEqual(await check(replacement, call('bash', { timeout: 120, command: '  npm publish ' })), { allow: true });
+    assert.equal(h.store.asks.pending().length, asksBefore, 'no new ask for the recorded approval');
+    await hold(replacement, c);   // exactly one: the next identical call asks again
+  });
+
+  it('a replacement approval is bound to its task', async () => {
+    const ref = seedAttempt(h);
+    const first = await hold(ref);
+    const restarted = newGate(h);
+    h.gate = restarted;
+    restarted.approve(first.ask, 'once', 'owner');
+    const other = seedAttempt(h);
+    await hold(other);
+  });
+});
