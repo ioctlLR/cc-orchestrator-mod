@@ -139,7 +139,7 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 6a | **done** (e749d3c; final review: no changes) | impl 2 | addon truncated non-integer fds, fixed |
 | 7b | fixtures committed (22cdb24) | — | scaffold |
 | **Step 2** | | | |
-| 0a | tests passed (d6cbdbd); implementing; tightening [should] items | tests 1 | atomic swap untested; EXDEV across mounts; ruling: VENDORED `dirty` = the copy, plus `source_dirty` |
+| 0a | **done** (vendored 0475dfa; final review: stale-sibling recovery, GIT_* env, no dead signal handlers). Open: the reviewer's 4 [should] test items (node_modules fixture, fresh TMPDIR per run, smoke first-tools request, mode-000 contract) | tests 1, impl 0 | atomic swap untested; EXDEV across mounts; ruling: VENDORED `dirty` = the copy, plus `source_dirty` |
 | 0b | tests: fix after review 2 | tests 2 | store.test.ts pinned v1; settle/follow-up tx; ruling: `tries` = times issued; raiseIssue dedupe on `key` joins after 0b (needs v2's column) |
 | 0c/0d | tests passed (c208479); 0c with local job j-8f5d19; 0d waits for 0b (both edit src/templates) | tests 1 | ruling: a failed load ends its row (model_loaded null), never deleted (overturns 7b); adopted rows give no EWMA sample; a kept-only delta after QA keeps the QA pipeline |
 | 0e | **done** (final review: write-side size cap, tasks dir 0750 whatever the umask) | tests 1, impl 1 | FIFO artifact could hang fleetd (O_NONBLOCK); no size cap; join with 0b: `store.artifacts`, `key?` on Ports, StoreIssues dedupe on key | ruling: artifact files 0640, dirs 0750 (DESIGN §2b: only secrets 0600) |

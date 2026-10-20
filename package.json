@@ -2,7 +2,11 @@
   "name": "cc-orchestrator-mod",
   "private": true,
   "workspaces": ["fleetd"],
+  "config": {
+    "esa_commit": "0475dfa5e0d979cdd4721a3c1afc86930f096b4a"
+  },
   "scripts": {
-    "postinstall": "node scripts/vendor-esa.mjs"
+    "postinstall": "node scripts/vendor-esa.mjs",
+    "vendor-esa": "node scripts/vendor-esa.mjs"
   }
 }
