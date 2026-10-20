@@ -43,7 +43,8 @@ Per sub-item of STEP-1-PLAN.md §3: plan subagent if needed → test-writer → 
 - **Reviewers** are fresh subagents that did not write the code.
 - **Local models** (ESA MCP): swaps allowed freely. `scaffold` = Flash-Next, faster, more context, one slot, ~21 s load. `implement` = Qwen3.8-27B, slightly stronger at code, two slots, ~7 s load. Jobs start from a commit: commit first. Review `esa/<job>` with `git diff`, then run the result's cleanup command. Who does each sub-item: STEP-1-PLAN.md §5.
 - **A local fix to uncommitted work:** snapshot the files onto a throwaway branch without touching the build branch or the index (`GIT_INDEX_FILE=<tmp> git read-tree HEAD && git add <paths> && git commit-tree $(git write-tree) -p HEAD` → `git branch -f wip/<item>`), delegate with `base: wip/<item>`, take the files back with `git checkout esa/<job> -- <paths>`, then delete both branches.
-- **Waiting on a local job:** a background `until [ -f <cwd>/.esa/jobs/<job>/result.json ]; do sleep 5; done`, not `job_status` polling.
+- **Waiting on a local job:** a background loop on `~/.local/state/external-subagents/jobs/<job>/job.json`'s `state` that returns on done/failed/cancelled or on `waiting_input` (then answer with `reply_job`), not `job_status` polling.
+- **Fanning out to local jobs:** have a Claude agent write the shared rules module, one or two exemplars and typed stubs first, then give each job 2–3 stub files and tell it to use the shared module. Without that (3b), each job invented its own rules.
 - **Briefs** give DESIGN.md §0 as vocabulary; no re-litigating DESIGN.md. A design gap becomes a proposed doc change listed below, and building continues.
 - Owner updates: at most 40 words each. Do not use the `wrap_up` tool.
 
@@ -65,7 +66,8 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 4a | **done** (6caa136; final review: real order regression test) | tests 1, impl 1 | order-dependent cascade; a test contradicted its header (ruled for the header) |
 | 5a | **done** (34bc1ed) | tests 1; bash impl 2 (+ a data-flow ruling); evaluator impl 1 | tests: arithmetic bypass, grey key laundering, open `fleet_*`; bash: here-doc continuation, `time`, NUL, quoted subscripts; evaluator: `@`/`~`/`file://` paths, malformed search paths, glued git options, unparsable skipping grey |
 | 4c | **done** (5e485b2; final review: last-gate only on an open pipeline) | tests 1, impl 1 | card cancel left its spec running; async effect seam for 4d |
-| 4d, 6c | tests writing | 0 | |
+| 4d | tests: 1 failed review, fixing | tests 1 | eight gaps vs DESIGN §4 (dep-failed rule, judge-card only on green, red integrate, failed effects, delta only after check-cards, ...) |
+| 6c | tests passed (50a7992, try 2); impl (core Claude + 3 local jobs) in review | tests 1 | acting identity untested; rulings: cancel/retry/answer permissions |
 | 6b | **done** (a8c89dc) | tests 1, impl 1 | 404 drain, idle connections; ruling: attachment bound to its uid (G9) |
 | 7b | **done** (1be38a7; final review: auth cleared only by the read kind that raised it) | tests 1, impl 1 | prototype keys, hostile body, stale config error |
 | 5c | **done** (fcb3715) | tests 1, impl 1 | non-atomic settle; approvals repo untested; ruling: replacements keyed by attempt |
@@ -92,11 +94,12 @@ Ignore j-7c68d7's speed: the GPU was shared with another 100k+ session at the ti
 | j-3713f6 | implement | 4a validate + registry (292 lines) | ~13 min, 2 sessions | success, 64/64; failed review try 1 | Cascade exemption shaped to pass one test that contradicted its own header (test-fitting): model + test. |
 | j-4bf044 | implement | 4a cascade fix from `wip/` | ~2 min | success; passed review | Its new order test didn't exercise the bug (orchestrator added one that does). |
 | j-0a1e38 | implement | 5a classify + paths (2 files, 317 tests incl. a 249-row path table) | ~35 min, 4 sessions, 730k prompt tokens | success by its own report; asked a question that went unseen (900 s timeout), then wrote evaluate.ts and keys.ts beyond scope (its base predated keys.ts); only classify.ts and paths.ts kept | The test tables are too big for a 50k context: relays re-read them. Keep local jobs to one small test file. |
+| j-6d9cb8, j-aae0ed, j-fd4cc2 | implement | 6c: 8 handlers from typed stubs, beside a Claude-written common.ts + 2 exemplars | ~6 min wall, 3 jobs at once, 1 session each | all success; 344/344 socket tests on merge | (review pending) |
 
 MCP / ESA notes so far:
 - `job_status` long-polls only 50 s. Every poll costs the orchestrator a full context resend. Waiting with a background shell loop on `<cwd>/.esa/jobs/<job>/result.json` works and costs nothing until it fires. A blocking `wait_jobs([ids])`, or a completion notification, would avoid the workaround.
 - The sandbox binds only the main checkout's root `node_modules` (`sandbox.dep_dirs` is user-config only), so a nested package needs the workspace layout. Per-delegate `dep_dirs`, or matching `*/node_modules`, would remove that constraint.
-- A job's question (state `waiting_input`) is invisible to a `result.json` watcher, so it times out. The watcher should also wake on `waiting_input` (watch `job_status`'s state, or ESA could drop a `question.json` beside `result.json`); an MCP notification would be better still.
+- A job's question (state `waiting_input`) is invisible to a `result.json` watcher, so it times out. Fixed on this side with a watcher on `job.json`'s `state` (`~/.local/state/external-subagents/jobs/<job>/job.json`) that also wakes on `waiting_input`. The watcher should also wake on `waiting_input` (watch `job_status`'s state, or ESA could drop a `question.json` beside `result.json`); an MCP notification would be better still.
 - The result's `base` is the job's start commit. Diffing the branch against a later HEAD shows unrelated deletions, so take files with `git checkout esa/<job> -- <paths>`.
 
 ### Proposed design-doc changes
