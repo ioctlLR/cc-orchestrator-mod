@@ -32,7 +32,8 @@
 //     10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.0.0/24 (IETF protocol assignments),
 //     192.168/16, 198.18/15 (benchmarking), 224/4, 240/4 (with 255.255.255.255); ::, ::1, ::/96
 //     (IPv4-compatible), 64:ff9b::/96 and 64:ff9b:1::/48 (NAT64, whatever the embedded address),
-//     2002::/16 (all of 6to4, whatever the embedded address), fe80::/10, fec0::/10 (deprecated
+//     2002::/16 (all of 6to4, whatever the embedded address), 2001::/32 (all of Teredo, whatever
+//     the embedded address; added after review, 2001:4860::/32 and the rest of 2001::/16 stay open), fe80::/10, fec0::/10 (deprecated
 //     site-local), fc00::/7, ff00::/8, and ::ffff:0:0/96 (IPv4-mapped, in either text form) judged
 //     by its embedded IPv4 address alone.
 
@@ -238,6 +239,8 @@ describe('isBlockedAddress', () => {
     // all of 6to4, whatever the embedded address
     '2002::', '2002::1', '2002:7f00:1::1', '2002:808:808::1', '2002:a00:1::1', '2002:ffff:ffff::1',
     '2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff',
+    // all of Teredo 2001::/32, whatever the embedded address
+    '2001::', '2001::1', '2001:0:4136:e378:8000:63bf:3fff:fdd2', '2001:0000:ffff:ffff:ffff:ffff:ffff:ffff',
     // deprecated site-local fec0::/10
     'fec0::', 'fec0::1', 'FEC0::1', 'fed0::1', 'feff:ffff::1',
     // not addresses at all: fail closed
@@ -254,7 +257,7 @@ describe('isBlockedAddress', () => {
     '172.32.0.1', '192.167.255.255', '192.169.0.1', '223.255.255.255',
     '191.255.255.255', '192.0.1.1', '198.17.255.255', '198.20.0.1',
     '2606:4700::1', '2a00:1450:4001::200e', '2607:6bc0::10', '::ffff:8.8.8.8', '::ffff:808:808',
-    '::ffff:160.79.104.10', '::ffff:198.20.0.1', '2003::1', '2001:4860:4860::8888', 'fbff::1',
+    '::ffff:160.79.104.10', '::ffff:198.20.0.1', '2003::1', '2001:4860:4860::8888', '2001:4860::1', '2001:1:0:0:0:0:0:1' /* just past Teredo */, 'fbff::1',
   ];
   for (const a of open) {
     it(`does not block ${a}`, () => assert.equal(isBlockedAddress(a), false));

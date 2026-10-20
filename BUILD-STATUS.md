@@ -145,7 +145,7 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 0c/0d | 0c **done** (impl 3 tries: midSwap, restart adoption, tx; outage = a missed /status poll via `missedPoll()`, not stored state); 0d waits for 0b (both edit src/templates) | tests 1 | ruling: a failed load ends its row (model_loaded null), never deleted (overturns 7b); adopted rows give no EWMA sample; a kept-only delta after QA keeps the QA pipeline |
 | 0e | **done** (final review: write-side size cap, tasks dir 0750 whatever the umask) | tests 1, impl 1 | FIFO artifact could hang fleetd (O_NONBLOCK); no size cap; join with 0b: `store.artifacts`, `key?` on Ports, StoreIssues dedupe on key | ruling: artifact files 0640, dirs 0750 (DESIGN §2b: only secrets 0600) |
 | 2a | tests: re-review after fix 1 | tests 1 | `~/.netrc` and `~/.config/git/ignore` leaked via inherited HOME; repo `credential.helper`; ruling: no-flag default is `fleet`'s home, refuse without a `fleet` user |
-| 3a | tests passed (de31f0b, tightened 9537416); implementing | tests 1 | ruling: also block NAT64, 6to4, 198.18/15, 192.0.0/24, fec0::/10 |
+| 3a | **done** (impl 1 fix: key cap, timers, Teredo, dial fallback; final send-back: live-tunnel cap, in-flight DNS slots) | tests 1, impl 1 | ruling: also block NAT64, 6to4, 198.18/15, 192.0.0/24, fec0::/10 |
 | 8a | tests: re-review after fix 1 | tests 1 | current model = in-flight, else resident with ready work; loadMs tie-break; split by rule |
 | 9a | **done** (data passed re-review; two test nits by the orchestrator) | data 1 | spec routing didn't fit planJoinRelease; qa ran build and ci; fact-gatherer lacked Write |
 | 4a | **done** (tests 4201f6f; impl passed review; final review: attempt validated, author, test name) | tests 0, impl 0 | |

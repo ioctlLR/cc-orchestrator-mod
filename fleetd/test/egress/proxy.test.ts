@@ -21,10 +21,16 @@
 //       headerTimeoutMs?: number;                               // default 10_000
 //       maxHeaderBytes?: number;                                // default 16_384
 //       uid?: number;                                           // owner the egress dir must have; default process.getuid()
+//       maxPending?: number;                                    // default MAX_PENDING
+//       maxLive?: number;                                       // default MAX_LIVE
 //       onAccept?: (sandbox: string) => void;                   // test seam, see below
 //     });
 //     open(id: string, allow: string[]): Promise<{ socket: string; close(): Promise<string[]> }>;
 //   }
+//   export const MAX_PENDING: number;       // 256
+//   export const MAX_LIVE: number;          // 1024
+//   export const MAX_REFUSED_KEYS: number;  // 1024
+//   export const OVERFLOW_KEY = '(overflow)';
 //
 // Rules pinned here that DESIGN.md and the plan leave implicit (G48 fills the rest):
 //   - Socket: `<runDir>/egress/<id>.sock`. The egress dir (and any missing parent) is created; the egress
@@ -63,6 +69,23 @@
 //   - Header timeout: a connection that has not sent a full request head within headerTimeoutMs of being
 //     accepted (clock time; bytes that trickle in do not extend it) is closed and nothing is dialed. A
 //     head over maxHeaderBytes is answered 400/431 or closed without dialing.
+//   - Added after review (try 1), tested in "bounds" at the end:
+//     - The header timer runs from accept until the 200 or the answer, not just until the head: a
+//       resolver or dial that never answers closes the connection at headerTimeoutMs, nothing
+//       further dialed, nothing logged.
+//     - At most maxPending connections per sandbox are between accept and their 200 or answer; one
+//       more is answered "HTTP/1.x 503" at accept and closed, unread and unlogged. A tunnel or an
+//       answer (or the timer) frees its slot, but a resolve still running keeps holding it until it
+//       settles (a lookup cannot be cancelled). The default is 256, not lower: the 200-tunnel test
+//       above opens its 200 connections at once.
+//     - At most maxLive client connections per sandbox are open, established tunnels included; one
+//       more is answered 503 at accept and closed, unread and unlogged; a close frees its place.
+//     - At most MAX_REFUSED_KEYS distinct keys are logged and kept per sandbox; the next new key
+//       logs once as OVERFLOW_KEY (that refusal's reason, host '' and port 0) and later new keys
+//       are not logged; close() returns the MAX_REFUSED_KEYS keys then OVERFLOW_KEY. Refusals are
+//       still answered 403/400 throughout.
+//     - The vetted answers are dialed in order: a dial that fails before connecting (an error, or
+//       dial() throwing) moves to the next answer; only when every one fails is the answer 502.
 //   - Seams added for these tests (beyond §2.5's sketch): `uid` (the owner check, so a foreign-owned
 //     egress dir can be tested without root) and `onAccept`, called synchronously once per accepted
 //     connection with the sandbox id, after that connection's header timer is armed on `clock`, so a
@@ -78,7 +101,7 @@ import {
 import net from 'node:net';
 import path from 'node:path';
 
-import { EgressProxy, type Refusal } from '../../src/egress/proxy.ts';
+import { EgressProxy, MAX_REFUSED_KEYS, OVERFLOW_KEY, type Refusal } from '../../src/egress/proxy.ts';
 import type { Clock } from '../../src/util/clock.ts';
 import { FakeClock } from '../helpers/clock.ts';
 import { removeTree } from '../helpers/tmp.ts';
@@ -1083,5 +1106,228 @@ describe('slow clients and many connections', () => {
     await within(Promise.all([...tunnels, ...halves].map((c) => c.closed)), 3000, 'all clients closed');
     await within(Promise.all(h.up.conns.map((u) => u.closed)), 3000, 'all upstreams closed');
     assert.equal(existsSync(box.socket), false);
+  });
+});
+
+// ---- bounds (review try 1) ----------------------------------------------------------------------
+
+/** Polls `pred` on real time; for state the Client cannot wait on (resolver calls). */
+async function waitFor(pred: () => boolean, what: string, ms = 3000): Promise<void> {
+  await within((async () => { while (!pred()) await sleep(5); })(), ms, what);
+}
+
+/** A local port nothing listens on. */
+async function deadPort(): Promise<number> {
+  const s = net.createServer();
+  await new Promise<void>((r) => s.listen(0, '127.0.0.1', () => r()));
+  const port = (s.address() as net.AddressInfo).port;
+  await new Promise<void>((r) => s.close(() => r()));
+  return port;
+}
+
+/** A proxy with its own resolve and dial, for the cases the harness's fixed ones cannot make. */
+function bare(o: {
+  resolve: (host: string) => Promise<string[]>;
+  dial?: (address: string, port: number) => net.Socket;
+  clock?: Clock;
+  maxPending?: number;
+  maxLive?: number;
+}): { proxy: EgressProxy; logs: Refusal[]; resolves: string[]; dials: string[]; clock: Clock } {
+  const logs: Refusal[] = [];
+  const resolves: string[] = [];
+  const dials: string[] = [];
+  const clock = o.clock ?? new FakeClock(T0);
+  const proxy = new EgressProxy({
+    runDir: freshRun(),
+    clock,
+    log: (r) => logs.push(r),
+    resolve: (host) => { resolves.push(host); return o.resolve(host); },
+    dial: (address, port) => { dials.push(address); return (o.dial ?? (() => new net.Socket()))(address, port); },
+    ...(o.maxPending !== undefined ? { maxPending: o.maxPending } : {}),
+    ...(o.maxLive !== undefined ? { maxLive: o.maxLive } : {}),
+  });
+  return { proxy, logs, resolves, dials, clock };
+}
+
+async function bareBox(proxy: EgressProxy): Promise<{ socket: string; close(): Promise<string[]> }> {
+  const box = await proxy.open('sbx', ALLOW);
+  after(() => within(box.close(), 3000, 'cleanup close').catch(() => {}));
+  return box;
+}
+
+const never = (): Promise<string[]> => new Promise<string[]>(() => {});
+
+async function connectTo(socket: string, target: string): Promise<Client> {
+  const c = new Client(socket);
+  await c.connected;
+  c.write(`CONNECT ${target} HTTP/1.1\r\n\r\n`);
+  return c;
+}
+
+describe('bounds', () => {
+  it(`refused keys are capped at MAX_REFUSED_KEYS, then one ${OVERFLOW_KEY}, then silence`, async () => {
+    const h = await harness();
+    const box = await openBox(h);
+    await expectRefused(h, box.socket, `CONNECT evil.example:443 HTTP/1.1\r\n\r\n`, [403]);
+    const total = MAX_REFUSED_KEYS + 5;
+    for (let i = 1; i < total; i += 32) {
+      const batch = [];
+      for (let j = i; j < Math.min(i + 32, total); j++) {
+        batch.push(expectRefused(h, box.socket, `CONNECT h${j}.evil.test:443 HTTP/1.1\r\n\r\n`, [403]));
+      }
+      await Promise.all(batch);
+    }
+    // Past the cap: a key seen before, a new name and a malformed request are answered, not logged.
+    await expectRefused(h, box.socket, `CONNECT evil.example:443 HTTP/1.1\r\n\r\n`, [403]);
+    await expectRefused(h, box.socket, `CONNECT later.evil.test:443 HTTP/1.1\r\n\r\n`, [403]);
+    await expectRefused(h, box.socket, `garbage\r\n\r\n`, [400]);
+    assert.equal(h.logs.length, MAX_REFUSED_KEYS + 1);
+    assert.equal(new Set(h.logs.map((l) => l.key)).size, MAX_REFUSED_KEYS + 1);
+    assert.deepEqual(h.logs[0]!.key, 'evil.example:443');
+    const last = h.logs.at(-1)!;
+    assert.deepEqual([last.key, last.host, last.port, last.reason], [OVERFLOW_KEY, '', 0, 'not-listed']);
+    const keys = await box.close();
+    assert.equal(keys.length, MAX_REFUSED_KEYS + 1);
+    assert.deepEqual(keys, h.logs.map((l) => l.key));
+    assert.deepEqual(h.resolves, []);
+  });
+
+  it('a resolver that never answers: closed at headerTimeoutMs from accept, nothing dialed', async () => {
+    const t = bare({ resolve: never });
+    const clock = t.clock as FakeClock;
+    const box = await bareBox(t.proxy);
+    const c = new Client(box.socket);
+    await c.connected;
+    c.write(`CONNECT ${API}:443 HTTP/1.1\r\n\r\n`);
+    await waitFor(() => t.resolves.length === 1, 'resolve called');
+    await clock.advanceAsync(9_999);
+    await sleep(30);
+    assert.equal(c.isClosed, false);
+    await clock.advanceAsync(1);
+    await within(c.closed, 3000, 'closed at 10 s');
+    assert.equal(c.buf.length, 0, 'no status after the timeout');
+    assert.deepEqual(t.dials, []);
+    assert.deepEqual(t.logs, []);
+  });
+
+  it('a dial that never connects: closed at headerTimeoutMs, the dialed socket destroyed', async () => {
+    const pending: net.Socket[] = [];
+    const t = bare({
+      resolve: async () => [API_IP],
+      dial: () => { const s = new net.Socket(); pending.push(s); return s; },
+    });
+    const clock = t.clock as FakeClock;
+    const box = await bareBox(t.proxy);
+    const c = await connectTo(box.socket, `${API}:443`);
+    await waitFor(() => t.dials.length === 1, 'dial called');
+    await clock.advanceAsync(10_000);
+    await within(c.closed, 3000, 'closed at 10 s');
+    await waitFor(() => pending[0]!.destroyed, 'the upstream socket destroyed');
+    assert.ok(!c.buf.toString('latin1').includes(' 200'));
+  });
+
+  it('connections past maxPending are answered 503 at accept; a slot is freed only once its resolve settles', async () => {
+    const settle: ((a: string[]) => void)[] = [];
+    const t = bare({ resolve: () => new Promise<string[]>((r) => settle.push(r)), maxPending: 2 });
+    const clock = t.clock as FakeClock;
+    const box = await bareBox(t.proxy);
+    const held = [await connectTo(box.socket, `${API}:443`), await connectTo(box.socket, `${NPM}:443`)];
+    await waitFor(() => t.resolves.length === 2, 'two resolves');
+    const extra = await connectTo(box.socket, `${FILES}:8443`);
+    assert.equal((await extra.head()).status, 503);
+    await within(extra.closed, 3000, 'extra closed');
+    await sleep(30);
+    assert.equal(t.resolves.length, 2, 'the extra request was never read');
+    assert.deepEqual(t.logs, []);
+    // The timer closes both connections, but their lookups still run: the slots stay taken.
+    await clock.advanceAsync(10_000);
+    await within(Promise.all(held.map((c) => c.closed)), 3000, 'held connections timed out');
+    const still = await connectTo(box.socket, `${API}:443`);
+    assert.equal((await still.head()).status, 503);
+    // One lookup settles: one slot comes back.
+    settle[0]!([API_IP]);
+    await sleep(30);
+    assert.deepEqual(t.dials, [], 'a late answer for a closed connection dials nothing');
+    const again = await connectTo(box.socket, `${API}:443`);
+    await waitFor(() => t.resolves.length === 3, 'a freed slot takes a new request');
+    assert.equal(again.isClosed, false);
+    const third = await connectTo(box.socket, `${NPM}:443`);
+    assert.equal((await third.head()).status, 503);
+  });
+
+  it('connections past maxLive, tunnels included, are answered 503 at accept; a close frees a place', async () => {
+    const up = await upstream();
+    after(() => up.close());
+    const t = bare({ resolve: async () => [API_IP], dial: () => net.connect(up.port, '127.0.0.1'), maxLive: 2 });
+    const box = await bareBox(t.proxy);
+    const a = await connectTo(box.socket, `${API}:443`);
+    assert.equal((await a.head()).status, 200);
+    const b = await connectTo(box.socket, `${API}:443`);
+    assert.equal((await b.head()).status, 200);
+    const extra = await connectTo(box.socket, `${API}:443`);
+    assert.equal((await extra.head()).status, 503);
+    await within(extra.closed, 3000, 'extra closed');
+    assert.equal(t.resolves.length, 2);
+    assert.deepEqual(t.logs, []);
+    a.sock.destroy();
+    await waitFor(() => up.conns.filter((c) => !c.sock.destroyed).length === 1, 'the first tunnel gone');
+    await sleep(30);
+    const c = await connectTo(box.socket, `${API}:443`);
+    assert.equal((await c.head()).status, 200);
+    assert.equal(b.isClosed, false);
+  });
+
+  it('a tunnelled or answered connection does not hold a pending slot', async () => {
+    const up = await upstream();
+    after(() => up.close());
+    const t = bare({ resolve: async () => [API_IP], dial: () => net.connect(up.port, '127.0.0.1'), maxPending: 1 });
+    const box = await bareBox(t.proxy);
+    const refused = await connectTo(box.socket, 'evil.example:443');
+    assert.equal((await refused.head()).status, 403);
+    await within(refused.closed, 3000, 'refused closed');
+    const tunnels = [];
+    for (let i = 0; i < 3; i++) {
+      const c = await connectTo(box.socket, `${API}:443`);
+      assert.equal((await c.head()).status, 200);
+      tunnels.push(c);
+    }
+    assert.ok(tunnels.every((c) => !c.isClosed));
+  });
+
+  it('a failed dial falls back to the next vetted answer', async () => {
+    const up = await upstream();
+    after(() => up.close());
+    const dead = await deadPort();
+    const answers = ['160.79.104.10', '160.79.104.11', '160.79.104.12'];
+    const t = bare({
+      resolve: async () => answers,
+      dial: (address) => {
+        if (address === answers[0]) return net.connect(dead, '127.0.0.1');
+        if (address === answers[1]) throw new Error('EADDRNOTAVAIL');
+        return net.connect(up.port, '127.0.0.1');
+      },
+    });
+    const box = await bareBox(t.proxy);
+    const c = await connectTo(box.socket, `${API}:443`);
+    assert.equal((await c.head()).status, 200);
+    assert.deepEqual(t.dials, answers);
+    const headLen = c.buf.length;
+    c.write('ping');
+    await c.until(() => c.buf.length >= headLen + 4, 3000, 'echo through the third answer');
+    assert.equal(c.buf.subarray(headLen).toString('latin1'), 'ping');
+    assert.deepEqual(t.logs, []);
+  });
+
+  it('when every answer fails to dial: 502, each tried once, not a refusal', async () => {
+    const dead = await deadPort();
+    const answers = ['160.79.104.10', '2607:6bc0::10'];
+    const t = bare({ resolve: async () => answers, dial: () => net.connect(dead, '127.0.0.1') });
+    const box = await bareBox(t.proxy);
+    const c = await connectTo(box.socket, `${API}:443`);
+    assert.equal((await c.head()).status, 502);
+    await within(c.closed, 3000, 'close');
+    assert.deepEqual(t.dials, answers);
+    assert.deepEqual(t.logs, []);
+    assert.deepEqual(await box.close(), []);
   });
 });
