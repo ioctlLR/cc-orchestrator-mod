@@ -21,7 +21,9 @@
 //   wins. Checkouts are absolute (G33: the project schema requires it and `fleet project add`
 //   stores the realpath), so only absolute checkouts are tested.
 // - The envelope: anything but a string naming a live attachment (absent, not a string, unknown,
-//   detached, expired) is 410 `reattach` with a one-line message.
+//   detached, expired) is 410 `reattach` with a one-line message. Ruled in the 6b implementation
+//   review: also one attached by another uid (row.peer_uid ≠ the peer's), answered exactly as an
+//   unknown id.
 // - Only attach and poll_wakes set last_poll_at; other calls do not (poll_wakes is the liveness
 //   signal, §2.6). poll_wakes answers `{ wakes: [] }` in step 1.
 // - Expiry: an attachment silent for more than attachment_expiry_polls × poll_interval_ms
@@ -291,6 +293,30 @@ describe('envelope', () => {
       assertErr(await h.call(name, { attachment: id, ask: 1 }), 410, 'reattach');
     }
     assert.equal(h.seen.length, 0);
+  });
+});
+
+describe('envelope bound to the attaching uid (implementation review)', () => {
+  it("another uid's live attachment is answered exactly as an unknown one", async () => {
+    const h = await startTestServer();
+    const id = await h.attach({}, PEERS.owner);
+    for (const name of ['poll_wakes', 'status', 'detach', 'create_task']) {
+      const theirs = await h.call(name, { attachment: id }, PEERS.second);
+      const unknown = await h.call(name, { attachment: '00000000-0000-0000-0000-000000000000' }, PEERS.second);
+      assertErr(theirs, 410, 'reattach');
+      assert.deepEqual(theirs.json, unknown.json, `${name}: nothing tells it the id exists`);
+    }
+    assert.equal(h.seen.length, 0);
+    assert.equal(h.store.attachments.get(id)?.detached_at, null);
+  });
+
+  it("the fleet uid uses its own attachments, and not an account uid's", async () => {
+    const h = await startTestServer();
+    const issue = await h.attach({ account: 'second', kind: 'issue:4' }, PEERS.fleet);
+    const chat = await h.attach({}, PEERS.owner);
+    assert.equal((await h.call('poll_wakes', { attachment: issue }, PEERS.fleet)).status, 200);
+    assertErr(await h.call('poll_wakes', { attachment: chat }, PEERS.fleet), 410, 'reattach');
+    assertErr(await h.call('poll_wakes', { attachment: issue }, PEERS.owner), 410, 'reattach');
   });
 });
 

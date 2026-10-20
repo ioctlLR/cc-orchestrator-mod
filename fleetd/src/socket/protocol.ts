@@ -1,0 +1,122 @@
+// The socket's wire protocol (STEP-1-PLAN §2.6, G7, G9, G10; DESIGN §11 channel 1, §2b Service).
+// HTTP/1.1 over fleetd's Unix socket, one `POST /v1/<call>` per call, JSON in and out. The rules
+// the server applies are pinned in the header of test/socket/server.test.ts and protocol.test.ts.
+
+import type { ZodType } from 'zod';
+
+import type { AccountName, ProjectKey } from '../domain.ts';
+import type { ConfigSource, ResolvedAccount } from '../config/types.ts';
+import type { AttachmentRow } from '../store/attachments.ts';
+import type { Store } from '../store/store.ts';
+import type { Clock } from '../util/clock.ts';
+import type { PeerCred } from './peer.ts';
+
+// Type-only: protocol.ts never loads the native addon.
+export type { PeerCred } from './peer.ts';
+
+export const PROTOCOL = 1;
+export const MIN_CLIENT_PROTOCOL = 1;
+
+/** The request body cap, in bytes (G7). Exactly this many bytes pass. */
+export const MAX_BODY_BYTES = 1024 * 1024;
+
+export type ErrCode = 'protocol' | 'reattach' | 'forbidden_peer' | 'bad_request' | 'not_found' | 'conflict'
+  | 'not_implemented' | 'internal' | 'too_large';
+
+export const STATUS: Readonly<Record<ErrCode, number>> = Object.freeze({
+  protocol: 426, reattach: 410, forbidden_peer: 403, bad_request: 400, not_found: 404, conflict: 409,
+  not_implemented: 501, internal: 500, too_large: 413,
+});
+
+export type RefusalReason = 'fleet-uid' | 'not-an-account';
+
+export type Ok<T> = { ok: true; data: T };
+export type Err = {
+  ok: false;
+  error: { code: ErrCode; message: string; server_protocol?: number; reason?: RefusalReason };
+};
+
+/** Extra fields an error may carry next to code and message. */
+export interface ErrExtra { server_protocol?: number; reason?: RefusalReason }
+
+/** A handler's answerable failure: answered with its code, at the code's status, and its message. */
+export class CallError extends Error {
+  readonly code: ErrCode;
+  readonly extra: ErrExtra;
+
+  constructor(code: ErrCode, message: string, extra: ErrExtra = {}) {
+    super(message);
+    this.name = 'CallError';
+    this.code = code;
+    this.extra = extra;
+  }
+}
+
+export interface AttachReq { session_id: string; cwd: string; account: AccountName; kind: 'chat' | `issue:${string}`; protocol: number }
+export interface AttachRes { attachment: string; project: ProjectKey | null; protocol: number; poll_interval_ms: number }
+export interface Envelope { attachment: string }   // every call but attach carries it (G7)
+
+export interface HandlerCtx {
+  /** The connection's credentials, read once at 'connection'. */
+  peer: PeerCred;
+  /** The envelope's live attachment (every call but attach). */
+  attachment?: AttachmentRow;
+  /** authorizePeer's account when it accepts the peer; undefined when it refuses one. */
+  actingAccount?: AccountName;
+}
+
+export type Handler<Req, Res> = (req: Req, ctx: HandlerCtx) => Promise<Res> | Res;
+
+export interface CallSpec<Req, Res> {
+  name: string;
+  schema: ZodType<Req>;
+  /** §2b allowlisted: refused (403) to a peer authorizePeer refuses. */
+  acting: boolean;
+  handler: Handler<Req, Res>;
+}
+
+/** What the built-in calls (attach, detach, poll_wakes) are made from. */
+export interface BuiltinDeps {
+  store: Store; config: ConfigSource; clock: Clock; fleetUid: number; dev: boolean;
+}
+
+/** A call the server registers itself (handlers/): a CallSpec plus where it sits in the check order. */
+export interface BuiltinSpec<Req, Res> extends CallSpec<Req, Res> {
+  /** false only for attach, which has no envelope. */
+  envelope: boolean;
+  /** Runs at the envelope's place in the check order (attach: its protocol, 426). Throws CallError. */
+  precheck?: (body: Readonly<Record<string, unknown>>) => void;
+}
+
+/** The calls that act for a person (DESIGN §2b; key status G10). */
+export const ACTING_CALLS = ['approve', 'deny', 'grants', 'revoke', 'token'] as const;
+export type ActingCall = typeof ACTING_CALLS[number];
+
+/** Calls registered in step 1 but answered 501 until the build step named here implements them
+ * (BUILD-PLAN's order: results, guidance, gc, the scheduler's pause/resume/stop and the token
+ * files are step 2; unseen and the parcel calls come with the client mod, step 4). */
+export const LATER_CALLS: Readonly<Record<string, number>> = Object.freeze({
+  result: 2, guide: 2, gc: 2, pause: 2, resume: 2, stop: 2, token: 2,
+  unseen: 4, parcel_send: 4, parcel_list: 4, parcel_read: 4, parcel_import: 4,
+});
+
+export function isActingCall(name: string): boolean {
+  return (ACTING_CALLS as readonly string[]).includes(name);
+}
+
+/**
+ * The peer allowlist (DESIGN §2b Service, D-P5; G9). Only `peer.uid` is looked at. fleetd's own
+ * uid is refused unless `dev` and an account resolves to it; otherwise the account whose resolved
+ * uid equals the peer's; an account with no uid matches nothing.
+ */
+export function authorizePeer(peer: PeerCred, accounts: Iterable<ResolvedAccount>, fleetUid: number, dev: boolean):
+  { ok: true; account: AccountName } | { ok: false; reason: RefusalReason } {
+  let match: AccountName | undefined;
+  for (const a of accounts) {
+    if (typeof a.uid === 'number' && a.uid === peer.uid) { match = a.name; break; }
+  }
+  if (peer.uid === fleetUid) {
+    return dev && match !== undefined ? { ok: true, account: match } : { ok: false, reason: 'fleet-uid' };
+  }
+  return match !== undefined ? { ok: true, account: match } : { ok: false, reason: 'not-an-account' };
+}

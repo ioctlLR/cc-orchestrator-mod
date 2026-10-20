@@ -19,6 +19,14 @@
 // - On the wire: a refused acting call is 403 `forbidden_peer` with `error.reason` the refusal
 //   reason, and its handler never runs. An acting call that is accepted acts for the peer's account
 //   (ctx.actingAccount), whatever account the attachment claims.
+// - Ruled in the 6b implementation review (2026-10-20): an attachment is bound to the uid that
+//   attached it (row.peer_uid). An envelope from another uid is 410 `reattach`, as for an unknown
+//   id, after the allowlist (so a refused acting call is still 403). The acting identity still
+//   comes from the peer's uid. Three tests here changed for it: "acts for the peer's account
+//   whatever the attachment claims" (it used one uid's attachment from another; now under --dev,
+//   the one way a peer holds an attachment claiming another account and may act), "non-acting
+//   calls from such a uid on an existing attachment" (was 200, now 410), and the end-to-end test
+//   (the owner's approve on the second uid's attachment, was 200, now 410).
 // - attach (G9; 6c's create_task trusts the attachment's account), after its protocol (426) and
 //   body (400) checks:
 //   - peer.uid === fleetUid: may claim any configured account (an issue chat runs as `fleet` and
@@ -27,7 +35,8 @@
 //   - else a uid authorizePeer accepts must claim that uid's account: another → 403
 //     `forbidden_peer`, no row.
 //   - else (neither an account's unix_user nor fleetd's uid) → 403 `forbidden_peer` with reason
-//     `not-an-account`, no row. Non-acting calls on an existing attachment from such a uid stay 200.
+//     `not-an-account`, no row. Since an attachment is bound to its uid, such a uid reaches no
+//     call but attach: on another's attachment it gets 410.
 
 import { describe, it, afterEach, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -44,6 +53,7 @@ import {
   call, type Harness, type Reply,
 } from '../helpers/socket-client.ts';
 import { collect, runAsSecondUid, secondUidSkipReason } from '../helpers/userns.ts';
+import { T0 } from '../helpers/store.ts';
 
 afterEach(closeAll);
 
@@ -158,19 +168,29 @@ describe('the server, with an injected peerCred', () => {
   }
 
   it("acts for the peer's account whatever the attachment claims", async () => {
-    const h = await startTestServer();
-    // An issue chat (fleet uid) attached for `second`; the owner's own process approves through it.
-    const forSecond = await h.attach({ account: 'second', kind: 'issue:7' }, PEERS.fleet);
+    // Under --dev fleetd's uid is the owner's, so the owner may attach for `second` (the fleet-uid
+    // rule) and is still an account when it acts: its approve acts for `owner`, not the claim.
+    const h = await startTestServer({ fleetUid: OWNER_UID, dev: true });
+    const forSecond = await h.attach({ account: 'second', kind: 'issue:7' }, PEERS.owner);
     const a = await h.call('approve', { attachment: forSecond, ask: 1 }, PEERS.owner);
     assert.equal(a.status, 200, a.text);
     assert.equal(h.seen.at(-1)?.actingAccount, 'owner');
     assert.equal(h.seen.at(-1)?.attachment?.account, 'second');
-    // And the second person's uid on the owner's attachment acts for `second`.
+  });
+
+  it("an acting call on another uid's attachment is 410, not a way to act through it", async () => {
+    const h = await startTestServer();
+    const forSecond = await h.attach({ account: 'second', kind: 'issue:7' }, PEERS.fleet);
     const forOwner = await h.attach({}, PEERS.owner);
-    const b = await h.call('deny', { attachment: forOwner, ask: 2 }, PEERS.second);
-    assert.equal(b.status, 200, b.text);
-    assert.equal(h.seen.at(-1)?.actingAccount, 'second');
-    assert.equal(h.seen.at(-1)?.attachment?.account, 'owner');
+    for (const [id, p] of [[forSecond, PEERS.owner], [forOwner, PEERS.second], [forSecond, PEERS.second]] as const) {
+      const r = await h.call('approve', { attachment: id, ask: 1 }, p);
+      assert.equal(r.status, 410, `uid ${p.uid}: ${r.text}`);
+      assert.equal(r.json?.error?.code, 'reattach');
+    }
+    assert.equal(h.seen.length, 0);
+    // Refused peers are still refused first (403 before the envelope).
+    assertRefused(await h.call('approve', { attachment: forOwner, ask: 1 }, PEERS.fleet), 'fleet-uid');
+    assertRefused(await h.call('approve', { attachment: forOwner, ask: 1 }, PEERS.other), 'not-an-account');
   });
 
   it("--dev with the owner's uid as fleetd's uid: the owner's acting calls are accepted (G9)", async () => {
@@ -247,14 +267,20 @@ describe('the server, with an injected peerCred', () => {
     assert.equal(rowCount(h), 0);
   });
 
-  it('non-acting calls from such a uid on an existing attachment stay 200', async () => {
+  it("non-acting calls from such a uid on another's attachment are 410, and touch nothing", async () => {
     const h = await startTestServer();
     const id = await h.attach({}, PEERS.owner);
-    for (const [name, body] of [['status', {}], ['create_task', { template: 'linear' }], ['poll_wakes', {}]] as const) {
+    h.clock.advance(1000);
+    for (const [name, body] of [['status', {}], ['create_task', { template: 'linear' }], ['poll_wakes', {}], ['detach', {}]] as const) {
       const r = await h.call(name, { attachment: id, ...body }, PEERS.other);
-      assert.equal(r.status, 200, `${name}: ${r.text}`);
+      assert.equal(r.status, 410, `${name}: ${r.text}`);
+      assert.equal(r.json?.error?.code, 'reattach');
     }
-    assert.equal(h.seen.at(-1)?.actingAccount, undefined);
+    assert.equal(h.seen.length, 0);
+    const row = h.store.attachments.get(id);
+    assert.equal(row?.last_poll_at, T0, 'poll_wakes from another uid is not a poll');
+    assert.equal(row?.detached_at, null, 'detach from another uid does not detach');
+    assert.equal((await h.call('status', { attachment: id }, PEERS.owner)).status, 200, 'its own uid still uses it');
   });
 
   it("--dev with the owner's uid as fleetd's: the fleet-uid rule wins, so the owner may attach for second", async () => {
@@ -372,18 +398,20 @@ describe('end to end with real credentials (two uids, one login)', () => {
     }
     assert.equal(h.seen.length, 0, 'no handler ran for the second uid');
 
-    // The test's own process (the owner's unix_user) reaches the handler, on its own attachment
-    // and on the second uid's.
+    // The test's own process (the owner's unix_user) reaches the handler on its own attachment;
+    // on the second uid's it is told to reattach (an attachment is bound to its uid).
     const mine = await call(h.socket, 'attach', { session_id: newSessionId(), cwd: '/', account: 'owner', kind: 'chat', protocol: PROTOCOL });
     assert.equal(mine.status, 200, mine.text);
-    for (const id of [mine.json.data.attachment as string, theirs]) {
-      const r = await call(h.socket, 'approve', { attachment: id, ask: 1 });
-      assert.equal(r.status, 200, r.text);
-      const s = h.seen.at(-1);
-      assert.equal(s?.name, 'approve');
-      assert.equal(s?.actingAccount, 'owner');
-      assert.equal(s?.peer.uid, me);
-      assert.equal(s?.peer.pid, process.pid);
-    }
+    const r = await call(h.socket, 'approve', { attachment: mine.json.data.attachment as string, ask: 1 });
+    assert.equal(r.status, 200, r.text);
+    const s = h.seen.at(-1);
+    assert.equal(s?.name, 'approve');
+    assert.equal(s?.actingAccount, 'owner');
+    assert.equal(s?.peer.uid, me);
+    assert.equal(s?.peer.pid, process.pid);
+    const onTheirs = await call(h.socket, 'approve', { attachment: theirs, ask: 1 });
+    assert.equal(onTheirs.status, 410, onTheirs.text);
+    assert.equal(onTheirs.json?.error?.code, 'reattach');
+    assert.equal(h.seen.length, 1);
   });
 });

@@ -52,6 +52,18 @@
 //   undefined when it refuses one; an acting call never reaches its handler without it.
 // - The handler receives the body parsed by its schema, with the envelope's `attachment` removed
 //   first (so a strict schema need not name it).
+// Added by the 6b implementation review (2026-10-20):
+// - A 404 is answered without reading the body, with `connection: close`, and the connection is
+//   destroyed once the answer is flushed (as a 413 is): a 404 never drains a body.
+// - Connection limits (ServerDeps.limits, defaults IDLE_TIMEOUT_MS 30 s and MAX_CONNECTIONS 256):
+//   an idle connection (no byte sent) is closed after idleTimeoutMs; connections past
+//   maxConnections are refused at accept.
+// - The sweeper reads poll_interval_ms from the current config at each tick (a reload changes the
+//   next interval).
+// - An attachment is bound to the uid that attached it: an envelope from another uid is 410
+//   `reattach`, as for an unknown id (attach.test.ts "envelope"). Two tests below were changed for
+//   this ruling: "a fresh connection reads them again" and "a non-acting call carries
+//   actingAccount ..." used one peer's attachment from other uids.
 
 import { describe, it, afterEach, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -284,10 +296,12 @@ describe('peer credentials', () => {
 
   it('a fresh connection reads them again', async () => {
     const h = await startTestServer();
-    const id = await h.attach();
+    // Each peer on its own attachment: an attachment is bound to the uid that attached it.
+    const mine = await h.attach({}, PEERS.owner);
+    const fleets = await h.attach({ account: 'owner' }, PEERS.fleet);
     const before = h.peerReads;
-    await h.call('status', { attachment: id }, PEERS.owner);
-    await h.call('status', { attachment: id }, PEERS.fleet);
+    assert.equal((await h.call('status', { attachment: mine }, PEERS.owner)).status, 200);
+    assert.equal((await h.call('status', { attachment: fleets }, PEERS.fleet)).status, 200);
     assert.equal(h.peerReads - before, 2);
     const s = h.seen.filter((x) => x.name === 'status');
     assert.deepEqual(s.map((x) => x.peer.uid), [PEERS.owner.uid, PEERS.fleet.uid]);
@@ -332,8 +346,10 @@ describe('handlers', () => {
 
   it('a non-acting call carries actingAccount for an allowlisted peer and none otherwise', async () => {
     const h = await startTestServer();
-    const id = await h.attach({ account: 'owner' }, PEERS.fleet);
-    for (const [peer, want] of [[PEERS.owner, 'owner'], [PEERS.second, 'second'], [PEERS.fleet, undefined], [PEERS.other, undefined]] as const) {
+    // Each peer on an attachment it made (the fleet uid's claims `owner`); a uid that is neither
+    // an account nor fleetd's cannot attach at all (allowlist.test.ts), so it never reaches status.
+    for (const [peer, account, want] of [[PEERS.owner, 'owner', 'owner'], [PEERS.second, 'second', 'second'], [PEERS.fleet, 'owner', undefined]] as const) {
+      const id = await h.attach({ account }, peer);
       const r = await h.call('status', { attachment: id }, peer);
       assert.equal(r.status, 200, `status from uid ${peer.uid}`);
       assert.equal(h.seen.at(-1)?.actingAccount, want, `actingAccount for uid ${peer.uid}`);
@@ -373,5 +389,122 @@ describe('handlers', () => {
     } finally {
       await server.close();
     }
+  });
+});
+
+describe('connections (implementation review)', () => {
+  /** A raw connection: resolves with what the server sent once it closes, or rejects after ms. */
+  function rawConnect(sock: string, send: string | Buffer | undefined, ms: number): Promise<{ data: string; closedAfterMs: number }> {
+    return new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      const parts: Buffer[] = [];
+      const s = net.connect(sock);
+      const timer = setTimeout(() => { s.destroy(); reject(new Error(`the server kept the connection open past ${ms} ms`)); }, ms);
+      s.on('connect', () => { if (send !== undefined) s.write(send); });
+      s.on('data', (d: Buffer) => parts.push(d));
+      s.on('error', () => undefined);
+      s.on('close', () => { clearTimeout(timer); resolve({ data: Buffer.concat(parts).toString('utf8'), closedAfterMs: Date.now() - t0 }); });
+    });
+  }
+
+  async function serverWith(h: { store: any; cfg: any; clock: any; root: string }, limits: { idleTimeoutMs?: number; maxConnections?: number }, name: string) {
+    let reads = 0;
+    const server = new SocketServer({
+      store: h.store, config: staticSource(h.cfg), clock: h.clock, peerCred: () => { reads++; return PEERS.owner; },
+      fleetUid: FLEET_UID, dev: false, calls: stubCalls([]), limits,
+    });
+    const sock = join(h.root, name);
+    await server.listen(sock);
+    return { server, sock, reads: () => reads };
+  }
+
+  it('a 404 is answered without draining the body, with connection: close, and the connection is closed', async () => {
+    const h = await startTestServer();
+    // Headers promise 64 MiB; only a little is sent and the client never ends. A server that
+    // drained the body would keep the connection open waiting for the rest.
+    for (const path of ['/v1/nope', '/nope']) {
+      const head = `POST ${path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: ${64 * 1024 * 1024}\r\n\r\n`;
+      const r = await rawConnect(h.socket, head + ' '.repeat(4096), 5000);
+      assert.match(r.data, /^HTTP\/1\.1 404 /, r.data.slice(0, 200));
+      assert.match(r.data, /\r\nconnection: close\r\n/i);
+      assert.match(r.data, /"code":"not_found"/);
+    }
+    // Still serving.
+    assert.equal((await h.call('status', { attachment: await h.attach() })).status, 200);
+  });
+
+  it('a 404 with a chunked body is answered and closed too', async () => {
+    const h = await startTestServer();
+    const head = 'POST /v1/nope HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n';
+    const r = await rawConnect(h.socket, head + '1000\r\n' + 'x'.repeat(4096) + '\r\n', 5000);
+    assert.match(r.data, /^HTTP\/1\.1 404 /);
+    assert.match(r.data, /\r\nconnection: close\r\n/i);
+  });
+
+  it('an idle connection that never sends a byte is closed after the idle timeout', async () => {
+    const h = await startTestServer({ noListen: true });
+    const s = await serverWith(h, { idleTimeoutMs: 200 }, 'idle.sock');
+    try {
+      const r = await rawConnect(s.sock, undefined, 5000);
+      assert.equal(r.data, '');
+      assert.ok(r.closedAfterMs >= 150, `closed after ${r.closedAfterMs} ms`);
+    } finally {
+      await s.server.close();
+    }
+  });
+
+  it('connections past maxConnections are refused; a freed slot is reused', async () => {
+    const h = await startTestServer({ noListen: true });
+    const s = await serverWith(h, { maxConnections: 1 }, 'max.sock');
+    try {
+      const first = net.connect(s.sock);
+      first.on('error', () => undefined);
+      await new Promise<void>((resolve) => first.on('connect', () => resolve()));
+      for (let i = 0; i < 100 && s.reads() < 1; i++) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(s.reads(), 1, 'the first connection was accepted');
+      await assert.rejects(call(s.sock, 'attach', { session_id: 'm', cwd: '/', account: 'owner', kind: 'chat', protocol: 1 }));
+      assert.equal(s.reads(), 1, 'the refused connection never reached the server');
+      await new Promise<void>((resolve) => { first.on('close', () => resolve()); first.destroy(); });
+      let r;
+      for (let i = 0; i < 50; i++) {
+        r = await call(s.sock, 'attach', { session_id: `m${i}`, cwd: '/', account: 'owner', kind: 'chat', protocol: 1 }).catch(() => undefined);
+        if (r) break;
+        await new Promise((res) => setTimeout(res, 10));
+      }
+      assert.equal(r?.status, 200);
+    } finally {
+      await s.server.close();
+    }
+  });
+
+  it('the production defaults are 30 s idle and 256 connections', async () => {
+    const { IDLE_TIMEOUT_MS, MAX_CONNECTIONS } = await import('../../src/socket/server.ts');
+    assert.equal(IDLE_TIMEOUT_MS, 30_000);
+    assert.equal(MAX_CONNECTIONS, 256);
+  });
+});
+
+describe('sweeper interval (implementation review)', () => {
+  it('reads poll_interval_ms from the current config at each tick', async () => {
+    const h = await startTestServer({ noListen: true });
+    let cfg = h.cfg; // poll_interval_ms 2000, attachment_expiry_polls 3
+    const server = new SocketServer({
+      store: h.store, config: { current: () => cfg, on: () => {}, close: () => {} }, clock: h.clock,
+      peerCred: () => PEERS.owner, fleetUid: FLEET_UID, dev: false, calls: stubCalls([]),
+    });
+    const sock = join(h.root, 'sweep.sock');
+    await server.listen(sock);
+    try {
+      // A reload to 500 ms × 1: the tick already armed (at +2000) runs, then they come every 500 ms.
+      cfg = { ...cfg, policy: { ...cfg.policy, poll_interval_ms: 500, attachment_expiry_polls: 1 } };
+      h.clock.advance(2000);
+      const id = (await call(sock, 'attach', { session_id: 'sw', cwd: '/', account: 'owner', kind: 'chat', protocol: 1 })).json.data.attachment as string;
+      h.clock.advance(1000);
+      // A fixed 2000 ms interval would not tick again before +4000; a 500 ms one ticked at +3000.
+      assert.equal(h.store.attachments.get(id)?.expired_at, h.clock.now(), 'expired at the +3000 tick');
+    } finally {
+      await server.close();
+    }
+    assert.equal(h.clock.pending, 0);
   });
 });
