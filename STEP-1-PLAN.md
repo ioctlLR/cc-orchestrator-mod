@@ -384,12 +384,15 @@ export interface AttemptRef { task: TaskId; attempt: number; ctx: CallContext }
 `check` is the one function both backends call: ESA's `onToolCall(job, { tool, input }, { signal })` and the wire hook's `hook_callback` (step 2). A `needs-human` verdict creates the ask, emits `parked` to the engine, and returns a promise that settles on `approve`, `deny`, or the signal (which withdraws the ask and emits `unparked`).
 
 ```ts
-export interface TreeView { rev: string; lineCount(path: string): number | null /* null: absent or not text */; blob(path: string): string | null }
+export interface TreeView { rev: string; lineCount(path: string): number | null /* null: absent or not text */; blob(path: string): string | null;
+  blobAt(rev: string, path: string): string | null }   // blob of path in the tree at rev; null for a path not in that tree (absolute paths included) or an unknown rev
 export interface CitationValidator {
-  validate(groups: CitationGroup[], ctx: { tree: TreeView; artifactDir: string; headerWords: number }):
+  validate(groups: CitationGroup[], ctx: { tree: TreeView; artifactDir: string; headerWords: number;
+      required: boolean /* G26: the node's tool must cite; [] is refused when true, { ok: true, pinned: [] } when false */ }):
     { ok: true; pinned: CitationGroup[] } | { ok: false; reason: string };   // §4a Out
   manifest(groups: CitationGroup[], current: TreeView): string;              // §4a In: no content, "changed since cited"
-}
+}                                                                            // changed: current.blob(p) !== current.blobAt(c.rev, p), "gone" only when blobAt is non-null; artifact-dir citations never marked
+export function createCitationValidator(): CitationValidator;
 ```
 
 ### 2.6 Socket protocol (`socket/*`; DESIGN §11 channel 1, §2b Service)
