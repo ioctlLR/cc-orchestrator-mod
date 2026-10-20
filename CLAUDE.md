@@ -6,7 +6,8 @@ Read first, in this order:
 
 1. `DESIGN.md`: the settled design, merged from the 2026-10-11 to 2026-10-17 sidecars and ruled on 2026-10-18. Every decision is there; do not re-litigate it in chat, propose a change to the doc instead. §15 is the open list.
 2. `SPIKE.md` and `RC-SPIKE-2026-10-17.md`: what was verified against the real engine, and the numbers. `DESIGN.md` §13 carries the facts that still shape the design.
-3. Before designing anything that rests on external-subagents behaviour (questions, holds, leases, relays), its own docs in `../external-subagents/docs/`.
+3. `BUILD-PLAN.md`: what can be built now, in order, what each step waits on, and what needs the owner. Keep it current as steps land.
+4. Before designing anything that rests on external-subagents behaviour (questions, holds, leases, relays), its own docs in `../external-subagents/docs/`.
 
 ## Layout
 
