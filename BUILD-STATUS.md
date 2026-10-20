@@ -142,7 +142,7 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 0a | tests passed (d6cbdbd); implementing; tightening [should] items | tests 1 | atomic swap untested; EXDEV across mounts; ruling: VENDORED `dirty` = the copy, plus `source_dirty` |
 | 0b | tests: fix after review 2 | tests 2 | store.test.ts pinned v1; settle/follow-up tx; ruling: `tries` = times issued; raiseIssue dedupe on `key` joins after 0b (needs v2's column) |
 | 0c/0d | tests passed (c208479); 0c with local job j-8f5d19; 0d waits for 0b (both edit src/templates) | tests 1 | ruling: a failed load ends its row (model_loaded null), never deleted (overturns 7b); adopted rows give no EWMA sample; a kept-only delta after QA keeps the QA pipeline |
-| 0e | tests passed (8fb45e3, c773ef2); implemented (Claude FleetPorts + local j-0db8ab artifacts, 38/38); in review | tests 1, impl 0 | ruling: artifact files 0640, dirs 0750 (DESIGN §2b: only secrets 0600) |
+| 0e | **done** (final review: write-side size cap, tasks dir 0750 whatever the umask) | tests 1, impl 1 | FIFO artifact could hang fleetd (O_NONBLOCK); no size cap; join with 0b: `store.artifacts`, `key?` on Ports, StoreIssues dedupe on key | ruling: artifact files 0640, dirs 0750 (DESIGN §2b: only secrets 0600) |
 | 2a | tests: re-review after fix 1 | tests 1 | `~/.netrc` and `~/.config/git/ignore` leaked via inherited HOME; repo `credential.helper`; ruling: no-flag default is `fleet`'s home, refuse without a `fleet` user |
 | 3a | tests passed (de31f0b, tightened 9537416); implementing | tests 1 | ruling: also block NAT64, 6to4, 198.18/15, 192.0.0/24, fec0::/10 |
 | 8a | tests: re-review after fix 1 | tests 1 | current model = in-flight, else resident with ready work; loadMs tie-break; split by rule |

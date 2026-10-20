@@ -8,6 +8,7 @@
 //   export class DiskArtifacts {
 //     constructor(d: { store: Store; paths: Paths });
 //     readArtifact(task: TaskRow, name: string): unknown;          // a query: synchronous, may run inside the engine's tx
+//     ARTIFACT_MAX_BYTES = 16 MiB: a larger file reads as undefined; writeArtifact refuses a larger value
 //     writeArtifact(task: TaskRow, name: string, value: unknown): void;  // an effect: synchronous
 //   }
 // The index rows go through src/store/artifacts.ts's ArtifactRepo (test/store/artifacts.test.ts);
@@ -19,6 +20,7 @@
 //
 // Pinned rules (the plan is silent; the simplest that fits):
 // - Both methods are synchronous (engine.ts calls readArtifact inside its decider view).
+// - readArtifact's open never blocks (O_NONBLOCK): a FIFO a worker made reads as undefined.
 // - The file holds JSON.stringify-able JSON (formatting is the implementer's). A value with no JSON
 //   form (undefined, a function, a BigInt, a cycle) makes writeArtifact throw, and no file and no
 //   row are written. null is a value and reads back as null.
@@ -57,7 +59,8 @@ import { removeTree } from '../helpers/tmp.ts';
 import { Store } from '../../src/store/store.ts';
 import type { TaskRow } from '../../src/store/tasks.ts';
 import { paths, type Paths } from '../../src/daemon/paths.ts';
-import { DiskArtifacts, artifactDir, artifactFile } from '../../src/ports/artifacts.ts';
+import { ARTIFACT_MAX_BYTES, DiskArtifacts, artifactDir, artifactFile } from '../../src/ports/artifacts.ts';
+import { execFileSync } from 'node:child_process';
 
 const row = (id: number, root = 1): TaskRow => ({ id, root, node: 'a', state: 'done' }) as unknown as TaskRow;
 
@@ -368,6 +371,37 @@ describe('DiskArtifacts: names and containment', () => {
   it('a non-regular file reads as undefined', () => {
     fs.mkdirSync(artifactFile(p, 5, 'brief'), { recursive: true }); // a directory named brief.json
     assert.equal(port.readArtifact(row(5), 'brief'), undefined);
+  });
+
+  it('a FIFO at <name>.json reads as undefined promptly (the open does not block)', (t) => {
+    fs.mkdirSync(artifactDir(p, 5), { recursive: true });
+    try {
+      execFileSync('mkfifo', [artifactFile(p, 5, 'brief')]);
+    } catch {
+      t.skip('mkfifo unavailable');
+      return;
+    }
+    const started = Date.now();
+    assert.equal(port.readArtifact(row(5), 'brief'), undefined);
+    assert.ok(Date.now() - started < 1000, 'the read returned without waiting for a writer');
+  });
+
+  it('a file over ARTIFACT_MAX_BYTES reads as undefined; one at the limit is read', () => {
+    assert.equal(ARTIFACT_MAX_BYTES, 16 * 1024 * 1024);
+    fs.mkdirSync(artifactDir(p, 5), { recursive: true });
+    const big = artifactFile(p, 5, 'big');
+    const fd = fs.openSync(big, 'w');
+    try {
+      fs.ftruncateSync(fd, ARTIFACT_MAX_BYTES + 1); // sparse: no 16 MiB written
+    } finally {
+      fs.closeSync(fd);
+    }
+    assert.equal(port.readArtifact(row(5), 'big'), undefined);
+    const edge = artifactFile(p, 5, 'edge');
+    const text = JSON.stringify('x'.repeat(ARTIFACT_MAX_BYTES - 2));
+    assert.equal(Buffer.byteLength(text), ARTIFACT_MAX_BYTES);
+    fs.writeFileSync(edge, text);
+    assert.equal((port.readArtifact(row(5), 'edge') as string).length, ARTIFACT_MAX_BYTES - 2);
   });
 
   it('a file that is not valid JSON reads as undefined', () => {
