@@ -2,7 +2,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SchedInput } from '../../src/scheduler/plan.ts';
-import { att, input, MIN, norm, OWNER, rdy, run, S, T0, table, view, want } from './helpers.ts';
+import { att, input, MIN, norm, off, OWNER, rdy, run, S, SECOND, T0, table, view, want } from './helpers.ts';
 
 describe('yield to another client (P10, D-P2)', () => {
   const base = (o: Partial<SchedInput>): Partial<SchedInput> => ({
@@ -28,6 +28,16 @@ describe('yield to another client (P10, D-P2)', () => {
         running: [att(101, 'qwen', OWNER, 'running'), att(104, 'flash', OWNER, 'running')], ready: [rdy(1, 'qwen', OWNER), rdy(2, 'flash', OWNER)] }),
       hold: [101], launch: [2] },
   ]);
+  it("the turn class's only work yielding: the loser starts nothing incompatible with it (R4)", () => {
+    const n = norm(run(input({ models: [view('qwen'), off('flash')], wanted: { qwen: [want('pi', 'qwen')] },
+      leaseHeldSince: { qwen: T0 - 5 * MIN }, running: [att(201, 'qwen', SECOND, 'running', { ago: 5 })], ready: [rdy(1, 'flash', OWNER)] })));
+    assert.deepEqual([n.launch, n.hold, n.release, n.turn], [[], [201], [], { cls: 'urgent', since: T0 }]);
+    // R7: the GPU goes to the other client, so the loser's kept-off root is told 'yield', not 'held'.
+    assert.deepEqual(n.waitMessages, [
+      { account: OWNER, root: 1, holder: 'other', kind: 'yield', by: T0 },
+      { account: SECOND, root: 201, holder: 'other', kind: 'yield', by: T0 },
+    ]);
+  });
   it("fleetd's own shared lease (fleetd/shared:<model>) is no yield and gets no 'yield' message", () => {
     const n = norm(run(input({ models: [view('flash', { maxParallel: 3 })], wanted: { flash: [want('fleetd/shared:flash', 'flash')] },
       leaseHeldSince: { flash: T0 - 5 * MIN }, running: [att(101, 'flash', OWNER, 'running', { ago: 5 })], ready: [rdy(1, 'flash', OWNER)] })));

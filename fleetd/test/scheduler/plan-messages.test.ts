@@ -82,6 +82,31 @@ describe('wait messages (P12, G58)', () => {
       { account: OWNER, root: 54, holder: 'other', kind: 'yield', by: T0 },
     ]);
   });
+  it("a yield hold is not a turn hold: no 'held' for it and no 'starting' from it (R5)", () => {
+    const n = norm(run(input({ models: [view('qwen'), view('fast')], wanted: { qwen: [want('pi', 'qwen')] },
+      leaseHeldSince: { qwen: T0 - 5 * MIN },
+      running: [att(201, 'fast', SECOND, 'running', { root: 61 }), att(101, 'qwen', OWNER, 'running', { root: 51 })],
+      ready: [rdy(1, 'fast', SECOND, { root: 62 })] })));
+    assert.deepEqual([n.launch, n.hold, n.turn], [[1], [101], { cls: 'urgent', since: T0 }]);
+    assert.deepEqual(n.waitMessages, [{ account: OWNER, root: 51, holder: 'other', kind: 'yield', by: T0 }]);
+  });
+  it("a turn class that occupies nothing holds nothing: no 'held' (R8)", () => {
+    const n = norm(run(input({ models: [view('qwen'), view('fast'), off('flash')], maxTotal: { qwen: 1 },
+      turn: { cls: 'urgent', since: T0 - MIN }, running: [att(201, 'qwen', SECOND, 'parked')],
+      ready: [rdy(10, 'qwen', SECOND), rdy(2, 'fast', OWNER), rdy(3, 'flash', OWNER)] })));
+    assert.deepEqual(n.launch, [2]);
+    assert.deepEqual(n.waitMessages, []);
+  });
+  it("an attempt held on a swapping model with no limit yet is the loser's work for 'held' (R10)", () => {
+    const n = norm(run(input({ models: [view('qwen'), off('flash', { state: 'loading', slots: null, maxParallel: null, limitError: 'x' })],
+      turn: { cls: 'urgent', since: T0 - MIN }, running: [att(101, 'flash', OWNER, 'waiting', { root: 1 })],
+      ready: [rdy(2, 'qwen', SECOND)] })));
+    assert.deepEqual([n.launch, n.hold], [[2], [101]]);
+    assert.deepEqual(n.waitMessages, [
+      { account: OWNER, root: 1, holder: SECOND, kind: 'held', by: T0 + 30 * MIN + P95 + LOAD.flash! },
+      { account: SECOND, root: 2, holder: SECOND, kind: 'starting', by: T0 + P95 + LOAD.qwen! },
+    ]);
+  });
   it("a root that qualifies for both 'held' and 'yield' gets one message: 'held'", () => {
     // qwen yields to another client and urgent swaps to flash: patient's root 51 is held by both.
     const n = norm(run(input({ models: [view('qwen'), off('flash')], wanted: { qwen: [want('pi', 'qwen')] },

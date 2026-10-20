@@ -68,4 +68,20 @@ describe('wait classes (P6, P9)', () => table([
       models: [view('flash'), off('qwen')], leaseHeldSince: { flash: T0 - MIN },
       running: [att(101, 'flash', SECOND, 'running', { ago: 1 })], ready: [rdy(1, 'qwen', 'guest')] },
     turn: { cls: 'urgent', since: T0 } },
+  { name: "the loser's in-flight attempt on a non-resident model with no limit is held (R2)", in: {
+      models: [view('qwen'), off('flash', { slots: null, maxParallel: null, limitError: 'x' })],
+      running: [att(201, 'qwen', SECOND, 'running'), att(101, 'flash', OWNER, 'running')], ready: [rdy(1, 'qwen', OWNER)] },
+    hold: [101], launch: [1], turn: { cls: 'urgent', since: T0 } },
+  { name: "the turn class waiting on a loading model with no limit: the loser starts nothing incompatible (R2)", in: {
+      models: [view('qwen'), off('flash', { state: 'loading', slots: null, maxParallel: null, limitError: 'x' })],
+      running: [att(201, 'flash', SECOND, 'waiting')], ready: [rdy(1, 'qwen', OWNER)] },
+    turn: { cls: 'urgent', since: T0 } },
+  { name: "the turn class waiting on a resident model still loading with no limit: it still counts; the loser waits (R6)", in: {
+      models: [off('qwen'), view('flash', { state: 'loading', slots: null, maxParallel: null, limitError: 'x' })],
+      leaseHeldSince: { flash: T0 - MIN }, turn: { cls: 'urgent', since: T0 - MIN },
+      running: [att(201, 'flash', SECOND, 'waiting', { ago: 1 }), att(101, 'qwen', OWNER, 'held', { ago: 1 })] },
+    turn: { cls: 'urgent', since: T0 - MIN } },
+  { name: 'in-flight work on a model the router does not list makes no contention and blocks nothing (R2)', in: {
+      models: [view('qwen')], running: [att(201, 'ghost', SECOND, 'waiting')], ready: [rdy(1, 'qwen', OWNER)] },
+    launch: [1], turn: null },
 ]));

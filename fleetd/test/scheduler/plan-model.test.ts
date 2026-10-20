@@ -65,4 +65,29 @@ describe('switching models (P8)', () => table([
       models: [view('qwen'), off('flash')], leaseHeldSince: { qwen: T0 - MIN },
       running: [att(101, 'qwen', OWNER, 'parked')], ready: [rdy(1, 'flash', OWNER)] },
     launch: [1] },
+  { name: 'every current model resident: another resident model with startable work runs beside them (R1)', in: {
+      models: [view('qwen'), view('flash')], leaseHeldSince: { qwen: T0 - MIN },
+      running: [att(101, 'qwen', OWNER, 'running', { ago: 1 })], ready: [rdy(1, 'flash', OWNER)] },
+    launch: [1] },
+  { name: 'a current model with no lease yet: the quantum counts from the granted one (R3)', in: {
+      models: [view('qwen'), view('fast'), off('flash')], leaseHeldSince: { qwen: T0 - 20 * MIN, fast: null },
+      running: [att(101, 'qwen', OWNER, 'running', { ago: 20 }), att(102, 'fast', OWNER, 'waiting', { ago: 1 })],
+      ready: [rdy(1, 'flash', OWNER, { ago: 10 })] },
+    hold: [101, 102], launch: [1] },
+  { name: 'mid-swap: a waiting attempt on a loading model with no limit yet keeps it current; held work stays held (R2)', in: {
+      models: [view('qwen'), off('flash', { state: 'loading', slots: null, maxParallel: null, limitError: 'x' })],
+      leaseHeldSince: { qwen: null, flash: null },
+      running: [att(101, 'qwen', OWNER, 'held', { ago: 1 }), att(201, 'flash', OWNER, 'waiting', { ago: 1 })] } },
+  { name: 'mid-swap: the target listed resident but still loading, no limit yet, stays current (R6)', in: {
+      models: [off('qwen'), view('flash', { state: 'loading', slots: null, maxParallel: null, limitError: 'x' })],
+      leaseHeldSince: { flash: T0 - MIN },
+      running: [att(101, 'qwen', OWNER, 'held', { ago: 1 }), att(201, 'flash', OWNER, 'waiting', { ago: 1 })] } },
+  { name: 'no quantum accrues on a current model still being swapped in (R9)', in: {
+      models: [view('fast'), off('flash', { state: 'loading', slots: null, maxParallel: null, limitError: 'x' })],
+      leaseHeldSince: { flash: T0 - 11 * MIN },
+      running: [att(101, 'flash', OWNER, 'waiting', { ago: 11 })], ready: [rdy(1, 'fast', OWNER, { ago: 11 })] } },
+  { name: 'in-flight work on a model the router does not list keeps nothing current (R2)', in: {
+      models: [view('qwen')],
+      running: [att(101, 'qwen', OWNER, 'held', { ago: 1 }), att(201, 'ghost', OWNER, 'waiting', { ago: 1 })] },
+    release: [101] },
 ]));

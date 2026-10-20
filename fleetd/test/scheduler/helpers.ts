@@ -48,7 +48,12 @@
 //   P1  Scope: local work only (8b passes only ESA-backed tasks). A model is usable when it is in `models`
 //       with a non-null maxParallel. Work on an unusable model is never launched or released and is ignored
 //       for model choice, wait classes and wait messages; its running attempts are not held for that, but a
-//       swap elsewhere still holds them (P3).
+//       swap elsewhere still holds them (P3). Except (R2, R6): an attempt in flight (running/waiting) on a
+//       model being swapped in — listed in `models` and either not resident or resident with state
+//       'loading' — is a swap in progress whatever its reported limit, so it counts as usable work (P9
+//       contention, the turn holder), makes that model current (P8) and occupied (P9), and the other class's
+//       attempts there are held when incompatible; nothing is launched or released there while the limit is
+//       null. Work on a model `models` does not list never counts.
 //   P2  Plan lists are compared as sets: their order is the implementer's. The same input always gives a
 //       deepEqual Decision, and the input is not mutated. plan() reads no clock and no randomness (the
 //       tests make Date.now and Math.random throw while it runs).
@@ -78,18 +83,24 @@
 //       in it, then the oldest `since`, then the lower loadMs (§5: load time is a tie-breaker), then model
 //       id ascending.
 //   P8  A class's current model: the one with its running or waiting attempts; else a resident model where
-//       it has waiting work it can start under P5 (several resident ones run side by side). A class stays
+//       it has waiting work it can start under P5 (several resident ones run side by side). R1: when every
+//       current model is resident, every other resident model where it has startable work is current too. A class stays
 //       on its current model while that has in-flight or waiting (ready or held) work; it switches when that has none, or when
 //       another model's oldest waiting work of that class has waited swap_quantum_ms, counted from
 //       max(its since, leaseHeldSince[current] ?? now), so the clock of a model's work restarts when
 //       another model gets the GPU (no flip-flop) and no quantum accrues before the current lease is granted.
+//       R3: with several current models, leaseHeldSince[current] is the latest of the granted ones (own
+//       keys, non-null); now only when none is granted. Yielding models (P10) are never chosen or current.
 //   P9  Wait classes (accounts missing from `accounts` are patient). Contention: both classes have usable
 //       work (running, waiting, held or ready). No contention → turn null. Only startable work (P5) can
 //       win the turn: a class's wait is 0 when it has none, else now − max(oldest since of its startable
 //       work, turn.since), a null turn counting as since = −∞. Turn null or urgent: patient's wait ≥ its
 //       max → turn { patient, now }; else the turn stays (null becomes { urgent, now }). Turn patient:
 //       urgent's wait ≥ its max → { urgent, now }; else it stays. The class without the turn starts no
-//       model incompatible with the turn class's choice, and its attempts there are held.
+//       model incompatible with the turn class's choice, and its attempts there are held. The turn class's
+//       choice, for compatibility: the models it chose, plus, unless it swaps to a non-resident one, every
+//       listed model its attempts are in flight on, usable or not (R2); with none of those, the yielding
+//       models it has work on (R4), so that a yield does not let the other class swap.
 //   P10 Yield (D-P2): wanted[m] has a holder that is not fleetd's own, leaseHeldSince[m] is not null and
 //       now − leaseHeldSince[m] ≥ yield_min_hold_ms → every running/waiting attempt on m is held, nothing on
 //       m is launched or released. w.model is ignored (a want on m's lease may name another model, e.g. the
@@ -114,12 +125,36 @@
 //         turn class occupies after this plan (running, waiting, launched or released there): the root
 //         waits for a slot, P6 holds no running work to free one, so no hold bounds it (DESIGN §5: a "by"
 //         time, not a guess).
+//         R5: a P10 yield hold is not a turn hold: work on a yielding model counts for 'held' only when a
+//         P9/P3 hold also holds it or its model is incompatible with the turn class's choice. R7: when the
+//         turn class's choice is only yielding models (R4), the GPU goes to the other client: the losing
+//         side's roots get 'yield' (holder 'other', by now) instead of 'held'.
 //       - 'starting' (§5: only to the second person, when their work holds the owner's): when the turn
-//         class is urgent and this plan holds patient attempts, every urgent root launched or released here;
+//         class is urgent and this plan holds patient attempts (P9/P3 holds; R5: a yield hold is not one),
+//         every urgent root launched or released here;
 //         holder: as for 'held' (its own side has the GPU); by = now + p95RequestMs + loadMs[model it starts
 //         on]. Never to patient.
 //       - 'yield', with or without contention: every root with an attempt held, or work kept off, on a
 //         yielding model (P10); holder 'other'; by = now (the router bounds no other client's turn).
+//
+// Rulings from the 8a review, 2026-10-20 (R1-R5 above): R1 resident current models run beside every
+// resident model with startable work (DESIGN §5 Resident set, P3); R2 in-flight work on a non-resident model
+// with no limit is a swap in progress (P1 vs P9); R3 the quantum counts from the latest granted lease; R4 a
+// turn class whose only work is yielding still occupies those models; R5 a yield hold is not a turn hold.
+// Re-review, 2026-10-20: R6 a listed model resident but still 'loading' is being swapped in too (/router
+// residency and /status state are separate polls, and leases are granted while it loads); R2 counts only
+// listed models; R7 under R4 the losing side is told 'yield', not 'held' naming an account.
+// Fable ruling, 2026-10-20: R8 a turn class that occupies no model after this plan (no choice, nothing in
+// flight, no yielding work) holds nothing, so the losing side gets no 'held'. R9 (extends R3) no quantum
+// accrues while any current model is being swapped in (R6): the clock counts from now. R10 an attempt of
+// the losing side held by P9/P3 on a swapping model with no limit yet (R2) is its startable work for
+// 'held' (since now), though P5 cannot count it there.
+// Note for 8b: mixed in-flight work for one class (an incompatible resident model and a swapping model in
+// flight together), or in-flight work of the two classes incompatible with each other, which only a 6b resync
+// produces, is 8b's input to normalise; the planner never makes it worse but does not repair it. 8b also
+// drops duplicate model ids from `models` (the result would depend on input order).
+// Note for 8b: carry a model's last known maxParallel through a load, so a swap target is not reported
+// unusable (slots null) before its instances exist; R2 is the planner's fallback when it is.
 
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
