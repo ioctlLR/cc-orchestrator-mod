@@ -2,23 +2,35 @@
 
 ## For humans
 
-What changed: 2026-10-20 10:06 -05:00. 17 of step 1's sub-items done; 4d and 6c in tests; one ruling for you to check (bash prefixes).
-Human section checked: 2026-10-20 10:06 -05:00
+What changed: 2026-10-20 11:31 -05:00. Step 1 (fleetd core) is built and committed on `build/step-1`: 2360 tests pass and the type check is clean. Only 7c, the live router check, is left, and it needs your router key.
+Human section checked: 2026-10-20 11:31 -05:00
 
 **Read this first**
 
-- Now: step 1 (fleetd core): every sub-item done except 4d (routing) and 6c (socket handlers), both in tests; then the daemon wiring and one end-to-end test. 7c waits for your router key.
-- Blocked: nothing.
-- Needs you: nothing yet. Your queue is below.
-- The plan proposes defaults where DESIGN.md is silent (STEP-1-PLAN.md §7, G1–G32). Building follows them; rule on any you disagree with.
-- One ruling to check: a reviewer showed that `bash_prefixes` can be escaped by commands a worker writes to a file and a builtin re-evaluates. I ruled it a documented gap, not a parser defect, citing DESIGN §6 (prefix lists narrow, the sandbox confines). Say if you want those forms refused.
+- Step 1 is done: config, store, templates and routing, the policy evaluator and gate, the socket with the peer allowlist, router monitors, and the daemon wiring with an end-to-end test.
+- Blocked: nothing. Next: the parts of steps 0, 2 and 4 that need nothing from you.
+- Needs you: the router key (for 7c) and the rest of your queue below.
+- Rulings I made where the docs were silent are listed below. Please check them, especially the first.
+- Where DESIGN.md is silent, the build follows STEP-1-PLAN.md §7's proposals (G1–G35).
+
+### Rulings to check
+
+| Ruling | Why |
+|---|---|
+| A `bash_prefixes` type can still be escaped by a command a worker writes to a file and a shell builtin re-evaluates; I documented this as a gap rather than refusing those forms | DESIGN §6: a prefix list narrows Bash, the sandbox confines it |
+| An attachment id only works from the uid that attached it | otherwise any process in group `fleet` could reuse an id |
+| A failed CI check with no send-back escalates instead of going on to QA | G22's rule; a CI failure must not pass silently |
+| Cancel is the pipeline's own account's; retry is that account's or the engineer's; a question is answered by whoever it is routed to | §3 Accounts: engineering escalations reach the owner |
+| An approval saved for a replacement session holds for that attempt only, and only for "once" scope | a retry is a new attempt; a revoke must still bite |
+| Project checkouts must be absolute paths (G33) | `~` would be ambiguous between users |
 
 ### Progress
 
-| Item | State | Last commit |
-|---|---|---|
-| Step 1 plan | done | 6813e55 |
-| 1a scaffold | package in place; tests next | (this commit) |
+| Step | State |
+|---|---|
+| 1, fleetd core | built, except 7c (needs the router key) |
+| 0, checks needing nothing | the `SO_PEERCRED` check is done (SPIKE.md §8); the others are next |
+| 2, 4 | next: the parts that wait on nothing from you |
 
 ### Your queue (from BUILD-PLAN.md, not on the build path until you act)
 

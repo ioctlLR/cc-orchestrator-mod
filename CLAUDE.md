@@ -13,7 +13,7 @@ Read first, in this order:
 
 - `mod/`: the Claude Code mod. The design has two roles, picked by `userConfig.role`: `client` (terminal chats and issue chats) and `agent` (Anthropic agents: the `fleet_*` stubs and the `fleet_git_*` tools). The spike code still has the old `client`, `hub` and `worker` roles.
 - `mod-warden/`: spike code for the warden plugin, which the design dropped with the hub on 2026-10-11. Kept as a reference until the `agent` role replaces it.
-- `fleetd/`: Node 22 daemon (socket, SQLite via `node:sqlite`, template engine and routing rules, policy evaluator, Anthropic launcher, ESA integration, issue-chat launcher). Spike code today (`fleetd.js`, and `fleet-tail.js`, the dropped tail client), no dependencies yet; `external-subagents` will be its first.
+- `fleetd/`: Node 22 daemon (socket, SQLite via `node:sqlite`, template engine and routing rules, policy evaluator, Anthropic launcher, ESA integration, issue-chat launcher). Step 1 (the core) is built in TypeScript under `fleetd/src/`, tests under `fleetd/test/`; the repo root is an npm workspace and ESA is vendored into the root `node_modules` (STEP-1-PLAN.md §1 "As built"). Run `npm test` and `npm run check` in `fleetd/`.
 - `*/.claude-plugin/types/`: laid by the engine on each load; already gitignored by the engine. Do not edit.
 
 ## Working rules

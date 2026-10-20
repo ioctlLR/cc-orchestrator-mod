@@ -2,8 +2,8 @@
 
 ## For humans
 
-What changed: created 2026-10-19 21:22 -05:00 from DESIGN.md §15 and §16, after the D-P5 and D-P6 rulings. Nothing is built yet: the code in `fleetd/` and `mod/` is the spike (about 160 and 200 lines).
-Human section checked: 2026-10-19 21:22 -05:00
+What changed: 2026-10-20 11:30 -05:00: step 1 (fleetd core) is built on branch `build/step-1`, except item 7's live `/status` check, which waits for the router key. Progress and rulings: BUILD-STATUS.md. `mod/` is still the spike.
+Human section checked: 2026-10-20 11:30 -05:00
 
 **Read this first**
 
@@ -18,7 +18,7 @@ Human section checked: 2026-10-19 21:22 -05:00
 | # | Build | Starts | Waits on |
 |---|---|---|---|
 | 0 | Checks that need no fleet code (list in the agent detail) | now, alongside step 1 | your token, the router key, the `fleet` user, depending on the check |
-| 1 | fleetd core: config, store, templates and routing rules, policy evaluator, socket with the peer allowlist, router monitors | now | the router key, only for the last check against the live router |
+| 1 | fleetd core: config, store, templates and routing rules, policy evaluator, socket with the peer allowlist, router monitors | **built** (2026-10-20) | the router key, only for the last check against the live router (7c) |
 | 2 | Agents and git: local jobs through ESA, the Anthropic launcher behind the proxy, git acts, bootstrap, scheduler | after 1 | the A-S checks, then the `fleet` user check before `fleet project add` |
 | 3 | Real judges, Fable, Haiku and the Anthropic producers | after 2 | nothing new |
 | 4 | Client mod: `/fleet on`, the `fleet_*` tools, attach, digests | after step 1's socket; can run alongside 2 and 3 | the `$.prompt.submit` check |
