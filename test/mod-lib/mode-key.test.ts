@@ -4,7 +4,8 @@
 // Seams, mod/hooks/lib/mode-key.ts (pure: no `$`, no Node APIs, no filesystem or symlink resolution):
 //   export function modeKey(gitRoot: string | null, cwd: string): string
 //     `mode:<gitRoot, else cwd>`. gitRoot is the raw stdout of `git rev-parse --show-toplevel` run by
-//     the caller (trailing newline tolerated); null or empty (not a git repo) falls back to cwd.
+//     the caller (trailing newline tolerated); null, empty or whitespace-only (not a git repo, or
+//     a bare `\n`) falls back to cwd, so the key is never `mode:` alone.
 //     The path is normalized: trailing whitespace/newline and trailing slashes removed, except that
 //     the filesystem root stays `/`. Spaces inside the path are kept.
 
@@ -20,6 +21,12 @@ test('the git root names the project', () => {
 test('no git root → the cwd', () => {
   assert.equal(modeKey(null, '/home/a/notes'), 'mode:/home/a/notes');
   assert.equal(modeKey('', '/home/a/notes'), 'mode:/home/a/notes');
+});
+
+test('a whitespace-only git root is no git root: the cwd key, never `mode:`', () => {
+  assert.equal(modeKey('\n', '/home/a/notes'), 'mode:/home/a/notes');
+  assert.equal(modeKey('  \n', '/home/a/notes/'), 'mode:/home/a/notes');
+  assert.equal(modeKey('\n', '/'), 'mode:/');
 });
 
 test('raw rev-parse stdout and trailing slashes normalize away', () => {

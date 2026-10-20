@@ -20,7 +20,9 @@
 //   fleet_cancel.id, fleet_retry.id, fleet_parcel_read/import.parcel, fleet_assign.deps items) is
 //   `{ type: 'integer', minimum: 1 }`; fleet_answer.text and fleet_parcel_send.note are
 //   `{ type: 'string', minLength: 1 }` (fleetd's answer has text min(1); parcel_send's note is
-//   required and non-empty).
+//   required and non-empty). fleet_assign.input has NO `type` (`{}` or `{ description }` only):
+//   fleetd's create_task takes `input: z.unknown()`, so a string, an object or an array is valid;
+//   only a missing (undefined) input is refused.
 //   fleet_status takes no argument: DESIGN §10 gives it none and fleetd's `status` is strict({}).
 //   STEP-4-PLAN §2.3's `root?` is stale and is not built.
 // Not pinned here: descriptions (4c, 4g), the mapping onto fleetd calls (4c), parcel caps (fleetd).
@@ -74,6 +76,7 @@ test('fleet_assign: template and task are not schema-required; judge and box are
   assert.ok(!(a.required ?? []).includes('task'));
   assert.deepEqual(sorted(a.properties.judge!.enum as string[]), ['general', 'project']);
   assert.deepEqual(sorted(TOOL_SCHEMAS.fleet_parcel_list!.properties.box!.enum as string[]), ['in', 'out']);
+  assert.equal('type' in a.properties.input!, false, 'input may be a string or an object: no type');
 });
 
 test('property types: ids are positive integers, answer text and parcel note non-empty strings', () => {
@@ -101,6 +104,7 @@ test('property types: ids are positive integers, answer text and parcel note non
 test('fleet_assign needs input and exactly one of template and task', () => {
   assert.equal(validateToolInput('fleet_assign', { template: 'spec', input: 'add a login page' }), null);
   assert.equal(validateToolInput('fleet_assign', { task: 'researcher', input: { q: 'why' } }), null);
+  assert.equal(validateToolInput('fleet_assign', { template: 'spec', input: ['a', 'b'] }), null);
 
   const noInput = validateToolInput('fleet_assign', { template: 'spec' });
   assert.match(noInput ?? '', /input/);

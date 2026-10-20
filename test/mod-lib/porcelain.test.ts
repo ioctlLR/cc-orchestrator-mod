@@ -19,17 +19,21 @@
 //     unmounted disk reports prunable. 4f must treat a missing path as "nothing changes".
 //   export function worktreeFor(listStdout: string, branch: string): string | null
 //     the path where `branch` (short name) is checked out, or null when checked out nowhere.
-//   export function branchOf(symbolicRefStdout: string): string | null
-//     stdout of `git symbolic-ref -q HEAD` (a full ref; empty, exit 1, when HEAD is detached): strips
-//     one leading `refs/heads/`; empty or anything else → null. Not `rev-parse --abbrev-ref HEAD`
-//     (STEP-4-PLAN L1's wording), which prints `heads/main` when a tag named `main` exists (seen on
-//     2.53.0). 4f decides "the target is checked out" with worktreeFor, never with branchOf: the
-//     target may be checked out in another worktree than the cwd's.
+//   (No branchOf: nothing in 4c–4f reads the cwd's current branch. 4f decides "the target is checked
+//   out" with worktreeFor, since the target may be checked out in another worktree than the cwd's,
+//   and runs status and merge with `-C <worktreeFor path>`; checked out nowhere, it uses update-ref.)
 //   export type PushOutcome = { outcome: 'pushed' | 'up-to-date' | 'behind' | 'failed'; reason: string | null }
 //   export function parsePush(pushStdout: string, branch: string): PushOutcome
-//     STDOUT of `git push --porcelain fleet <branch>` (the error:/hint: lines go to stderr). Lines are
-//     `<flag>\t<src>:<dst>\t<summary>`; the flag is one character and may be a SPACE (a plain
-//     fast-forward), so do not trim the line before reading it. Match the line whose dst is
+//     STDOUT of `git push --porcelain fleet refs/heads/<t>:refs/heads/<t>`, the full refspec 4f sends
+//     (BUILD-STATUS L1 review ruling): the short form `git push fleet <t>` fails outright when a tag
+//     is named like the branch ("src refspec main matches more than one", the `ambiguous` fixture),
+//     and `rev-parse --abbrev-ref HEAD` prints `heads/main` there (both seen on 2.53.0). With the full
+//     refspec in that repo stdout is byte-identical to the `newBranch` fixture (probed 2026-10-20).
+//     Parse stdout BEFORE looking at the exit code: a rejected push exits 1 and still prints its
+//     line on stdout (the error:/hint: lines go to stderr). Exit codes per fixture: newBranch,
+//     fastForward, upToDate 0; fetchFirst, nonFastForward, hookDeclined, two, ambiguous 1.
+//     Lines are `<flag>\t<src>:<dst>\t<summary>`; the flag is one character and may be a SPACE (a
+//     plain fast-forward), so do not trim the line before reading it. Match the line whose dst is
 //     refs/heads/<branch>. ' ' '*' → pushed; '=' → up-to-date; '!' with `[rejected] (fetch first)` or
 //     `(non-fast-forward)` → behind (4f tries the fast-forward first); any other '!' or no line for the
 //     branch → failed. `reason` is the parenthesised text, else null.
@@ -37,7 +41,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { branchOf, isClean, parsePush, parseWorktrees, worktreeFor } from '../../mod/hooks/lib/porcelain.ts';
+import { isClean, parsePush, parseWorktrees, worktreeFor } from '../../mod/hooks/lib/porcelain.ts';
 
 // `git worktree list --porcelain -z` in "my repo" (which also has a tag named main): a path with a
 // space, a path with a newline and a space, `locked <reason>`, a detached HEAD, `prunable <reason>`,
@@ -56,7 +60,8 @@ const WORKTREES =
 // The same command in a bare repo.
 const BARE = 'worktree /home/a/src/remote.git\u0000bare\u0000\u0000';
 
-// `git push --porcelain fleet <branch>` stdout, one capture per case.
+// `git push --porcelain fleet <branch>` stdout, one capture per case (the dst field and the line are
+// the same with 4f's full refspec; exit codes in the header).
 const PUSH = {
   newBranch: 'To ../remote.git\n*\trefs/heads/main:refs/heads/main\t[new branch]\nDone\n',
   fastForward: 'To ../remote.git\n \trefs/heads/main:refs/heads/main\t47b77dd..6dc830f\nDone\n',
@@ -68,7 +73,8 @@ const PUSH = {
   two: 'To ../remote.git\n \trefs/heads/fleet/spec/3:refs/heads/fleet/spec/3\tc020a65..e886d8e\n'
     + '!\trefs/heads/dev:refs/heads/dev\t[rejected] (non-fast-forward)\nDone\n',
   // `git push --porcelain fleet main` when a tag named main also exists: stdout is empty, stderr
-  // says "src refspec main matches more than one".
+  // says "src refspec main matches more than one". The short form 4f does not send; kept as the
+  // empty-stdout → failed case.
   ambiguous: '',
 };
 
@@ -102,16 +108,6 @@ test('worktreeFor: where the target is checked out, or null', () => {
   assert.equal(worktreeFor(WORKTREES, 'refs/heads/main'), null);
   assert.equal(worktreeFor(WORKTREES, 'feature'), null);
   assert.equal(worktreeFor(BARE, 'main'), null);
-});
-
-test('branchOf: symbolic-ref output, a tag of the same name changes nothing, detached is no branch', () => {
-  // `git symbolic-ref -q HEAD` in "my repo", where a tag named main also exists.
-  assert.equal(branchOf('refs/heads/main\n'), 'main');
-  assert.equal(branchOf('refs/heads/fleet/spec/3\n'), 'fleet/spec/3');
-  assert.equal(branchOf('refs/heads/heads/main\n'), 'heads/main');   // the prefix is stripped once
-  assert.equal(branchOf(''), null);                                    // detached: exit 1, no stdout
-  assert.equal(branchOf('heads/main\n'), null);                        // abbrev-ref output is not accepted
-  assert.equal(branchOf('HEAD\n'), null);
 });
 
 test('parsePush: pushed and up to date', () => {
