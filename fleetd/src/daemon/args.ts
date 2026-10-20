@@ -1,0 +1,58 @@
+// args: fleetd's command line (STEP-1-PLAN §1 "Daemon entry", G2, G9; DESIGN §8).
+// Pure: `env.home` is the running user's home; process.env is never read here. User-supplied
+// paths are taken as given (the shell expands `~`).
+
+import path from 'node:path';
+
+export interface Args {
+  stateDir: string;
+  configDir: string;
+  socket: string;
+  dev: boolean;
+}
+
+export interface ArgsError {
+  error: string;
+  usage: string;
+}
+
+export const USAGE = [
+  'usage: fleetd [--state-dir <dir>] [--config-dir <dir>] [--socket <path>] [--dev]',
+  '  --state-dir <dir>   state (db, daemon lock, ESA state, ...); default ~/.cache/fleet',
+  '  --config-dir <dir>  config; default ~/.config/fleet',
+  '  --socket <path>     socket; default ~/run/fleetd.sock, or <state-dir>/run/fleetd.sock with --state-dir',
+  '  --dev               dev fleetd running as the owner (G9)',
+].join('\n');
+
+const VALUE_FLAGS = ['--state-dir', '--config-dir', '--socket'] as const;
+type ValueFlag = typeof VALUE_FLAGS[number];
+
+function isValueFlag(s: string): s is ValueFlag {
+  return (VALUE_FLAGS as readonly string[]).includes(s);
+}
+
+export function parseArgs(argv: readonly string[], env: { home: string }): Args | ArgsError {
+  const values: Partial<Record<ValueFlag, string>> = {};
+  let dev = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i] as string;
+    if (a === '--dev') {
+      dev = true;
+    } else if (isValueFlag(a)) {
+      const v = argv[i + 1];
+      if (v === undefined || v === '') return { error: `${a} needs a value`, usage: USAGE };
+      values[a] = v;
+      i++;
+    } else if (a.startsWith('-')) {
+      return { error: `unknown flag ${a}`, usage: USAGE };
+    } else {
+      return { error: `unexpected argument ${a}`, usage: USAGE };
+    }
+  }
+  const stateGiven = values['--state-dir'];
+  const stateDir = stateGiven ?? path.join(env.home, '.cache', 'fleet');
+  const configDir = values['--config-dir'] ?? path.join(env.home, '.config', 'fleet');
+  const socket = values['--socket']
+    ?? (stateGiven !== undefined ? path.join(stateGiven, 'run', 'fleetd.sock') : path.join(env.home, 'run', 'fleetd.sock'));
+  return { stateDir, configDir, socket, dev };
+}

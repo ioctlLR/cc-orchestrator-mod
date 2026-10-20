@@ -117,6 +117,27 @@ describe('fleetd main: startup and shutdown', () => {
     });
   }
 
+  it('a pre-existing socket dir keeps its mode (0700 stays 0700): only dirs fleetd creates are chmodded', { timeout: 10_000 }, async () => {
+    const d = dirs();
+    fs.mkdirSync(path.dirname(d.socket), { mode: 0o700 });
+    fs.chmodSync(path.dirname(d.socket), 0o700);
+    const p = startDaemon(d);
+    await waitForSocket(p, d.socket);
+    assert.equal(mode(path.dirname(d.socket)).toString(8), '700');
+    assert.equal(mode(d.socket).toString(8), '660');
+  });
+
+  it('every socket-dir level fleetd creates is 0750 (umask 077)', { timeout: 10_000 }, async () => {
+    const d = dirs();
+    const root = path.dirname(path.dirname(d.socket));
+    const socket = path.join(root, 'run', 'a', 'fleetd.sock');
+    const p = startDaemon({ ...d, socket }, { umask: '077' });
+    await waitForSocket(p, socket);
+    assert.equal(mode(path.join(root, 'run')).toString(8), '750');
+    assert.equal(mode(path.join(root, 'run', 'a')).toString(8), '750');
+    assert.equal(mode(root).toString(8), '700', 'the existing tmp root was not touched');
+  });
+
   it('a second start with a live daemon exits 75 and leaves the first socket in place and answering (lock before unlink)', { timeout: 10_000 }, async () => {
     const d = dirs();
     const first = startDaemon(d);
