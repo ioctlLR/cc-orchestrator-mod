@@ -7,6 +7,7 @@ import type {
 	AccountConfig, AgentType, Backend, EndpointsConfig, EsaProfile, LoopsConfig, MergeConfig,
 	PolicyConfig, ProjectConfig, TemplateDef,
 } from './types.ts';
+import { THINKING_LEVELS } from './types.ts';
 
 const nonEmpty = z.string().min(1);
 const posInt = z.number().int().positive();
@@ -182,7 +183,7 @@ export const MergeSchema = z.strictObject({
 const EsaProfileSchema = z.strictObject({
 	model: nonEmpty,
 	kinds: z.array(z.enum(['code', 'research'])).min(1).optional(),
-	thinking: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional(),
+	thinking: z.enum(THINKING_LEVELS).optional(),
 	// sampling may not set model, messages or stream (same rule as ESA's validateProfiles).
 	sampling: z.record(z.string().refine((k) => k !== 'model' && k !== 'messages' && k !== 'stream',
 		{ message: 'sampling may not set model, messages or stream' }), z.unknown()).optional(),
@@ -264,8 +265,10 @@ export function parseFile(kind: FileKind, text: string): { ok: true; value: unkn
 
 // ---- type-level checks: each schema's output and its interface are mutually assignable ----
 
-// Both directions: the schema output is assignable to the interface, and the interface to the output.
-type Drift<A, B> = A extends B ? (B extends A ? true : never) : never;
+// Exact equality, so an optional field present on one side only is caught too. Flat flattens an
+// intersection (AgentType & { backend }), which the equality trick would otherwise tell apart.
+type Flat<T> = { [K in keyof T]: T[K] };
+type Drift<A, B> = (<T>() => T extends Flat<A> ? 1 : 2) extends (<T>() => T extends Flat<B> ? 1 : 2) ? true : never;
 
 const _account: Drift<z.infer<typeof AccountSchema>, Omit<AccountConfig, 'name'>> = true;
 const _endpoints: Drift<z.infer<typeof EndpointsSchema>, EndpointsConfig> = true;
@@ -273,9 +276,7 @@ const _agent: Drift<z.infer<typeof AgentTypeSchema>, AgentType & { backend: Back
 const _policy: Drift<z.infer<typeof PolicySchema>, PolicyConfig> = true;
 const _loops: Drift<z.infer<typeof LoopsSchema>, LoopsConfig> = true;
 const _merge: Drift<z.infer<typeof MergeSchema>, MergeConfig> = true;
-// The interface's thinking is a loose string; the schema pins it to ESA's levels, so compare against that.
-const _profiles: Drift<z.infer<typeof EsaProfilesSchema>,
-	Record<string, Omit<EsaProfile, 'thinking'> & { thinking?: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' }>> = true;
+const _profiles: Drift<z.infer<typeof EsaProfilesSchema>, Record<string, EsaProfile>> = true;
 const _project: Drift<z.infer<typeof ProjectSchema>, Omit<ProjectConfig, 'key'>> = true;
 const _template: Drift<z.infer<typeof TemplateSchema>, TemplateDef> = true;
 void [_account, _endpoints, _agent, _policy, _loops, _merge, _profiles, _project, _template];

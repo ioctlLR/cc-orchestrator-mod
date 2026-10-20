@@ -111,10 +111,14 @@ export interface MergeConfig {
 	approval: 'standing' | 'report';
 }
 
+/** ESA's thinking levels (its profile validation accepts exactly these). */
+export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type ThinkingLevel = typeof THINKING_LEVELS[number];
+
 export interface EsaProfile {
 	model: string;
 	kinds?: ('code' | 'research')[];
-	thinking?: string;
+	thinking?: ThinkingLevel;
 	sampling?: Record<string, unknown>;
 	description?: string;
 }

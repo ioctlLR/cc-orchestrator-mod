@@ -166,7 +166,7 @@ export interface ProjectConfig { key: ProjectKey /* from the path */; account: A
 export interface MergeConfig { target: string; unit_test: string; ecosystems: string[]; inputs: string[];
   build_scripts: string[]; network_exceptions: { package: string; hosts: string[] }[];
   land: 'pr' | 'build'; build?: string; remote?: string; ci_checks?: string[]; approval: 'standing' | 'report' }
-export interface EsaProfile { model: string; kinds?: ('code'|'research')[]; thinking?: string; sampling?: Record<string, unknown>; description?: string }
+export interface EsaProfile { model: string; kinds?: ('code'|'research')[]; thinking?: ThinkingLevel /* ESA's levels: off|minimal|low|medium|high|xhigh|max */; sampling?: Record<string, unknown>; description?: string }
 export interface FleetConfig {
   accounts: Map<AccountName, ResolvedAccount>; endpoints: EndpointsConfig; agents: Map<string, AgentType & { backend: Backend }>;
   templates: Map<string, TemplateDef>; loops: LoopsConfig; policy: PolicyConfig;
