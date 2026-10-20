@@ -1,5 +1,5 @@
-// Revisions and the card delta (STEP-1-PLAN.md §3 Item 4 "4d", §7 G21, G35; DESIGN.md §4
-// Revisions, Commits and snapshots, §3 Accounts, §10 fleet_verdict). The rules are pinned in the
+// Revisions and the card delta (STEP-1-PLAN.md §3 Item 4 "4d", §7 G21, G35; STEP-2-PLAN.md §3 "0d";
+// DESIGN.md §4 Revisions, Commits and snapshots, §3 Accounts, §10 fleet_verdict). The rules are pinned in the
 // header of test/templates/delta.test.ts. Pure deciders returning Plans over a read-only View.
 //
 // Records kept on the spec root's `notes` (the root container's): `clarifications` (for the merge
@@ -74,7 +74,10 @@ export function cardPipelines(v: View, spec: TaskId): PipelineRow[] {
  * earlier added items. When that spawn's join is already done (the delta came after the cards
  * integrated, e.g. after QA), the walk re-enters at a new join instance: the spec's open nodes
  * after the join are superseded and land, QA and merge follow the new join, so they wait for the
- * added cards. The QA pipelines are left as they are.
+ * added cards. The spec's open QA pipelines (one whose qa task a scope change requeued) are
+ * stale then and cancelled in the same transaction: open tasks cancelled, a live worker stopped
+ * 'superseded' through the outbox (STEP-2-PLAN §3 0d, G35); closed ones of earlier rounds are
+ * untouched. A delta that adds nothing re-enters no walk and cancels nothing.
  */
 function spawnAdded(v: View, spec: TaskId, added: CardDelta['added']): Op[] {
   const def = v.def(spec);
@@ -89,6 +92,12 @@ function spawnAdded(v: View, spec: TaskId, added: CardDelta['added']): Op[] {
   if (!join || lastJoin?.state !== 'done') return ops;
   const after = new Set(def.nodes.slice(joinAt + 1).map((n) => n.id));
   for (const t of v.nodes(spec)) if (after.has(t.node)) ops.push(...supersedeTask(t, 'superseded: the delta added cards'));
+  // 0d (G35): the old join-qa is superseded first, so the QA cancel is not G34 (b)'s close.
+  // Only children spawned by a node past the card join (the QA pipelines), never another spawn's.
+  for (const p of v.children(spec)) {
+    if (p.state !== 'open' || p.parent_task === null || !after.has(v.task(p.parent_task).node)) continue;
+    ops.push({ op: 'supersede', root: p.root, except: [] }, { op: 'close', root: p.root, as: 'cancelled' });
+  }
   return [...ops, { op: 'create-node', root: spec, node: join.id, deps: [] }];
 }
 
