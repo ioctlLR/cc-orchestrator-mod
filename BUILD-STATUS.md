@@ -61,10 +61,13 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 7a | **done** (f68ca31; final review: no changes, a gate note for 7b) | tests 1, impl 1 | endless stdin hung; malformed key could leak via a header error; fixed |
 | 3b | **done** (36c85c3; final review: no changes) | tests 1, impl 1 | check-then-write outside tx; inconsistent unknown-id handling; fixed |
 | 4b | **done** (ca71bb4; final review: cancel in one tx) | tests 0, impl 0 | |
-| 4c | tests writing | 0 | |
 | 2b | **done** (663579e) | tests 1, impl 2 | symlink leak; last-good templates not re-validated; both fixed |
 | 4a | **done** (6caa136; final review: real order regression test) | tests 1, impl 1 | order-dependent cascade; a test contradicted its header (ruled for the header) |
-| 5a | tests passed (955c75c, try 2); bash/keys (Claude) in review; classify/paths (local) running | tests 1 | arithmetic-expansion bypass; grey scope-key laundering; open `fleet_*` prefix |
+| 5a | **done** (34bc1ed) | tests 1; bash impl 2 (+ a data-flow ruling); evaluator impl 1 | tests: arithmetic bypass, grey key laundering, open `fleet_*`; bash: here-doc continuation, `time`, NUL, quoted subscripts; evaluator: `@`/`~`/`file://` paths, malformed search paths, glued git options, unparsable skipping grey |
+| 4c | tests passed (e62d30d, try 2); implementing | tests 1 | G22 ruled: an external failure with no send_back escalates |
+| 6b | tests passed (209fbe7, try 2); implementing | tests 1 | non-account attach; dev fleetd-uid rule |
+| 7b | tests passed (ba49fca, try 2); implementing | tests 1 | phantom swaps; per-GPU rows; per-kind failure counts |
+| 5c | tests writing | 0 | |
 | 5b | **done** (013e892; final review: missing artifact dir, trailing slash) | tests 1, impl 0 | |
 | 3a | **done** (3dc08ef; final review: no changes) | tests 1, impl 1 | `asks.scope` missed `type`, fixed |
 | 6a | **done** (e749d3c; final review: no changes) | impl 2 | addon truncated non-integer fds, fixed |
