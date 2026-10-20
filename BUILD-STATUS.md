@@ -146,7 +146,7 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 2a | tests: fix after review 1 | tests 1 | `~/.netrc` and `~/.config/git/ignore` leaked via inherited HOME; repo `credential.helper`; ruling: no-flag default is `fleet`'s home, refuse without a `fleet` user |
 | 3a | tests passed (de31f0b); tightening the [should] items | tests 1 | ruling: also block NAT64, 6to4, 198.18/15, 192.0.0/24, fec0::/10 |
 | 8a | tests: fix after review 1 | tests 1 | current model = in-flight, else resident with ready work; loadMs tie-break; split by rule |
-| 9a | data: re-review after fix 1 | data 1 | spec routing didn't fit planJoinRelease; qa ran build and ci; fact-gatherer lacked Write |
+| 9a | **done** (data passed re-review; two test nits by the orchestrator) | data 1 | spec routing didn't fit planJoinRelease; qa ran build and ci; fact-gatherer lacked Write |
 | 4a, L1 | test-writers running | — | step 4 P0 |
 
 ### Local-model log (the owner wants an assessment at the end: output quality given the brief, MCP tool-design suggestions)
@@ -188,3 +188,8 @@ From step 2's test reviews (2026-10-20; numbered after STEP-4-PLAN's G72):
 - G78 (8a): `ModelView` has no field for where a model may be resident, so a swap conservatively holds work on every other model (including another GPU's).
 - G79 (9a): `bash_prefixes` for reviewer and qa-runner come from the project's test commands, not fixed npm/node lists; and a local type's `write` cannot yet be confined to its artifact dir.
 - G80 (0e): `cards` and `cards[]` share one file; `result` lists one artifact per file.
+- G81 (9a): QA re-entry inputs. `planJoinRelease` appends `decompose` with no fields, and `resolveInputs` searches only the spec root's tasks, so the kept defects never reach the card-writer. Proposed: the append carries `notes.qa: [{ qa_root, defects_task, summary_task }]`, the launcher copies and cites those artifacts, decompose also gets the existing cards, and on a QA round the card-writer outputs only new cards. Needed before 9b's exit run.
+- G82 (9a, records a forced ruling): triage lives in the `qa` template, not back in the spec (DESIGN §4 and STEP-2-PLAN say the spec); routing forces it. "Flaky → one QA re-run" is not expressible yet; the merge report reads `triage-summary` from the qa child pipelines.
+- G83 (9a, for 6d): on a `land: build` project, `external:ci` answers ok citing `build-ref`; land writes a one-item `qa-runs[]`.
+- G84 (4a): the agent role's `attempt` userConfig is a number (DESIGN §11a's launch line), not STEP-4-PLAN §2.1's string.
+- Ruling (4a): node:test files never live under `mod/` (`claude plugin test mod` loads every `*.test.ts` there); L1's tests are at the repo root under `test/mod-lib/`.

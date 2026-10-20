@@ -1,0 +1,11 @@
+{
+  "name": "spec-writer",
+  "model": "opus",
+  "system_prompt_file": "prompts/spec-writer.md",
+  "tools": ["Read", "Grep", "Glob", "Write"],
+  "mcp": [],
+  "skills": [],
+  "effort": "high",
+  "git": true,
+  "scope": "project"
+}

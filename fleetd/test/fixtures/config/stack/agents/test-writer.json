@@ -1,0 +1,10 @@
+{
+  "name": "test-writer",
+  "profile": "flash",
+  "system_prompt_file": "prompts/test-writer.md",
+  "tools": ["read", "bash", "edit", "write", "grep", "find", "ls"],
+  "mcp": [],
+  "skills": [],
+  "max_questions": 3,
+  "scope": "project"
+}

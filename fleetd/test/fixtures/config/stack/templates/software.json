@@ -1,0 +1,20 @@
+{
+  "name": "software",
+  "input": "card",
+  "workspace": "git",
+  "parent": { "template": "spec", "spawn_node": "spawn-cards" },
+  "nodes": [
+    { "id": "facts", "function": "produce", "by": "fact-gatherer", "in": ["card"], "out": ["fact-sheet"] },
+    { "id": "tests", "function": "produce", "by": "test-writer", "in": ["card", "fact-sheet"], "out": ["tests"] },
+    { "id": "judge-tests", "function": "check", "by": "judge", "in": ["card", "fact-sheet", "tests"], "commit": true,
+      "send_back": ["tests", "facts"], "rounds": "test" },
+    { "id": "implement", "function": "produce", "by": "implementer", "in": ["card", "fact-sheet", "tests"], "out": ["impl"] },
+    { "id": "review", "function": "check", "by": "reviewer", "in": ["card", "fact-sheet", "impl"], "send_back": ["fix"], "rounds": "review" },
+    { "id": "fix", "function": "revise", "by": "fixer", "in": ["card", "fact-sheet", "impl"], "returns_to": "review" },
+    { "id": "pre-judge", "function": "check", "by": "script:test", "in": ["card", "impl"], "out": ["test-report"],
+      "send_back": ["fix"], "rounds": "review" },
+    { "id": "judge-card", "function": "check", "by": "judge", "in": ["card", "fact-sheet", "tests", "impl", "test-report"], "commit": true,
+      "send_back": ["fix"], "rounds": "review" },
+    { "id": "integrate", "function": "act", "by": "script:integrate", "in": ["card", "impl"], "on_conflict": "fix" }
+  ]
+}

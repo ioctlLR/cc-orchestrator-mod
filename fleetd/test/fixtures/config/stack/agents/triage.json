@@ -1,0 +1,10 @@
+{
+  "name": "triage",
+  "profile": "flash",
+  "system_prompt_file": "prompts/triage.md",
+  "tools": ["read", "grep", "find", "ls", "write"],
+  "mcp": [],
+  "skills": [],
+  "max_questions": 2,
+  "scope": "project"
+}

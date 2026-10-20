@@ -1,0 +1,11 @@
+{
+  "name": "card-writer",
+  "model": "opus",
+  "system_prompt_file": "prompts/card-writer.md",
+  "tools": ["Read", "Grep", "Glob", "Write"],
+  "mcp": [],
+  "skills": [],
+  "effort": "high",
+  "git": true,
+  "scope": "project"
+}

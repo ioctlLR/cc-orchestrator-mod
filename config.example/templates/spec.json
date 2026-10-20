@@ -1,0 +1,18 @@
+{
+  "name": "spec",
+  "input": "requirements",
+  "workspace": "git",
+  "nodes": [
+    { "id": "draft", "function": "produce", "by": "spec-writer", "in": ["requirements"], "out": ["spec"] },
+    { "id": "approve", "function": "check", "by": "user", "in": ["spec"], "send_back": ["draft"] },
+    { "id": "decompose", "function": "produce", "by": "card-writer", "in": ["spec"], "out": ["cards[]"] },
+    { "id": "check-cards", "function": "check", "by": "judge", "in": ["spec", "cards[]"], "send_back": ["decompose"] },
+    { "id": "spawn-cards", "function": "spawn", "spawn": { "template": "software", "over": "cards[]" } },
+    { "id": "join-cards", "function": "join", "join": "spawn-cards" },
+    { "id": "land", "function": "act", "by": "script:land", "in": ["spec"], "out": ["qa-runs[]"] },
+    { "id": "spawn-qa", "function": "spawn", "spawn": { "template": "qa", "over": "qa-runs[]" } },
+    { "id": "join-qa", "function": "join", "join": "spawn-qa" },
+    { "id": "merge-approval", "function": "check", "by": "user", "in": ["spec"], "approval": "merge" },
+    { "id": "merge", "function": "act", "by": "script:merge", "in": ["spec"] }
+  ]
+}

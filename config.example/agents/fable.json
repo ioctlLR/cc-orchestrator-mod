@@ -1,0 +1,10 @@
+{
+  "name": "fable",
+  "model": "fable",
+  "system_prompt_file": "prompts/fable.md",
+  "tools": ["Read", "Grep", "Glob"],
+  "mcp": [],
+  "skills": [],
+  "git": true,
+  "scope": "project"
+}

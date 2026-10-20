@@ -1,0 +1,9 @@
+{
+  "name": "haiku",
+  "model": "haiku",
+  "system_prompt_file": "prompts/haiku.md",
+  "tools": [],
+  "mcp": [],
+  "skills": [],
+  "scope": "global"
+}

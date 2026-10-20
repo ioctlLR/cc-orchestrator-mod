@@ -1,0 +1,11 @@
+{
+  "name": "qa",
+  "input": "qa-run",
+  "workspace": "git",
+  "parent": { "template": "spec", "spawn_node": "spawn-qa" },
+  "nodes": [
+    { "id": "ci", "function": "check", "by": "external:ci", "in": ["qa-run"] },
+    { "id": "qa", "function": "produce", "by": "qa-runner", "in": ["qa-run"], "out": ["raw-defects"] },
+    { "id": "triage", "function": "produce", "by": "triage", "in": ["qa-run", "raw-defects"], "out": ["defects", "triage-summary"] }
+  ]
+}

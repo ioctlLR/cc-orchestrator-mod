@@ -1,0 +1,10 @@
+{
+  "name": "reviewer",
+  "profile": "flash",
+  "system_prompt_file": "prompts/reviewer.md",
+  "tools": ["read", "bash", "grep", "find", "ls"],
+  "bash_prefixes": ["npm test", "node --test"],
+  "mcp": [],
+  "skills": ["review"],
+  "scope": "project"
+}
