@@ -4,7 +4,9 @@
 //
 // Pinned here:
 //   - Bash for a type without bash_prefixes: allowed, an unparsable command included (G13),
-//     except the git deny list in any segment found. The program is git when argv[0]'s
+//     except the git deny list in any segment found; an unparsable command for a type with
+//     a `Bash:` grey entry is needs-human keyed on the trimmed command (its grey entries
+//     cannot be matched). The program is git when argv[0]'s
 //     basename is `git`. Before the subcommand, git's global options are skipped: `-C <d>`,
 //     `-c <k=v>`, `--git-dir[=]<d>`, `--work-tree[=]<d>`, `--namespace[=]<n>`, `--no-pager`,
 //     `-p`, `--bare`, and the like. Denied subcommands: config, commit, update-ref, push,
@@ -23,13 +25,19 @@
 //     diagnostics prefix in ctx.diagnosticsPrefixes; a would-be needs-human is a deny.
 //   - Stopping: every call but fleet_handoff → deny "stop and hand off now", before any
 //     other check and without consulting approvals.
+//   - A file path or pattern the tools would rewrite before opening is denied as malformed:
+//     whitespace at an end or other than plain spaces, a leading `~` or `@`, a leading URL
+//     scheme (`file:`), a NUL; so is a path or pattern present but not a string.
+//   - Git short options are read as a cluster up to a value-taking letter (`-bnew-1` is
+//     `-b`); a long option may be abbreviated, but an exact allowed name wins
+//     (`switch --force`); an unrecognised global option before the subcommand is denied.
 //   - fleet_verdict and fleet_answer are allowed here for any claude type; which node may
 //     give a verdict or an answer is 5c's (the gate restricts them per node).
 //
 // Known gaps, for types WITHOUT bash_prefixes only, not tested and accepted (their Bash is
 // allowed by default, DESIGN §6; the read-only git dir and the absent network are the real
 // control there, and the git list only gives the clearer error): an unparsable command is
-// allowed, so a git command inside it goes unseen; a program that is an expansion (`$GIT push`, `git${IFS}push`, `$(echo git) push`); other
+// allowed (unless the type has `Bash:` grey entries), so a git command inside it goes unseen; a program that is an expansion (`$GIT push`, `git${IFS}push`, `$(echo git) push`); other
 // command runners (`xargs`, `sudo`, `find -exec`, `trap`, `coproc`, `parallel`); git
 // configuration from the environment or a file (`GIT_CONFIG_KEY_n`/`GIT_CONFIG_COUNT`,
 // `--config-env`, `GIT_CONFIG_GLOBAL`, `include.path`) defining an alias; an arithmetic
@@ -158,6 +166,11 @@ describe('Bash without bash_prefixes: allowed except the git deny list (§6, G13
     'git tag v1', 'git tag', 'git merge x', 'git rebase main', 'git cherry-pick abc', 'git revert abc', 'git am p.patch',
     'git stash', 'git stash list', 'git fetch', 'git pull', 'git gc', 'git prune', 'git worktree add x', 'git notes add',
     'git replace a b', 'git symbolic-ref HEAD refs/heads/x', 'git filter-branch',
+    // a value glued to the option, abbreviations, and config keys that run code
+    'git checkout -bnew-1', 'git branch -Dold-1', 'git switch -c1', 'git switch -cfeat/x', 'git checkout -qb x',
+    'git branch --forc x', 'git switch --create x', 'git checkout --orph x', '/usr/lib/git-core/git-push',
+    'git -c Alias.p=push p', 'git -c include.path=/x status', 'git -c core.hooksPath=/x status',
+    'git -c core.fsmonitor=/x status', 'git -c core.sshCommand=/x status',
   ];
   for (const command of denied) {
     it(`deny ${JSON.stringify(command)}`, () => {
@@ -169,17 +182,21 @@ describe('Bash without bash_prefixes: allowed except the git deny list (§6, G13
   const allowed = [
     'git status', 'git diff', 'git diff --cached', 'git log --oneline -5', 'git show HEAD', 'git -C sub status',
     'git --no-pager log', '/usr/bin/git diff', 'git branch', 'git branch -a', 'git branch --list', 'git checkout src/a.ts',
-    'git checkout -- src/a.ts', 'git switch feature', 'git branch newname',
+    'git checkout -- src/a.ts', 'git switch feature', 'git branch newname', 'git switch --force main',
+    'git branch -uorigin/feat', 'git branch -- -f',
     'git branch -m a b', 'git branch -M a b', 'git branch -c a b', 'git branch -C a b', 'git blame src/a.ts', 'git ls-files', 'git rev-parse HEAD', 'git --version', 'git',
     'git -c color.ui=never log', "echo 'git push'", 'echo "git commit"', 'echo git push', "grep -r 'git push' .",
     "cat <<'EOF'\ngit push\nEOF", 'npm test', 'npm install', 'ls -la', 'rm -rf build', 'df -h', 'cd /etc && cat passwd',
     'python3 -c "print(1)"',
-    // unparsable is allowed for a type without bash_prefixes (G13)
-    'sh -c "$CMD"', 'echo "unterminated',
   ];
   for (const command of allowed) {
     it(`allow ${JSON.stringify(command)}`, () => void expectBash(implementer, command, 'allow'));
   }
+
+  it('an option abbreviation is named in the reason', () => {
+    assert.ok(reasonOf(expectBash(implementer, 'git checkout --orph x', 'deny')).includes('--orph'));
+  });
+  it('an unrecognised git global option → deny', () => void expectBash(implementer, 'git --frob status', 'deny'));
 
   it('the deny list beats the grey zone: implementer greys `git push`, still deny', () => {
     const r = expectBash(implementer, 'git push origin x', 'deny', {}, yesApprovals());
@@ -371,6 +388,19 @@ describe('grey entries (G12) on a writable type', () => {
       void expectBash(twoGrey, cmd, 'allow', {}, a);
     });
   });
+  describe('an unparsable command for a type with a Bash: grey entry asks, keyed on the whole command', () => {
+    for (const command of ['npm publish ${x@P}', 'npm publish; echo ${x@P}', '  sh -c "$CMD" ', 'echo "unterminated']) {
+      it(`implementer bash ${JSON.stringify(command)} → needs-human`, () => {
+        const r = expectBash(implementer, command, 'needs-human');
+        assert.ok(r.v === 'needs-human' && r.scopeKey === command.trim(), JSON.stringify(r));
+      });
+    }
+    // unparsable is allowed for a type without bash_prefixes and without Bash: grey entries (G13)
+    for (const command of ['npm publish ${x@P}', 'sh -c "$CMD"', 'echo "unterminated']) {
+      it(`a type without Bash: grey entries: allow ${JSON.stringify(command)}`, () =>
+        void expectBash({ ...implementer, name: 'plain', grey: ['write'] }, command, 'allow'));
+    }
+  });
   for (const command of ['npm test', 'npm publisher', 'echo npm publish', "echo 'npm publish'"]) {
     it(`implementer bash ${JSON.stringify(command)} → allow`, () => void expectBash(implementer, command, 'allow'));
   }
@@ -378,6 +408,48 @@ describe('grey entries (G12) on a writable type', () => {
     void expectV({ ...implementer, name: 'impl-grey-write', grey: ['write'] }, 'write', { path: 'src/a.ts', content: 'x' }, 'needs-human'));
   it('deny beats grey: a grey write tool writing .gitignore → deny', () =>
     void expectV({ ...implementer, name: 'impl-grey-write', grey: ['write'] }, 'write', { path: '.gitignore', content: 'x' }, 'deny'));
+});
+
+describe('malformed paths: forms the tools rewrite before opening', () => {
+  const secret = join(t.outside, 'secret.txt');
+  const rows: [AgentType, string, Record<string, unknown>][] = [
+    [implementer, 'read', { path: `@${secret}` }],
+    [implementer, 'read', { path: `file://${secret}` }],
+    [implementer, 'read', { path: 'file:src/a.ts' }],
+    [implementer, 'read', { path: '~/.cache/uv/x' }],
+    [implementer, 'read', { path: '~' }],
+    [implementer, 'read', { path: 'src/a.ts\0' }],
+    [implementer, 'read', { path: 'src/a.ts\u00a0' }],
+    [implementer, 'read', { path: '\u2003src/a.ts' }],
+    [implementer, 'read', { path: 'src/\u00a0a.ts' }],
+    [implementer, 'write', { path: '@.git/config', content: 'x' }],
+    [implementer, 'write', { path: '@CLAUDE.md', content: 'x' }],
+    [implementer, 'write', { path: '~/.cache/uv/x', content: 'x' }],
+    [implementer, 'write', { path: ' src/a.ts', content: 'x' }],
+    [implementer, 'find', { pattern: '~/.cache/*' }],
+    [implementer, 'find', { pattern: '*', path: '@src' }],
+    [judge, 'Read', { file_path: ` ${secret}` }],
+    [judge, 'Read', { file_path: `${secret} ` }],
+    [judge, 'Glob', { pattern: '~/.cache/*' }],
+    [judge, 'Glob', { pattern: '@src/*' }],
+    [judge, 'Grep', { pattern: 'x', path: '~' }],
+  ];
+  for (const [type, tool, input] of rows) {
+    it(`${type.name} ${tool} ${JSON.stringify(input)} → deny`, () => void expectV(type, tool, input, 'deny', {}, yesApprovals()));
+  }
+  const malformed: [AgentType, string, Record<string, unknown>][] = [
+    [implementer, 'find', { pattern: '*', path: 42 }],
+    [implementer, 'find', { pattern: 42 }],
+    [implementer, 'grep', { pattern: 'x', path: {} }],
+    [implementer, 'ls', { path: null }],
+    [judge, 'Glob', { pattern: '*', path: 42 }],
+    [judge, 'Glob', { pattern: 42 }],
+    [judge, 'Grep', { pattern: 'x', path: {} }],
+  ];
+  for (const [type, tool, input] of malformed) {
+    it(`${type.name} ${tool} ${JSON.stringify(input)} → deny (a present non-string path or pattern)`, () =>
+      void expectV(type, tool, input, 'deny'));
+  }
 });
 
 describe('home binds (§1 "writes to a writable home bind")', () => {

@@ -95,6 +95,25 @@ describe('classify: pi names', () => {
   }
 });
 
+describe('classify: a path or pattern present but not a string → malformed', () => {
+  const rows: [Backend, string, Loose][] = [
+    ['esa', 'find', { pattern: '*', path: 42 }],
+    ['esa', 'find', { pattern: 42 }],
+    ['esa', 'grep', { pattern: 'x', path: {} }],
+    ['esa', 'ls', { path: null }],
+    ['esa', 'read', { path: 42 }],
+    ['esa', 'write', { path: ['a'], content: 'x' }],
+    ['claude', 'Glob', { pattern: '*', path: 42 }],
+    ['claude', 'Glob', { pattern: 42 }],
+    ['claude', 'Grep', { pattern: 'x', path: {} }],
+    ['claude', 'Read', { file_path: 7 }],
+    ['claude', 'NotebookEdit', { notebook_path: false }],
+  ];
+  for (const [backend, tool, input] of rows) {
+    it(`${backend} ${tool} ${JSON.stringify(input)} → malformed`, () => expectFields(cls(backend, tool, input), { kind: 'malformed' }));
+  }
+});
+
 describe('classify: unknown tools and the wrong backend → other', () => {
   const rows: [Backend, string][] = [
     ['claude', 'Agent'],
