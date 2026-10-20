@@ -52,14 +52,33 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 
 | Sub-item | Phase | Tries used | Notes |
 |---|---|---|---|
-| 1a | tests passed (05e2af3, try 2); impl (local) in review | tests 1, impl 0 | |
-| 1b | tests | 1 failed review, fixing | pid-file lock passed; dev-only env hook unasserted; readiness race |
-| 2a | tests: 1 failed review, fixing | tests 1 | pinned defaults with no source → G31 |
+| 1a | **done** (a7a0cd0) | tests 1, impl 1 | logger could throw; double close; fixed |
+| 1b | **done** (0219300; final review: no changes) | tests 1, impl 1 | chmodded socket dirs it didn't create, fixed |
+| 2a | tests passed (3c27619, try 2); impl (local) in review | tests 1 | G31 added |
+| 7a | tests writing | 0 | |
+| 5b | tests: 1 failed review, fixing | tests 1 | no symlink-escape test |
 | 3a | **done** (3dc08ef; final review: no changes) | tests 1, impl 1 | `asks.scope` missed `type`, fixed |
 | 3b | tests writing | 0 | |
 | 6a | **done** (e749d3c; final review: no changes) | impl 2 | addon truncated non-integer fds, fixed |
-| 5a, 5b | tests writing | 0 | |
+| 5a | tests writing | 0 | |
 | 7b | fixtures committed (22cdb24) | — | scaffold |
+
+### Local-model log (the owner wants an assessment at the end: output quality given the brief, MCP tool-design suggestions)
+
+Ignore j-7c68d7's speed: the GPU was shared with another 100k+ session at the time.
+
+| Job | Profile | Work | Time | Outcome | Defects found by review; whose fault |
+|---|---|---|---|---|---|
+| j-7c68d7 | scaffold | 3a tests (202 lines) | ~6 min (shared GPU) | success; failed review try 1 | Matchers loose: any error passed a CHECK test (model). `pipelines.root` FK untested (brief named only `tasks.root`). |
+| j-7fd4cd | scaffold | 7b `/status` fixtures (6 files) | ~1.5 min | success | None. It flagged the invented fields (`footprint`, `lease_queue`) itself. |
+| j-698a3a | scaffold | 3a schema DDL (408 lines) | ~3 min | success; failed review try 1 | `asks.scope` dropped `type` against §2.3's explicit list (model misread). Judgement calls were sound. |
+| j-1de104 | scaffold | 1a utils (57 lines) | ~2 min | success; failed review try 1 | Logger could throw; double fd close on a failed close. The brief didn't ask for either, so mostly a brief gap. |
+| j-ac44b1 | implement | 2a types + zod schemas (438 lines) | ~7 min, 2 sessions (relayed) | success, 110/110 pass | (review pending) |
+
+MCP / ESA notes so far:
+- `job_status` long-polls only 50 s. Every poll costs the orchestrator a full context resend. Waiting with a background shell loop on `<cwd>/.esa/jobs/<job>/result.json` works and costs nothing until it fires. A blocking `wait_jobs([ids])`, or a completion notification, would avoid the workaround.
+- The sandbox binds only the main checkout's root `node_modules` (`sandbox.dep_dirs` is user-config only), so a nested package needs the workspace layout. Per-delegate `dep_dirs`, or matching `*/node_modules`, would remove that constraint.
+- The result's `base` is the job's start commit. Diffing the branch against a later HEAD shows unrelated deletions, so take files with `git checkout esa/<job> -- <paths>`.
 
 ### Proposed design-doc changes
 
