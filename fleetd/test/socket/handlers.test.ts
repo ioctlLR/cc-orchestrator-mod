@@ -51,7 +51,8 @@
 //   required (400). project = the body's, else the attachment's (null when neither). Unknown
 //   project, template, agent type or dep → 404, and assign is not called. The project's config
 //   account must be the attachment's account, else 403 (G9), whether the project came from the
-//   body or from the chat's cwd. engine.assign gets { account: attachment's, project, template |
+//   body or from the chat's cwd. Each dep must also be a task of the attachment's account (its
+//   pipeline's), else 403 and assign is not called (after the 404s). engine.assign gets { account: attachment's, project, template |
 //   task, input, the optional fields given (and no others), created_by: the attachment's account }
 //   and the call answers { root: <assign's return> }.
 // - "Routed to" (§3 Accounts, as the gate routes asks): a pipeline's person is its account when
@@ -92,8 +93,9 @@
 // - revoke { grant } → store.grants.revoke(grant, actingAccount). Unknown → 404; already revoked → 409.
 // - status {} → { account, dev, counts, running, queued, asks_pending, endpoint } for the
 //   attachment's account: counts has every TASK_STATES key, counting the node tasks of that
-//   account's pipelines (child pipelines included, as they carry the account) and never a '@root'
-//   container (which sits in running while open); running = counts.running; queued =
+//   account's OPEN pipelines (child pipelines included, as they carry the account) plus the
+//   tasks finished in the last 24 h (so done and cancelled do not grow without bound), and never a
+//   '@root' container (which sits in running while open); running = counts.running; queued =
 //   counts.queued; asks_pending = store.asks.pending(account).length (asks on the second person's
 //   pipelines are routed to the owner, so hers stay 0); endpoint = the llama-router health exactly
 //   as `endpoints` gives this peer (below); dev = deps.dev.
@@ -110,12 +112,13 @@ import { join } from 'node:path';
 import { SocketServer } from '../../src/socket/server.ts';
 import { ACTING_CALLS, LATER_CALLS, type CallSpec } from '../../src/socket/protocol.ts';
 import { TASK_STATES } from '../../src/domain.ts';
+import { RETRYABLE_STATES } from '../../src/templates/states.ts';
 import { FakeClock } from '../helpers/clock.ts';
 import { T0, memoryStore } from '../helpers/store.ts';
 import { removeTree } from '../helpers/tmp.ts';
 import { FLEET_UID, OWNER_UID, PEERS, loadHarnessConfig, staticSource, type Reply } from '../helpers/socket-client.ts';
 import {
-  FAKE_ROOT, KEY_FILE, RETRYABLE, ROUTER_SECRET, VIEW_AUTH, VIEW_DOWN, VIEW_KEY_MISSING, VIEW_UP,
+  FAKE_ROOT, KEY_FILE, ROUTER_SECRET, VIEW_AUTH, VIEW_DOWN, VIEW_KEY_MISSING, VIEW_UP,
   ask, closeAllHandlerServers, finish, gateRefusal, node, pipeline, startHandlerServer, userCheck,
   type Deps, type HandlerHarness,
 } from './handler-fakes.ts';
@@ -264,6 +267,14 @@ describe('create_task (create-task.ts)', () => {
     });
   }
 
+  it("a dep that is a task of another account's pipeline is 403 and nothing is assigned", async () => {
+    const h = await start();
+    const theirs = node(h.store, pipeline(h.store, 'second', NESTED));
+    const a = await h.attach({ cwd: join(h.work, 'scratch') });
+    refused(await h.callAs(a, 'create_task', { template: 'linear', input: 'x', deps: [theirs] }), 403, 'forbidden_peer');
+    assert.equal(h.engine.assigned.length, 0);
+  });
+
   for (const [what, body] of [
     ['an unknown template', { template: 'no-such-template', input: 'x' }],
     ['an unknown agent type', { task: 'no-such-type', input: 'x' }],
@@ -389,7 +400,7 @@ describe('retry (retry.ts)', () => {
     assert.equal(h.engine.events.length, 0);
   });
 
-  for (const state of RETRYABLE) {
+  for (const state of RETRYABLE_STATES) {
     it(`a ${state} task is retried`, async () => {
       const h = await start();
       const t = node(h.store, pipeline(h.store), { state });
@@ -995,6 +1006,19 @@ describe('status (status.ts)', () => {
     assert.deepEqual(data.counts, want);
     assert.equal(data.running, 3, 'the two open roots (running containers) are not counted');
     assert.equal(data.queued, 2);
+  });
+
+  it('tasks of a closed pipeline age out 24 h after they finished; open pipelines keep theirs', async () => {
+    const h = await start();
+    seed(h);
+    h.clock.advance(24 * 3600 * 1000 - 1);
+    assert.equal(ok(await h.callAs(await h.attach(), 'status', {})).counts.done, 1, 'still inside the window');
+    h.clock.advance(2);
+    const data = ok(await h.callAs(await h.attach(), 'status', {}));
+    assert.equal(data.counts.done, 0);
+    assert.equal(data.counts.failed, 0);
+    assert.equal(data.counts.running, 3, 'open pipelines are counted whatever their age');
+    assert.equal(data.counts.queued, 2);
   });
 
   it("an issue chat for the second account gets the second account's counts", async () => {

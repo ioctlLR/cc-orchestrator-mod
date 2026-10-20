@@ -56,7 +56,7 @@ import { TASK_STATES, TERMINAL } from '../../src/domain.ts';
 import type { TaskId, TaskState } from '../../src/domain.ts';
 import type { Store } from '../../src/store/store.ts';
 import {
-  TRANSITIONS, canTransition, assertTransition, promote, claim, cancel,
+  RETRYABLE_STATES, TRANSITIONS, canTransition, assertTransition, promote, claim, cancel,
 } from '../../src/templates/states.ts';
 
 // 4b's legal table, written out here (not derived from TRANSITIONS).
@@ -104,6 +104,12 @@ function beginAttempt(id: TaskId): number {
     agent_type_def: { name: 'tester', profile: 'code' }, template_def: { name: 'software' },
   });
 }
+
+describe('RETRYABLE_STATES', () => {
+  it('is the states a retry requeues: failed, escalated, dep-failed (not assigned or running, which requeue by outage)', () => {
+    assert.deepEqual([...RETRYABLE_STATES].sort(), ['dep-failed', 'escalated', 'failed']);
+  });
+});
 
 describe('TRANSITIONS table (§4 States, 4b)', () => {
   it('has an entry for every state; done and cancelled accept nothing', () => {

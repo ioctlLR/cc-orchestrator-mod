@@ -254,6 +254,25 @@ export class TaskRepo {
       }));
   }
 
+  /**
+   * Node tasks (never an '@root' container) of the account's pipelines, counted per state; states
+   * with no task are absent. With `finishedSince`, a task counts when its pipeline is open or it
+   * last changed at or after that time (so finished work ages out of a closed pipeline).
+   */
+  countByState(account: AccountName, finishedSince?: number): Partial<Record<TaskState, number>> {
+    const where = finishedSince === undefined ? '' : "AND (p.state = 'open' OR t.updated_at >= ?)";
+    const args: Param[] = finishedSince === undefined ? [account] : [account, finishedSince];
+    const out: Partial<Record<TaskState, number>> = {};
+    for (const r of rows(this.store.db,
+      `SELECT t.state AS state, COUNT(*) AS n FROM tasks t
+         JOIN pipelines p ON p.root = t.root
+       WHERE p.account = ? AND t.node != '@root' ${where}
+       GROUP BY t.state`,
+      ...args,
+    )) out[r.state as TaskState] = Number(r.n);
+    return out;
+  }
+
   /** task_events with at > since of tasks whose pipeline belongs to `account`, by at then event id. */
   changesSince(account: AccountName, since: number): TaskChange[] {
     return rows(this.store.db, 

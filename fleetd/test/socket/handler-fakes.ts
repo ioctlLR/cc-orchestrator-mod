@@ -32,6 +32,7 @@ import type { RouterKeyResult } from '../../src/router/router-key.ts';
 import type { AccountName, Performer, TaskId, TaskState } from '../../src/domain.ts';
 import { GateError } from '../../src/policy/gate.ts';
 import { NotRoutedYet } from '../../src/templates/plan.ts';
+import { RETRYABLE_STATES } from '../../src/templates/states.ts';
 import type { ConfigTreeSpec } from '../helpers/config-tree.ts';
 import { FakeClock } from '../helpers/clock.ts';
 import { T0, memoryStore, seedPipeline, SEED_BUDGET_MS, SEED_MAX_ATTEMPTS } from '../helpers/store.ts';
@@ -57,9 +58,6 @@ export interface AssignReq {
 
 /** The first root id FakeEngine.assign returns (then +1 per call): far from any seeded id. */
 export const FAKE_ROOT = 9001;
-
-/** The states a retry applies to (the handler answers 409 for any other, before the engine). */
-export const RETRYABLE: readonly TaskState[] = ['failed', 'escalated', 'dep-failed'];
 
 export class FakeEngine {
   /** Every assign request, as received (JSON round-tripped, so an `undefined` field is absent). */
@@ -88,7 +86,7 @@ export class FakeEngine {
     // As engine.ts #planCancel: a cancel of a non-root task throws NotRoutedYet, which has no code.
     if (ev.kind === 'cancel' && t && t.id !== t.root) throw new NotRoutedYet(`cancel of non-root task ${t.id}`);
     // A retry of a task in no retryable state is refused (4d's rule; a codeless Error here).
-    if (ev.kind === 'retry' && t && !RETRYABLE.includes(t.state)) throw new Error(`retry: task ${t.id} is ${t.state}`);
+    if (ev.kind === 'retry' && t && !RETRYABLE_STATES.has(t.state)) throw new Error(`retry: task ${t.id} is ${t.state}`);
     this.events.push(JSON.parse(JSON.stringify(ev)) as HandlerEvent);
   }
 

@@ -49,11 +49,11 @@ export class GrantRepo {
     return r ? toGrant(r) : undefined;
   }
 
-  /** That agent type's unrevoked grants ordered by id. */
-  active(agent_type: string): GrantRow[] {
-    return rows(this.store.db, 
-      'SELECT * FROM grants WHERE agent_type = ? AND revoked_at IS NULL ORDER BY id',
-      agent_type,
+  /** The unrevoked grants ordered by id: that agent type's, or every type's when none is given. */
+  active(agent_type?: string): GrantRow[] {
+    return (agent_type === undefined
+      ? rows(this.store.db, 'SELECT * FROM grants WHERE revoked_at IS NULL ORDER BY id')
+      : rows(this.store.db, 'SELECT * FROM grants WHERE agent_type = ? AND revoked_at IS NULL ORDER BY id', agent_type)
     ).map(toGrant);
   }
 

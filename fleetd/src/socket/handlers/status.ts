@@ -1,0 +1,58 @@
+// status (STEP-1-PLAN §2.6, §3 6c; G9). Not acting: it acts for the ATTACHMENT's account.
+// Answers { account, dev, counts, running, queued, asks_pending, endpoint } for that account:
+// counts has every TASK_STATES key, counting the node tasks of the account's OPEN pipelines (child
+// pipelines included, as they carry the account) plus tasks finished in the last 24 h, and never a
+// '@root' container (which sits in running while open); running / queued mirror counts; asks_pending is the account's pending
+// asks; endpoint is the llama-router health exactly as `endpoints` gives this peer; dev is
+// deps.dev. Rules: describe('status (status.ts)') in test/socket/handlers.test.ts.
+
+import { z } from 'zod';
+
+import { TASK_STATES, type AccountName, type TaskState } from '../../domain.ts';
+import type { CallSpec } from '../protocol.ts';
+import { attachmentAccount, strict, visibleHealth, type VisibleHealth } from './common.ts';
+import type { HandlerDeps } from './index.ts';
+
+/** How long finished tasks of a closed pipeline stay in the counts. */
+const FINISHED_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+const schema = strict({});
+
+type Req = z.infer<typeof schema>;
+
+export interface StatusRes {
+  account: AccountName;
+  dev: boolean;
+  counts: Record<TaskState, number>;
+  running: number;
+  queued: number;
+  asks_pending: number;
+  endpoint: VisibleHealth;
+}
+
+export function statusCall(deps: HandlerDeps): CallSpec<Req, StatusRes> {
+  return {
+    name: 'status',
+    acting: false,
+    schema,
+    handler: (_req, ctx) => {
+      const account = attachmentAccount(ctx);
+
+      // Node tasks of the account's pipelines, per state; '@root' containers are never counted.
+      // Open pipelines' tasks, plus those finished in the last 24 h (the rest age out).
+      const counts = Object.fromEntries(TASK_STATES.map((s) => [s, 0])) as Record<TaskState, number>;
+      Object.assign(counts, deps.store.tasks.countByState(account, deps.store.clock.now() - FINISHED_WINDOW_MS));
+
+      const view = deps.monitor.view();
+      return {
+        account,
+        dev: deps.dev,
+        counts,
+        running: counts.running,
+        queued: counts.queued,
+        asks_pending: deps.store.asks.pending(account).length,
+        endpoint: visibleHealth(view.health, ctx.actingAccount !== undefined),
+      };
+    },
+  };
+}

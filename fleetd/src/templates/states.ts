@@ -24,6 +24,16 @@ export const TRANSITIONS: ReadonlyMap<TaskState, ReadonlySet<TaskState>> = new M
   ['cancelled', new Set<TaskState>()],
 ]);
 
+/**
+ * The states a retry applies to: those with a transition to queued, less assigned and running
+ * (they requeue by an outage or a restart, not by a retry). Today: escalated, dep-failed, failed.
+ */
+export const RETRYABLE_STATES: ReadonlySet<TaskState> = new Set<TaskState>(
+  [...TRANSITIONS]
+    .filter(([from, to]) => to.has('queued') && from !== 'assigned' && from !== 'running')
+    .map(([from]) => from),
+);
+
 export function canTransition(from: TaskState, to: TaskState): boolean {
   return TRANSITIONS.get(from)?.has(to) ?? false;
 }

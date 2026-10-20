@@ -2,7 +2,8 @@
 //
 // Pinned (the plan is silent):
 // - add sets created_by = by and created_at = clock.now(); returns the grant id.
-// - active(agent_type) lists that type's unrevoked grants ordered by id.
+// - active(agent_type) lists that type's unrevoked grants ordered by id; active() with no
+//   argument lists every type's.
 // - revoke sets revoked_at = clock.now() and revoked_by; revoking an already revoked grant
 //   throws (a grant is revoked once).
 // - get(id) returns the row, revoked or not.
@@ -56,6 +57,15 @@ describe('grants', () => {
     const revoked = store.grants.get(b);
     assert.equal(revoked?.revoked_at, T0 + 9);
     assert.equal(revoked?.revoked_by, 'second');
+  });
+
+  it('active() with no type lists every type\'s unrevoked grants by id', () => {
+    const a = store.grants.add({ agent_type: 'tester', tool: 'Bash', scope_key: 'npm test', by: 'owner' });
+    const b = store.grants.add({ agent_type: 'reviewer', tool: 'Bash', scope_key: 'npm test', by: 'owner' });
+    const gone = store.grants.add({ agent_type: 'tester', tool: 'Bash', scope_key: 'make', by: 'owner' });
+    const c = store.grants.add({ agent_type: 'fixer', tool: 'Bash', scope_key: 'make', by: 'owner' });
+    store.grants.revoke(gone, 'owner');
+    assert.deepEqual(ids(store.grants.active()), [a, b, c]);
   });
 
   it('revoking a revoked grant throws', () => {
