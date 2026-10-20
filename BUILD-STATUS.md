@@ -2,16 +2,16 @@
 
 ## For humans
 
-What changed: 2026-10-20 12:35 -05:00. Resumed at your go-ahead. Step 2's first group of tests (0a–0e, 2a, 3a, 8a) and 9a's data are in test review; step 4's first test-writers (4a, L1) have started.
-Human section checked: 2026-10-20 12:02 -05:00
+What changed: 2026-10-20 14:25 -05:00. Handoff to a new session (context). Since 12:35, 20 sub-items were built and reviewed on `build/step-2`; one (2a, the git runner) is blocked and needs you.
+Human section checked: 2026-10-20 14:25 -05:00
 
 **Read this first**
 
-- Step 1 is done: config, store, templates and routing, the policy evaluator and gate, the socket with the peer allowlist, router monitors, and the daemon wiring with an end-to-end test.
-- On hold at your request (12:00). Resuming means the next session reviews the test files left by step 2's first group, then carries on per STEP-2-PLAN.md's digest.
-- Needs you: the router key (for 7c) and the rest of your queue below.
-- Rulings I made where the docs were silent are listed below. Please check them, especially the first.
-- Where DESIGN.md is silent, the build follows STEP-1-PLAN.md §7's proposals (G1–G35).
+- Done today: step 2's 0a–0e, 1a, 1b, 1d, 3a, 3b, 8a, 9a; step 4's 4a, 4b, L1, F1, F2, F4. F3 (parcels) is finishing. Every one went through test review, implementation review and a final review.
+- **Needs you: 2a is blocked** (the git runner and `fleet project add`). Its tests failed review four times; a Fable judge redesigned the approach (G98: fleetd checks every repo's git config before running git) and the last review found one more key that must be allowed. The fix is small and written up under "2a block" below. Say "fix 2a as proposed" to unblock it. Most of step 2's remaining work (2b, 2c, 1c, 5a, 5b, 6a–6d, 7a–7c, 8b, 9b) waits on it.
+- Security fixes found in review worth knowing: a FIFO artifact could hang fleetd; the egress proxy's refused log was unbounded; a symlinked sandbox bind could expose the host root (fixed in fleetd; ESA has the same gap, ask R21 below); repo git config could run code (G98).
+- New proposals for you are G73–G105 under "Proposed design-doc changes" (agent detail). The ones that change behaviour you'd notice: G73 (a failed model load keeps its swap record), G97 (a failed issue raise should escalate), G101 (the status band's unseen count has no source), G104 (parcels over ~760 KiB can't be sent through the socket yet), and the 4b note (a refused attach is invisible to the band).
+- Where DESIGN.md is silent, the build follows STEP-1-PLAN.md §7's proposals (G1–G35) and the rulings recorded here.
 
 ### Rulings to check
 
@@ -30,7 +30,8 @@ Human section checked: 2026-10-20 12:02 -05:00
 |---|---|
 | 1, fleetd core | built, except 7c (needs the router key) |
 | 0, checks needing nothing | the `SO_PEERCRED` check is done (SPIKE.md §8); the others are next |
-| 2, 4 | in progress on branch `build/step-2` (cut from `build/step-1`): the parts that wait on nothing from you; plans STEP-2-PLAN.md, STEP-4-PLAN.md |
+| 2 | on `build/step-2`: 0a–0e, 1a, 1b, 1d, 3a, 3b, 8a, 9a done; 2a blocked (needs you); the rest waits on 2a or on item 4's setup-token |
+| 4 | on `build/step-2`: 4a, 4b, L1, F1, F2, F4 done; F3 finishing; 4c–4g next (4f's end-to-end test waits on 2a) |
 
 ### Asks for ESA (raise them when convenient; nothing here blocks the build)
 
@@ -57,12 +58,6 @@ STEP-2-PLAN.md §3 0f has the detail. Building uses the stopgaps the plan names.
 
 ## Agent detail
 
-### Resumed (2026-10-20 12:35 -05:00)
-
-- Go-ahead given; the handoff below is being worked through. 3a's tests moved to `fleetd/test/egress/` (untracked, plain `mv`). 9a's files taken from `esa/j-3f153c` by path (`config.example/`, `fleetd/test/fixtures/config/stack/`, `fleetd/test/templates/stack.test.ts`; 10/10 pass); the job's worktree and branch are removed.
-- Schema numbers (ruling): 0b owns version 2 (`effects`). 0e uses v1's existing `artifacts` table and needs no migration (one row per (task, name) is enforced in code, in one tx); if a unique index proves necessary it joins 0b's v2 after 0b lands. STEP-4 F1 (wakes) takes version 3 and F2 (seen cursors) version 4. 0b's and 0e's implementers do not run at the same time on `src/store/`.
-- Waiting script recreated in this session's scratchpad (`esa-wait <job>...`).
-
 ### 2a block (2026-10-20): needs the owner
 
 The process allows one fix and one review after the Fable ruling; that review failed, so 2a stops here. The test files are uncommitted in the tree (fleetd/test/git/*.ts, fleetd/test/cli/project-add.test.ts, fleetd/test/helpers/git-repo.ts, the edit to fleetd/test/daemon/paths.test.ts).
@@ -71,25 +66,18 @@ The process allows one fix and one review after the Fable ruling; that review fa
 - Gaps found with it: with `denyNonFastforwards` the owner cannot force-push to `fleet` after rewriting history (probably wanted: it protects fleet's merges; DESIGN §2b should say so); a sha256 checkout needs `extensions.objectformat` and `repositoryformatversion=1` (allow them, or `project add` refuses sha256); 2b must start branches from local refs or pass `--no-track` (`worktree add -b` from a remote-tracking ref writes `branch.<n>.*`).
 - Waiting on 2a: 2b → 2c → 7a, 6a, 6c, 6d and the rest of the git path.
 
-### Handoff (2026-10-20 12:02 -05:00)
+### Handoff (2026-10-20 14:25 -05:00): read this first
 
-- Branch `build/step-2` (from `build/step-1`, last commit c35fdbd). The owner said "hold" at 12:00: get a go-ahead before resuming.
-- In flight when the previous session ended (their reports reached the old session, not you):
-  - Claude test-writers for STEP-2-PLAN.md sub-items 0a (ESA vendoring from commit 0475dfa; real-pi smoke under `fleetd/test/integration/`), 0b (effects outbox), 0c+0d (swap row at first loading poll; delta after QA cancels the old QA pipeline), 0e (FleetPorts, artifact port), 2a (git runner, `fleet project add`), 3a (egress proxy), 8a (scheduler planner). Their files will be untracked or modified under `fleetd/test/**` (and `scripts/` untouched). Treat each as "tests written, not yet reviewed": run `git status`, map files to sub-items, and send each through test review (fresh reviewer) → commit → implementer → review → final review, per the process below. If a file looks half-written (the session ended mid-write), give it back to a fresh test-writer.
-  - Local job `j-3f153c` (scaffold, 9a template and agent-type JSON): its result is in `.esa/jobs/j-3f153c/result.json`; take the files with `git checkout esa/j-3f153c -- <paths>`, clean up with the result's command, then have a Claude reviewer check them against DESIGN §4.
-- Reports that arrived after the handoff (files uncommitted, not yet reviewed):
-  - 0b: `fleetd/test/store/effects.test.ts` (14 tests), `fleetd/test/templates/outbox.test.ts` (18), and an edit to `fleetd/test/store/schema.test.ts` (version 2, `effects` table). Migration v2 is used and SCHEMA_V1 is left as it is. Seams: `store.effects: EffectRepo`, and every effect port method takes the row id as a trailing `key`. Pins: rows are written in the event's tx; a failed row is never retried (a re-issue is a new row); `resumeEffects` runs in id order.
-  - 0c/0d: new tests in `test/router/swaps.test.ts` (14), `test/store/endpoints.test.ts` (5) and `test/templates/delta.test.ts` (3). Existing tests changed: the swaps.test.ts header (it no longer says the row is written only at the end), the first test, both failed-load tests and the two-GPU test; the endpoints.test.ts header; the post-QA delta test. Pins: `model_loaded` is nullable; `swapEnd(id, at, fill?)`; `swapDrop(id)` on a failed load (gap: this loses held/waiting); `setSwapAttempts` replaces. On restart an open row is adopted as pending. An added card cancels the open QA pipelines. Unpinned: a mid-swap first snapshot with no row; a kept-only delta after QA. Review these changed tests closely.
-  - 0e: `test/ports/artifacts.test.ts`, `test/ports/fleet-ports.test.ts`, `test/store/artifacts.test.ts` (38 tests). Seams: `DiskArtifacts({store, paths})`, `artifactDir`/`artifactFile`, `new ArtifactRepo(store)` (deliberately not `store.artifacts`, since 0b edits src/store; join them at review), `FleetPorts({store, paths} & Partial<SubPorts>)`, `StoreIssues`. Pins: one row per (task, name), file first then row, mode 0600, reads never throw, no symlinks below `paths.tasks`, trailing args passed through for 0b's `key`. Watch for: `tmpDir()` called in `beforeEach` dies with the hook.
-  - 8a: `test/scheduler/planner.test.ts` (54 tests; it waits on `src/scheduler/plan.ts`). Seams beyond STEP-2-PLAN §2.7, for §2.7 to gain: `ReadyItem`, `RunningItem`, `SchedInput.turn`/`maxTotal`/`loadMs`/`p95RequestMs`, and `Decision.turn` fed back each tick. Pins P1–P12 are in its header, e.g. only both-resident models run side by side, every planner hold releases the lease, and fleetd's own want is not a yield. The writer's advisor was rate-limited, so its pins have had no second look: review carefully against DESIGN §5.
-  - 0a: `test/esa/vendor.test.ts` (20 tests, against a fixture ESA repo) and `test/integration/esa-smoke.int.test.ts` (3 tests with real pi, sandbox off and on, against `RouterFake`; skip without pi or bwrap). Seams: `vendor-esa.mjs --src/--dest/--commit`, with the pin in the root `package.json` `config.esa_commit` (40 hex). Pins: export to `$TMPDIR` and build there; the source is never touched (`--no-optional-locks`); a complete copy is swapped in; a warning on uncommitted changes; `esa:build` no longer builds ESA's tree. Incident: the writer accidentally ran the OLD script once. The orchestrator checked afterwards: the vendored `package.json` matches 0475dfa and ESA's tree is unchanged. The vendored `dist/` is still this morning's dirty-tree build until 0a lands.
-  - 3a: `test/proxy/allowlist.test.ts` and `test/proxy/proxy.test.ts` (327 tests, waiting on `src/egress/*`). The plan says `test/egress/`; `git mv` them at review. Seams: the constructor gains `runDir`, `dial?`, `headerTimeoutMs?` (10 s) and `maxHeaderBytes?` (16 KiB); `Refusal {sandbox, host, port, reason, key, at}`; allowlist.ts exports `parseAllow`, `check()` and `isBlockedAddress`; the header timer runs on the injected clock. Pins: checks come before DNS; IP literals are refused; any blocked DNS answer refuses; only the vetted IP is dialled; refusals answer 403/400 and a 502 is not logged; each key is logged once; an existing egress dir wider than 0700 is rejected.
-  - 2a: `test/git/run.test.ts` (16), `test/git/project-add.test.ts` (24), `test/cli/project-add.test.ts` (14), plus the helper `test/helpers/git-repo.ts`. Seams beyond the sketch: `gitEnv(p, {gitDir, workTree?})` and `ensureGitconfig(p)` in env.ts; `Paths.gitconfig` and `Paths.projects`. Pins: a re-add never moves the pushed branch; the account file must exist; a refusal writes nothing; the process env's GIT_*, GIT_ASKPASS and SSH_ASKPASS never reach git. Checked on git 2.53: `-c` settings don't reach a local push's receiving side. Not pinned: filter drivers, a repo's `credential.helper`, detached HEAD. Ask the reviewer to look at those.
-- All seven first-group test-writers have reported; nothing of theirs is still running.
-  - 9a: job j-3f153c finished (state done); collect it as described above.
-- Next after that: STEP-2-PLAN.md "Orchestrator digest" (read only the digest, ≤80 lines) and STEP-4-PLAN.md's digest. Step 4's P0 (4a, L1, F1–F4) was not started.
-- ESA's repo has someone else's uncommitted work: never edit it; vendor from a commit. The current vendored `dist/` was built this morning from that dirty tree; 0a replaces it.
-- Waiting script: `esa-wait` (in the old session's scratchpad, not the repo); recreate it from the "Waiting on a local job" bullet below.
+- Branch `build/step-2`. The owner asked for this handoff at ~70% context. Get the owner's go-ahead before resuming.
+- Process as below, unchanged. Worked well: a shared reviewer brief and writer briefs in the scratchpad (recreate: test review = "fresh reviewer, read-only, VERDICT line, [must-fix]/[should]/[gap→G-item], ≤350 words"); routing review findings back to the same writer/fixer with SendMessage (it keeps context); the orchestrator applies one-line final-review fixes itself.
+- Lessons: arm a separate `esa-wait` per local job (a watcher on two jobs exits on the first, and the other's finish goes unnoticed); never `git add <dir>` where another item has uncommitted edits (4b's commit swept in F3's fake-fleetd edit); local jobs on `mod/` lack the gitignored engine types, so take only their `.ts` files; run the full fleetd suite now and then (`cd fleetd && npm test`): the only failures should be items in flight.
+- State at handoff:
+  - Done (committed): see Try counters.
+  - **2a blocked** (see "2a block"): its test files are uncommitted in the tree, plus the 2a edit in `fleetd/test/daemon/paths.test.ts` (3 failing pins until 2a's src exists). Don't commit them until the owner rules.
+  - **F3** (parcels): tests committed (3213694). `fleetd/src/socket/handlers/parcels.ts` comes from local job j-9cd604 (asked a question about protocol.ts; answered "the orchestrator wires it"); `parcel-import.ts` and the wiring (the four parcel names removed from LATER_CALLS, `listed` in protocol.test.ts, the fake fleetd; unwired calls answer 404 until main.ts wires them after 2a) come from a Claude implementer that was still running. If either hasn't landed: collect j-9cd604 with `git checkout esa/j-9cd604 -- fleetd/src/socket/handlers/parcels.ts` and its cleanup command, then run `fleetd/test/socket/parcel*.test.ts`; write parcel-import.ts and the wiring per the test header if missing; then implementation review → final review → commit.
+  - Next, unblocked by nothing from the owner: step 4's 4c, 4d, 4e, 4g test-writers (4f's unit tests too; its end-to-end waits on 2a). A writer brief for mod items was in the old scratchpad: "read STEP-4-PLAN + BUILD-STATUS rulings; use plugin-authoring; reuse client/socket.ts call() and fixtures/fake-fleetd.ts; one test file each under mod/hooks/client/; claude plugin test mod". 4c registers its tools before the attach (4b review). 4e must retype L1's `Wake` (G88) and extend the fake's poll_wakes (F1 review note). Also the step-0 checks that need nothing (STEP-2-PLAN digest).
+  - Blocked on 2a: 2b → 2c → 7a, 6a (also needs 3b, done), 1c (needs 2b), then 5a/5b, 6b–6d, 7b/7c, 8b, 8c, 9b.
+- ESA's repo has someone else's uncommitted work: never edit it. The vendored copy is 0475dfa (0a).
 
 ### Local-model assessment (the owner asked for it at the end)
 
@@ -187,6 +175,18 @@ Ignore j-7c68d7's speed: the GPU was shared with another 100k+ session at the ti
 | j-4bf044 | implement | 4a cascade fix from `wip/` | ~2 min | success; passed review | Its new order test didn't exercise the bug (orchestrator added one that does). |
 | j-0a1e38 | implement | 5a classify + paths (2 files, 317 tests incl. a 249-row path table) | ~35 min, 4 sessions, 730k prompt tokens | success by its own report; asked a question that went unseen (900 s timeout), then wrote evaluate.ts and keys.ts beyond scope (its base predated keys.ts); only classify.ts and paths.ts kept | The test tables are too big for a 50k context: relays re-read them. Keep local jobs to one small test file. |
 | j-6d9cb8, j-aae0ed, j-fd4cc2 | implement | 6c: 8 handlers from typed stubs, beside a Claude-written common.ts + 2 exemplars | ~6 min wall, 3 jobs at once, 1 session each | all success; 344/344 socket tests on merge; failed review try 1 | Raw SQL in two handlers and an inlined state set (model); the deps-ownership gap was in the Claude-written exemplar. With a shared rules module, the three jobs were consistent. |
+
+| j-0db8ab | implement | 0e artifact port + repo from Claude typed stubs | ~6 min, 1 session | success, 38/38; failed review 1 | FIFO artifact hung the event loop (no O_NONBLOCK); no size cap. Stubs' rules were followed exactly; the gaps were edge cases the stubs didn't name. |
+| j-8f5d19 | implement | 0c swap rows (2 files, existing code) | ~12 min, 2 sessions | success, 95/95; failed review twice | midSwap not cleared; restart adoption; writes outside tx; then an outage signal read from stored state. Fixed by Claude passes. |
+| j-65001a | implement | 1d LeasePool from a test header alone | ~6 min, 1 session | success, 11/11; passed review | two [should]s (unsubscribe on close; listener throws reaching ESA), fixed by the orchestrator. |
+| j-c9899d | implement | 1b buildDelegate + result tools from headers | ~8 min, 1 session | success, 18/18; failed review 1 | schemas didn't refuse unknown keys (pi then widened a citation). Orchestrator fixed. |
+| j-8e556c, j-9a68c7 | implement | L1: 4 mod lib files, 2 jobs | ~30 min each (4 jobs sharing 2 slots), 1–2 sessions, ~730k prompt tokens for schemas | success, 35/35; failed review 1 | schemas looser than fleetd's zod (minLength, rounds, unsafe integers). Both jobs invented stand-in engine types (the types dir is gitignored, absent in worktrees). |
+| j-6ddef6, j-ebf596 | implement | 1a config half, monitor half | ~9 min each | success, 246 and 109 pass; monitor failed review 1 | a router report cleared a polled auth error; an early clear. Fixed by Claude. |
+| j-66a1af | implement | F2 unseen (store repo, handler, schema v4, wiring) | ~20 min, 3 sessions | success; passed review | edited one extra test file (an exact call table) and said so. |
+| j-9cd604 | implement | F3 send/list/read | in progress at handoff | asked a good question (protocol.ts wiring outside its brief) | |
+| j-d94e7c | — | cancelled: the orchestrator sent a garbled brief | — | — | orchestrator error |
+
+Assessment update (14:25): from typed stubs or a complete test header, the 27B reaches green in one session and its code reads cleanly; reviews still find about one real defect per job, now mostly security or consistency edges (a FIFO, unknown keys, a looser schema than the server's) rather than logic. Four jobs on two slots made each one ~3× slower. A job that needs to touch files outside its brief now asks (j-9cd604) or reports it (j-66a1af), which is the right behaviour.
 
 MCP / ESA notes so far:
 - `job_status` long-polls only 50 s. Every poll costs the orchestrator a full context resend. Waiting with a background shell loop on `<cwd>/.esa/jobs/<job>/result.json` works and costs nothing until it fires. A blocking `wait_jobs([ids])`, or a completion notification, would avoid the workaround.
