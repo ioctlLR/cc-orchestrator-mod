@@ -1,0 +1,8 @@
+{
+  "name": "cc-orchestrator-mod",
+  "private": true,
+  "workspaces": ["fleetd"],
+  "scripts": {
+    "postinstall": "node scripts/vendor-esa.mjs"
+  }
+}
