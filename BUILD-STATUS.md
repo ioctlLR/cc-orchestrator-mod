@@ -66,9 +66,9 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 4a | **done** (6caa136; final review: real order regression test) | tests 1, impl 1 | order-dependent cascade; a test contradicted its header (ruled for the header) |
 | 5a | **done** (34bc1ed) | tests 1; bash impl 2 (+ a data-flow ruling); evaluator impl 1 | tests: arithmetic bypass, grey key laundering, open `fleet_*`; bash: here-doc continuation, `time`, NUL, quoted subscripts; evaluator: `@`/`~`/`file://` paths, malformed search paths, glued git options, unparsable skipping grey |
 | 4c | **done** (5e485b2; final review: last-gate only on an open pipeline) | tests 1, impl 1 | card cancel left its spec running; async effect seam for 4d |
-| 4d | tests: 1 failed review, fixing | tests 1 | eight gaps vs DESIGN §4 (dep-failed rule, judge-card only on green, red integrate, failed effects, delta only after check-cards, ...) |
+| 4d | tests passed (f3c6742, try 3); implementing | tests 2 | eight gaps vs DESIGN §4; then a failed dep must escalate, not cancel |
 | 6c | **done** (117e820) | tests 1, impl 1 | acting identity untested; deps ownership; rulings: cancel/retry/answer permissions, status 24 h window |
-| wiring + e2e | tests writing | 0 | |
+| wiring + e2e | **done** (620ea78; final review: socket path length check) | tests 1, impl 1 | setup failure could hang the test; router-config edits silently ignored (now a restart warning) |
 | 6b | **done** (a8c89dc) | tests 1, impl 1 | 404 drain, idle connections; ruling: attachment bound to its uid (G9) |
 | 7b | **done** (1be38a7; final review: auth cleared only by the read kind that raised it) | tests 1, impl 1 | prototype keys, hostile body, stale config error |
 | 5c | **done** (fcb3715) | tests 1, impl 1 | non-atomic settle; approvals repo untested; ruling: replacements keyed by attempt |
