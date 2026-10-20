@@ -217,6 +217,18 @@ test('a non-socket fd throws with code ENOTSOCK', () => {
   }
 });
 
+test('peerCredFd refuses a fd that is not a whole number in [0, INT_MAX] without querying any fd', () => {
+  // A query would end in an errno code (ENOTSOCK, EBADF) or a result; a refusal has an ERR_ code.
+  // napi_get_value_int32 would have turned 3.5 into 3 and NaN, Infinity, 2**32, -0.5 into 0.
+  for (const fd of [3.5, NaN, Infinity, -Infinity, 2 ** 32, 2 ** 31, -0.5, -1]) {
+    assert.throws(() => peerCredFd(fd), { name: 'RangeError', code: 'ERR_OUT_OF_RANGE' }, `fd ${fd}`);
+  }
+  for (const fd of ['3', undefined, null, 3n, {}] as unknown as number[]) {
+    assert.throws(() => peerCredFd(fd), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' }, `fd ${String(fd)}`);
+  }
+  assert.throws(() => (peerCredFd as () => unknown)(), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' }, 'no argument');
+});
+
 const skipSecondUid = secondUidSkipReason();
 if (skipSecondUid) console.log(`skipping second-uid peer test: ${skipSecondUid}`);
 

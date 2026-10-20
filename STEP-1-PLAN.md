@@ -25,7 +25,7 @@ Scope: BUILD-PLAN.md step 1, items 1 to 7, as DESIGN.md §16 step 1 defines them
 
 ```
 fleetd/
-  package.json  tsconfig.json  .npmrc  binding.gyp
+  package.json  tsconfig.json  binding.gyp      (.npmrc is at the repo root, §1 As built)
   native/fleet_native.c            SO_PEERCRED addon (item 6a)
   src/
     main.ts                        daemon entry (fleetd)
@@ -68,7 +68,7 @@ fleetd/
 - **As built (2026-10-20 08:03 -05:00), replacing the symlink plan:** the repo root is an npm workspace (`package.json` `workspaces: ["fleetd"]`, `.npmrc` `nodedir=/usr`), so every dependency lands in the root `node_modules/`, and the root `postinstall` (`scripts/vendor-esa.mjs`) replaces `node_modules/external-subagents` with a copy of ESA's `package.json`, `dist/` and `test/fake-router.ts`. Why: ESA's sandbox mounts an empty tmpfs on HOME and ro-binds only the main checkout's root `node_modules` into a job's worktree (ESA `sandbox.dep_dirs`, user config only), so a symlink to `../external-subagents`, or a `fleetd/node_modules`, would be dead inside a local-model job. Install from the repo root: ESA's `npm run build`, then `npm install`; after an ESA change, `npm run esa:build` in `fleetd/` rebuilds and re-copies. `helpers/router-fake.ts` imports the fake router from `node_modules/external-subagents/test/fake-router.ts`, not by a path into `../external-subagents`.
 - Path dependency: `file:../../external-subagents` from `fleetd/` (repo `cc-orchestrator-mod/fleetd` → `src/external-subagents`); npm also installs ESA's own dependencies at the root. Order: `npm run esa:build` (or the same command by hand on a fresh clone), then `npm install`. The bins run through `tsx` in dev (`#!/usr/bin/env -S node --import tsx`); step 7's `fleet deploy` decides how a release runs them.
 - zod is proposed as the one other dependency (G1): config files and socket bodies are validated by schema, and the zod schemas are mechanical work for local models. ESA already depends on zod ^4, same major.
-- `binding.gyp` at the package root makes `npm install` build the addon with node-gyp; `.npmrc` holds `nodedir=/usr` so it builds offline against Debian's headers (this is also BUILD-PLAN step 0's "node-gyp with `--nodedir=/usr` offline" for our own addon). Item 6a decides whether to keep node-gyp or build with plain `cc` (§6).
+- `binding.gyp` at the package root makes `npm install` (run at the repo root, which builds the workspace) build the addon with node-gyp; the repo root's `.npmrc` holds `nodedir=/usr` so it builds offline against Debian's headers (this is also BUILD-PLAN step 0's "node-gyp with `--nodedir=/usr` offline" for our own addon). Item 6a decides whether to keep node-gyp or build with plain `cc` (§6): kept node-gyp (2026-10-20, SPIKE.md §8).
 
 **tsconfig.json** (ESA's settings, so the same `tsx`/strip-types rules hold):
 
@@ -669,7 +669,7 @@ Profiles: `scaffold` = Qwen3.8-Flash-Next (more context, one slot, slower to swa
 
 | Option | Shape | For | Against |
 |---|---|---|---|
-| A. N-API addon, node-gyp | `binding.gyp` + `native/fleet_native.c` (pure C, `#include <node_api.h>`), built by `npm install` with `nodedir=/usr` in `.npmrc` | the standard path; ABI-stable across Node versions (N-API); offline against Debian's headers; the same mechanism step 2's bootstrap checks for other projects | needs python3, make and a compiler on the build host |
+| A. N-API addon, node-gyp | `binding.gyp` + `native/fleet_native.c` (pure C, `#include <node_api.h>`), built by `npm install` with `nodedir=/usr` in the root `.npmrc` | the standard path; N-API source-stable across Node versions, but Debian's `common.gypi` links `-lnode` (`libnode.so.127`), so the built `.node` needs a rebuild per Node major; offline against Debian's headers; the same mechanism step 2's bootstrap checks for other projects | needs python3, make and a compiler on the build host |
 | B. N-API addon, plain `cc` | `cc -shared -fPIC -O2 -I/usr/include/node native/fleet_native.c -o build/fleet_native.node` from an npm script | no python or gyp; one line | non-standard; flags by hand |
 | C. Helper process per connection | spawn `python3 -c 'import socket,struct; s=socket.socket(fileno=3); print(struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)))'` with the socket fd as stdio 3 | no compiled code | ~20–40 ms and a process per acting call; a Python runtime as a security dependency |
 | D. An npm package (`unix-socket-credentials` and similar) | a dependency | none written | unmaintained, still node-gyp, a third-party native module in fleetd's trust base |
@@ -679,7 +679,7 @@ Recommended: **A**, with B as the fallback if node-gyp misbehaves; C only if no 
 **The addon** exports one function, `peerCred(fd: number): { pid, uid, gid }`, which calls `getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &ucred, &len)` and throws a JS `Error` with `code` set to the errno name (`ENOTSOCK`, `EBADF`, ...) on failure. About 40 lines. `src/socket/peer.ts` gets the fd of an accepted connection from `socket._handle.fd` (undocumented, present on Unix `Pipe` handles), checks it is an integer ≥ 0, and calls the addon. `flock` is not in the addon unless item 1b's lock tests fail (§1).
 
 **The step 0 check** (BUILD-PLAN step 0 "`SO_PEERCRED` through a native addon in Node 22"; record in SPIKE.md and DESIGN.md §13):
-1. `npm install` in `fleetd/` builds the addon offline with `nodedir=/usr` (no download from nodejs.org: run with the network namespace cut, e.g. `unshare -rn npm run native`, and confirm it succeeds).
+1. `npm install` at the repo root (the workspace) builds the addon offline with `nodedir=/usr` (no download from nodejs.org: run with the network namespace cut, e.g. `unshare -rn npm run native`, and confirm it succeeds).
 2. On Node 22.22.1, an `http.Server` listening on a Unix socket gives an accepted connection whose `socket._handle.fd` is a real fd, and `peerCred` on it returns the client's pid, uid and gid (client: a spawned `node -e` doing `http.request({ socketPath })`).
 3. Credentials are those at `connect()`: a client that connects, then changes nothing, keeps its values across two requests on one keep-alive connection.
 4. Second uid without root: the client run through `unshare --user --map-root-user --map-auto setpriv --reuid=1 --regid=1 --clear-groups` is reported with the outer uid from its `uid_map` (expected 100000), not 1000.

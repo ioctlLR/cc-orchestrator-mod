@@ -724,6 +724,11 @@ Measured on Claude Code 2.1.295 to 2.1.302 (SPIKE.md, whose §7 holds the 2026-1
 
 Sandbox (2026-10-09, SPIKE.md §5): bubblewrap 0.11.1 runs under this distribution's AppArmor profile although unprivileged user namespaces are restricted; with the repo's git dir mounted read-only, `git status`, `diff` and `log` work and `git update-ref` fails.
 
+fleetd's socket (2026-10-20, SPIKE.md §8):
+
+- `SO_PEERCRED` works on Node 22.22.1 through fleetd's pure-C N-API addon. An `http.Server` connection on a Unix socket has a real `socket._handle.fd`, and the credentials are those at `connect()`, the same across keep-alive. A peer in a user namespace is reported with its outer uid.
+- The addon builds offline with `nodedir=/usr` (root `.npmrc`) during `npm install` at the repo root, or with `npm run native` in `fleetd/`. Debian's `common.gypi` links it against `libnode.so.127`, so it needs a rebuild whenever Debian's Node changes major, N-API notwithstanding.
+
 Interactive sessions and Remote Control (2.1.302, 2026-10-17; logs under `~/.cache/fleet/spike/`):
 
 - The `claude remote-control` daemon cannot be driven from outside `claude`: it opens no local socket or port, takes its work from a server-side queue (poll, ack, heartbeat), reads a consent y/n at every launch, and its stdin is a keyboard UI. The server picks its spawned sessions' model and a cloud-container prompt that is wrong for a session on this machine. Driving its queue from fleetd would mean a non-Claude-Code client holding session credentials, which the subscription working rule excludes; drive `claude` itself instead.

@@ -103,6 +103,21 @@ S4, also on 2026-10-17: the launch fleetd would do itself, with no cc-gui-mod. L
 11. **Typing into the TUI over a raw PTY doesn't submit.** Text written to the PTY reached the composer, but neither `\r` nor `\n` sent it, and the text sat there. cc-gui-mod's host has the timing for this; the design doesn't need it, because the first prompt is an argument and everything after it goes through the socket.
 12. **`-p` silently ignores `--remote-control`.** `claude -p --remote-control <name> "…"` exited 0 with the answer, and its debug log has no bridge lines. Issue chats must be interactive sessions.
 
+## 8. `SO_PEERCRED` through a native addon (2026-10-20, Node 22.22.1)
+
+BUILD-PLAN step 0's check, as STEP-1-PLAN §6 items 1 to 4 (item 6a). The addon is `fleetd/native/fleet_native.c`, pure C on `node_api.h` with one export, `peerCred(fd)` → `{ pid, uid, gid }`, built by `fleetd/binding.gyp` (option A). `fleetd/src/socket/peer.ts` loads it and reads the fd from `socket._handle.fd`. The checks are `fleetd/test/socket/peer.test.ts`, 6 of 6 passing. Toolchain: Debian `/usr/bin/node` v22.22.1, `/usr/bin/node-gyp` (Debian's package), npm 9.2.0, glibc 2.43.
+
+1. **The build works offline.** `unshare -rn npm run native` in `fleetd/` built the addon (only `lo` in the namespace, and a `https.get` from inside failed with `EAI_AGAIN`). `unshare -rn npm install --offline --no-audit --no-fund` at the repo root rebuilt it too: npm adds the implicit `install: node-gyp rebuild` for a workspace that has a `binding.gyp`, and picks up `nodedir=/usr` from the root `.npmrc`. Nothing was downloaded. The headers come from `/usr/include/node` and the gyp files from `/usr/share/nodejs/node-gyp`. The lockfile gains `"hasInstallScript": true` on `fleetd`.
+2. **An `http.Server` connection has a real fd.** On a Unix socket, the accepted connection's `socket._handle.fd` is an integer ≥ 0 both at `server.on('connection')` and in the request handler. `peerCred` returns the spawned `node -e` client's pid (not the server's), with the test's own uid and gid. No `pauseOnConnect` fallback is needed.
+3. **Credentials are per connection.** Two requests on one keep-alive connection (`connections` counted 1) gave the same `{ pid, uid, gid }` at both requests and at `connection`.
+4. **A second uid shows up as its outer uid.** A client run through `unshare --user --map-root-user --map-auto setpriv --reuid=1 --regid=1 --clear-groups` ran as inner uid 1 and was reported as uid 100000, gid 100000. That matches its `/proc/<pid>/uid_map` and `gid_map`, not 1000.
+
+Also seen:
+
+- A file fd throws an `Error` with `code: 'ENOTSOCK'` (from `strerrorname_np`). `peerCred` refuses a socket with no `_handle`, no `fd`, `fd: -1` or a non-integer fd with an error that names the fd, so it never reaches the addon. The addon itself takes only a whole number from 0 to `INT_MAX`. Anything else is refused before any `getsockopt` (`RangeError ERR_OUT_OF_RANGE`, or `TypeError ERR_INVALID_ARG_TYPE` for a non-number), because `napi_get_value_int32` would have truncated 3.5 to fd 3 and NaN, Infinity or 2³² to fd 0.
+- **The addon links against Debian's shared `libnode.so.127`.** Debian's `common.gypi` adds `-lnode`. N-API keeps the source portable, but the built `.node` is tied to that soname, so it has to be rebuilt when Debian's Node changes major (an `npm install` or `npm run native` does it).
+- `~/.cache/node-gyp/26.7.0` exists on this host from other work. With `nodedir=/usr` the build doesn't read it.
+
 ## Design changes that follow
 
-See DESIGN.md §2, §6, §11, §11a, §13; for §6 of this file, DESIGN.md §4 (stop sequence), §5 (hold), §6 and §11a (no `--bare`, wire hook), §7 (no autocompact). For §7, DESIGN.md §9 (issue chats), §11a (their launch) and §13.
+See DESIGN.md §2, §6, §11, §11a, §13; for §6 of this file, DESIGN.md §4 (stop sequence), §5 (hold), §6 and §11a (no `--bare`, wire hook), §7 (no autocompact). For §7, DESIGN.md §9 (issue chats), §11a (their launch) and §13. For §8, DESIGN.md §13.
