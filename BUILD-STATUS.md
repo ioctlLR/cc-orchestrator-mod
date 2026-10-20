@@ -2,7 +2,7 @@
 
 ## For humans
 
-What changed: 2026-10-20 12:02 -05:00. Handoff to a new session. Step 1 (fleetd core) is built on `build/step-1` (2360 tests pass, types clean). Step 2 has started on `build/step-2`: its first test-writers were running when the session was paused at your request.
+What changed: 2026-10-20 12:35 -05:00. Resumed at your go-ahead. Step 2's first group of tests (0a–0e, 2a, 3a, 8a) and 9a's data are in test review; step 4's first test-writers (4a, L1) have started.
 Human section checked: 2026-10-20 12:02 -05:00
 
 **Read this first**
@@ -55,7 +55,13 @@ STEP-2-PLAN.md §3 0f has the detail. Building uses the stopgaps the plan names.
 
 ## Agent detail
 
-### Handoff (2026-10-20 12:02 -05:00): read this first
+### Resumed (2026-10-20 12:35 -05:00)
+
+- Go-ahead given; the handoff below is being worked through. 3a's tests moved to `fleetd/test/egress/` (untracked, plain `mv`). 9a's files taken from `esa/j-3f153c` by path (`config.example/`, `fleetd/test/fixtures/config/stack/`, `fleetd/test/templates/stack.test.ts`; 10/10 pass); the job's worktree and branch are removed.
+- Schema numbers (ruling): 0b owns version 2 (`effects`). 0e uses v1's existing `artifacts` table and needs no migration (one row per (task, name) is enforced in code, in one tx); if a unique index proves necessary it joins 0b's v2 after 0b lands. STEP-4 F1/F2 (wakes, seen cursors) take version 3. 0b's and 0e's implementers do not run at the same time on `src/store/`.
+- Waiting script recreated in this session's scratchpad (`esa-wait <job>...`).
+
+### Handoff (2026-10-20 12:02 -05:00)
 
 - Branch `build/step-2` (from `build/step-1`, last commit c35fdbd). The owner said "hold" at 12:00: get a go-ahead before resuming.
 - In flight when the previous session ended (their reports reached the old session, not you):
