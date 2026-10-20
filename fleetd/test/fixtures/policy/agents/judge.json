@@ -1,0 +1,10 @@
+{
+  "name": "judge",
+  "model": "opus",
+  "system_prompt_file": "prompts/judge.md",
+  "tools": ["Read", "Grep", "Glob"],
+  "mcp": [],
+  "skills": [],
+  "git": true,
+  "scope": "project"
+}

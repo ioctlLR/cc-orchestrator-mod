@@ -1,0 +1,10 @@
+{
+  "name": "diag",
+  "model": "sonnet",
+  "system_prompt_file": "prompts/diag.md",
+  "tools": ["Read", "Grep", "Glob", "Bash"],
+  "diagnostics": true,
+  "mcp": [],
+  "skills": [],
+  "scope": "global"
+}

@@ -1,0 +1,11 @@
+{
+  "name": "implementer",
+  "profile": "implement",
+  "system_prompt_file": "prompts/implementer.md",
+  "tools": ["read", "write", "edit", "grep", "find", "ls", "bash"],
+  "home_binds": [{ "path": ".cache/uv", "writable": true }, { "path": "~/.cargo/bin" }],
+  "mcp": [],
+  "skills": [],
+  "scope": "project",
+  "grey": ["Bash:npm publish", "Bash:git push"]
+}
