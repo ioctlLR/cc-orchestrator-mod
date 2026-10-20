@@ -36,7 +36,7 @@ Human section checked: 2026-10-20 08:04 -05:00
 
 Per sub-item of STEP-1-PLAN.md §3: plan subagent if needed → test-writer → test review → implementer → implementation review → orchestrator's final-diff review → commit.
 
-- **Commits:** one per scaffold or plan, one per passed review (tests, then implementation), one after the orchestrator's final review. Tests and implementation each start from a clean tree. Parallel sub-items share the checkout and touch disjoint files; the orchestrator commits each by path (`git add <paths>`), never `git add -A`.
+- **Commits:** one per scaffold or plan, one per passed review (tests, then implementation), one after the orchestrator's final review. Tests and implementation each start from a clean tree. Parallel sub-items share the checkout and touch disjoint files; the orchestrator commits each by path (`git add <paths>`), never `git add -A` or `git commit -a` (other writers share the tree).
 - **Try:** one fix plus one review. Tests and implementation each get 3 tries. After the 3rd failed review, a Fable subagent (`model: fable`) judges and proposes a fix; then exactly one more fix and review. If it still fails, that is a block: record every detail here and stop for the owner.
 - **Final review:** the orchestrator may send back once (one fix plus one normal review). Comment/doc cleanup and one-line fixes the orchestrator does itself.
 - **Reviewers** are fresh subagents that did not write the code.
@@ -57,10 +57,11 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 1a | **done** (a7a0cd0) | tests 1, impl 1 | logger could throw; double close; fixed |
 | 1b | **done** (0219300; final review: no changes) | tests 1, impl 1 | chmodded socket dirs it didn't create, fixed |
 | 2a | **done** (52c8a72; final review: shared ThinkingLevel, exact drift check) | tests 1, impl 1 | home_binds accepted whole-home paths, fixed |
-| 7a | tests: 1 failed review, fixing | tests 1 | first-run config dir; key-in-env unasserted |
-| 3b | tests in review | 0 | |
-| 5a | tests in review (739) | 0 | |
-| 5b | tests passed (bbd323c, try 2); impl (local) in review | tests 1 | |
+| 7a | **done** (f68ca31; final review: no changes, a gate note for 7b) | tests 1, impl 1 | endless stdin hung; malformed key could leak via a header error; fixed |
+| 3b | tests passed (1153cd6, try 2); core by Claude, 11 repos on 4 local jobs | tests 1 | |
+| 2b, 4a, 4b | tests: 2b writing, 4a and 4b in review | 0 | |
+| 5a | tests: 1 failed review, re-review (840) | tests 1 | arithmetic-expansion bypass; grey scope-key laundering; open `fleet_*` prefix |
+| 5b | **done** (013e892; final review: missing artifact dir, trailing slash) | tests 1, impl 0 | |
 | 3a | **done** (3dc08ef; final review: no changes) | tests 1, impl 1 | `asks.scope` missed `type`, fixed |
 | 6a | **done** (e749d3c; final review: no changes) | impl 2 | addon truncated non-integer fds, fixed |
 | 7b | fixtures committed (22cdb24) | — | scaffold |
@@ -77,7 +78,7 @@ Ignore j-7c68d7's speed: the GPU was shared with another 100k+ session at the ti
 | j-1de104 | scaffold | 1a utils (57 lines) | ~2 min | success; failed review try 1 | Logger could throw; double fd close on a failed close. The brief didn't ask for either, so mostly a brief gap. |
 | j-ac44b1 | implement | 2a types + zod schemas (438 lines) | ~7 min, 2 sessions (relayed) | success, 110/110; failed review try 1 | `home_binds` accepted `~/`, `.` (whole home): model, a security edge the tests didn't pin. Type drift check one-directional. |
 | j-e40fd4 | implement | 2a fix (from a temp `wip/` commit) | ~3 min | success; passed review | Drift check still missed optional-only fields (fixed in final review). |
-| j-6e3a2a | implement | 5b citations (168 lines) | ~4.5 min, ran alongside j-e40fd4 (2 slots) | success, 24/24 | (review pending) |
+| j-6e3a2a | implement | 5b citations (168 lines) | ~4.5 min, ran alongside j-e40fd4 (2 slots) | success, 24/24; passed review first time | Edge cases only (missing artifact dir threw; trailing slash), fixed in final review. |
 
 MCP / ESA notes so far:
 - `job_status` long-polls only 50 s. Every poll costs the orchestrator a full context resend. Waiting with a background shell loop on `<cwd>/.esa/jobs/<job>/result.json` works and costs nothing until it fires. A blocking `wait_jobs([ids])`, or a completion notification, would avoid the workaround.
