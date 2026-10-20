@@ -1,0 +1,11 @@
+{
+  "name": "fact-gatherer",
+  "model": "opus",
+  "system_prompt_file": "prompts/fact-gatherer.md",
+  "tools": ["Read", "Grep", "Glob"],
+  "mcp": [],
+  "skills": [],
+  "effort": "high",
+  "git": true,
+  "scope": "project"
+}

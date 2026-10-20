@@ -1,0 +1,10 @@
+{
+  "name": "linear",
+  "input": "brief",
+  "workspace": "git",
+  "nodes": [
+    { "id": "a", "function": "produce", "by": "implementer", "in": ["brief"], "out": ["a-notes"] },
+    { "id": "b", "function": "produce", "by": "implementer", "in": ["a-notes"], "out": ["b-notes"] },
+    { "id": "c", "function": "act", "by": "script:noop", "in": ["b-notes"] }
+  ]
+}

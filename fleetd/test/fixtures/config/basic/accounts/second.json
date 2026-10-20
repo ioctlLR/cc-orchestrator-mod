@@ -1,0 +1,12 @@
+{
+  "names": ["Sam"],
+  "wait_class": "urgent",
+  "config_dir": "~/logins/second",
+  "neutral_cwd": "~/neutral/second",
+  "issue_chats": { "max_open": 2, "idle_s": 7200 },
+  "anthropic": {
+    "rate": {},
+    "budget": { "windows": [{ "span_s": 18000, "weighted_tokens": 1000000 }] },
+    "pacing": { "base_ms": 0, "max_ms": 30000 }
+  }
+}

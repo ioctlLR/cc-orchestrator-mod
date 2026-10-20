@@ -1,0 +1,7 @@
+{
+  "seq_max_len": 4,
+  "seq_repeats": 3,
+  "error_streak": 4,
+  "no_progress_ms": 600000,
+  "ngram": { "min_output_tokens": 16000, "n": 8, "window": 2000, "threshold": 0.5 }
+}

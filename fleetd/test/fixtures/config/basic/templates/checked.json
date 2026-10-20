@@ -1,0 +1,11 @@
+{
+  "name": "checked",
+  "input": "brief",
+  "workspace": "git",
+  "rounds": { "test": 2 },
+  "nodes": [
+    { "id": "draft", "function": "produce", "by": "implementer", "in": ["brief"], "out": ["draft"] },
+    { "id": "check", "function": "check", "by": "judge", "in": ["draft"], "commit": true,
+      "send_back": ["draft"], "rounds": "test" }
+  ]
+}

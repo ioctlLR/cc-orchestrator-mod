@@ -1,0 +1,12 @@
+{
+  "target": "main",
+  "unit_test": "npm test",
+  "ecosystems": ["npm"],
+  "inputs": ["package.json", "package-lock.json"],
+  "build_scripts": ["esbuild"],
+  "network_exceptions": [{ "package": "puppeteer", "hosts": ["storage.googleapis.com"] }],
+  "land": "pr",
+  "remote": "origin",
+  "ci_checks": ["test"],
+  "approval": "report"
+}

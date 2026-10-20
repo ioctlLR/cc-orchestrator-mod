@@ -1,0 +1,29 @@
+{
+  "ask_issue_after_ms": 3600000,
+  "attachment_expiry_polls": 3,
+  "poll_interval_ms": 5000,
+  "stop_ignored_denies": 3,
+  "defaults": {
+    "max_attempts": 2,
+    "rounds": { "test": 3, "review": 3, "qa": 2 },
+    "active_ms": 2700000,
+    "priority": 0
+  },
+  "retention_days": 30,
+  "stale_days": 14,
+  "haiku": { "input_tokens": 8000 },
+  "citation_header_words": 40,
+  "swap_quantum_ms": 600000,
+  "yield_min_hold_ms": 120000,
+  "wait_classes": {
+    "urgent": { "max_wait_ms": 300000 },
+    "patient": { "max_wait_ms": 1800000 }
+  },
+  "parcel_caps": { "total_bytes": 104857600, "file_bytes": 52428800, "items": 100 },
+  "token_expiry_warn_days": 30,
+  "min_release_age_days": 7,
+  "executable_config": [
+    ".claude/", ".mcp.json", "CLAUDE.md", ".envrc", ".vscode/", ".cargo/config.toml", ".npmrc",
+    "uv.toml", "pnpm-workspace.yaml", ".esa/config.json", ".github/workflows/", ".husky/"
+  ]
+}

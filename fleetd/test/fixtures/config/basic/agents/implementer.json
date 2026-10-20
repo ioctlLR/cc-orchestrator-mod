@@ -1,0 +1,14 @@
+{
+  "name": "implementer",
+  "profile": "implement",
+  "system_prompt_file": "prompts/implementer.md",
+  "tools": ["read", "bash", "edit", "write", "grep", "find", "ls"],
+  "diagnostics": true,
+  "home_binds": [{ "path": ".cache/uv" }, { "path": "~/.cargo/bin", "writable": false }],
+  "mcp": [],
+  "skills": [],
+  "active_ms": 2700000,
+  "max_questions": 2,
+  "scope": "project",
+  "grey": ["Bash:npm publish", "Bash:git push"]
+}

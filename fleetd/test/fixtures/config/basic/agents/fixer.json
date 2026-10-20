@@ -1,0 +1,9 @@
+{
+  "name": "fixer",
+  "profile": "fix",
+  "system_prompt_file": "prompts/fixer.md",
+  "tools": ["read", "bash", "edit", "write", "grep", "find", "ls"],
+  "mcp": [],
+  "skills": [],
+  "scope": "project"
+}

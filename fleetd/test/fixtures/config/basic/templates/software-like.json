@@ -1,0 +1,19 @@
+{
+  "name": "software-like",
+  "input": "card",
+  "workspace": "git",
+  "parent": { "template": "spec-like", "spawn_node": "spawn-cards" },
+  "nodes": [
+    { "id": "facts", "function": "produce", "by": "fact-gatherer", "in": ["card"], "out": ["fact-sheet"] },
+    { "id": "tests", "function": "produce", "by": "test-writer", "in": ["card", "fact-sheet"] },
+    { "id": "judge-tests", "function": "check", "by": "judge", "commit": true,
+      "send_back": ["tests", "facts"], "rounds": "test" },
+    { "id": "implement", "function": "produce", "by": "implementer", "in": ["card", "fact-sheet"] },
+    { "id": "review", "function": "check", "by": "reviewer", "send_back": ["fix"], "rounds": "review" },
+    { "id": "fix", "function": "revise", "by": "fixer", "returns_to": "review" },
+    { "id": "pre-judge", "function": "check", "by": "script:test", "send_back": ["fix"], "rounds": "review" },
+    { "id": "judge-card", "function": "check", "by": "judge", "commit": true,
+      "send_back": ["fix"], "rounds": "review" },
+    { "id": "integrate", "function": "act", "by": "script:integrate", "on_conflict": "fix" }
+  ]
+}

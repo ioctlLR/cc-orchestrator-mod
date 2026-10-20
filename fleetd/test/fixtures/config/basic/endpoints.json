@@ -1,0 +1,22 @@
+{
+  "llama-router": {
+    "backend": "esa",
+    "base_url": "http://127.0.0.1:11434",
+    "models": {
+      "Qwen3.8-Flash-Next": { "max_parallel": 1, "max_total": 4, "speed_class": "fast", "quality_class": "high" },
+      "Qwen3.6-35B-A3B": { "max_total": 6, "speed_class": "fastest", "quality_class": "medium" },
+      "Qwen3.8-27B": { "max_parallel": 1, "max_total": 4, "speed_class": "medium", "quality_class": "medium", "vision": { "min_px": 64 } }
+    },
+    "monitor": { "router_poll_ms": 15000, "status_poll_ms": 5000, "down_after": 2 }
+  },
+  "anthropic": {
+    "backend": "claude",
+    "auth": "oauth-token",
+    "models": {
+      "opus": { "token_weight": 5 },
+      "fable": { "token_weight": 5 },
+      "sonnet": { "token_weight": 1 },
+      "haiku": { "token_weight": 0.2 }
+    }
+  }
+}
