@@ -11,6 +11,18 @@
 // - swapStart returns the swap id; swapEnd sets ended_at; openSwaps(e) lists that endpoint's
 //   swaps with ended_at null, ordered by started_at, then id.
 // - setModelStats merges the given fields into the model's row (creating it), updated_at = now.
+// - Step 2 sub-item 0c (STEP-2-PLAN §3 "0c"; DESIGN §5 "Swap log": the attempts held and waiting):
+//   a swap row is opened at the first loading poll, before the loaded model is known, and the
+//   scheduler fills its lists. So: NewSwap.model_loaded and SwapRow.model_loaded are string | null
+//   (null while open). swapEnd(id, at, fill?) with fill { model_left, model_loaded } also sets
+//   those two columns (without fill they are left as they are; the unknown/already-ended throws
+//   stand either way). setSwapAttempts(id, held, waiting) replaces both JSON lists (not a merge),
+//   on any existing row, open or ended; it throws on an unknown swap; openSwaps returns them
+//   parsed.
+// - Ruled 2026-10-20 at the 0c test review (overturning step 1 7b's "no row on a failed load"):
+//   a failed load ENDS its row, which is never deleted: ended_at set, model_loaded left null.
+//   There is no swapDrop; a swap row is never removed. An ended row with model_loaded null is a
+//   failed load, and setSwapAttempts on it still works.
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -116,6 +128,83 @@ describe('endpoints swap log', () => {
     assert.throws(() => store.endpoints.swapEnd(s, T0 + 9), /already ended/);
     const row = store.db.prepare('SELECT ended_at FROM swaps WHERE id = ?').get(s) as { ended_at: number };
     assert.equal(row.ended_at, T0 + 5);
+  });
+});
+
+describe('endpoints swap log: open rows and the scheduler\'s lists (0c)', () => {
+  const E = 'llama-router';
+  const raw = (id: number) => store.db.prepare('SELECT * FROM swaps WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+
+  it('swapStart with model_loaded null opens a row; swapEnd with a fill sets model_left and model_loaded', () => {
+    const id = store.endpoints.swapStart({ endpoint: E, gpu: '0', model_left: 'flash-next', model_loaded: null, at: T0 + 1 });
+    const [open] = store.endpoints.openSwaps(E);
+    assert.ok(open);
+    assert.equal(open.id, id);
+    assert.equal(open.model_loaded, null);
+    assert.equal(open.model_left, 'flash-next');
+    assert.deepEqual(open.held, []);
+    assert.deepEqual(open.waiting, []);
+    store.endpoints.swapEnd(id, T0 + 9_000, { model_left: null, model_loaded: 'coder' });
+    assert.deepEqual(store.endpoints.openSwaps(E), []);
+    const r = raw(id);
+    assert.equal(r?.model_loaded, 'coder');
+    assert.equal(r?.model_left, null);
+    assert.equal(r?.ended_at, T0 + 9_000);
+  });
+
+  it('swapEnd without a fill leaves model_left and model_loaded as they were', () => {
+    const id = store.endpoints.swapStart({ endpoint: E, gpu: '0', model_left: 'a', model_loaded: 'b', at: T0 });
+    store.endpoints.swapEnd(id, T0 + 5);
+    assert.equal(raw(id)?.model_left, 'a');
+    assert.equal(raw(id)?.model_loaded, 'b');
+  });
+
+  it('swapEnd with a fill still throws on an unknown swap and on an ended one, changing nothing', () => {
+    const id = store.endpoints.swapStart({ endpoint: E, gpu: '0', model_left: null, model_loaded: null, at: T0 });
+    assert.throws(() => store.endpoints.swapEnd(id + 100, T0 + 1, { model_left: null, model_loaded: 'x' }), /unknown swap/);
+    store.endpoints.swapEnd(id, T0 + 5, { model_left: null, model_loaded: 'x' });
+    assert.throws(() => store.endpoints.swapEnd(id, T0 + 9, { model_left: 'y', model_loaded: 'z' }), /already ended/);
+    assert.equal(raw(id)?.model_loaded, 'x');
+    assert.equal(raw(id)?.model_left, null);
+    assert.equal(raw(id)?.ended_at, T0 + 5);
+  });
+
+  it('a failed load: an open row ended with no fill keeps model_loaded null, stays in the table, and takes setSwapAttempts', () => {
+    const id = store.endpoints.swapStart({ endpoint: E, gpu: '0', model_left: 'a', model_loaded: null, at: T0 });
+    store.endpoints.setSwapAttempts(id, [1], [2]);
+    store.endpoints.swapEnd(id, T0 + 4_000);
+    assert.deepEqual(store.endpoints.openSwaps(E), []);
+    const r = raw(id);
+    assert.ok(r, 'never deleted');
+    assert.equal(r.ended_at, T0 + 4_000);
+    assert.equal(r.model_loaded, null);
+    assert.equal(r.held, '[1]');
+    assert.equal(r.waiting, '[2]');
+    store.endpoints.setSwapAttempts(id, [1, 3], []);
+    assert.deepEqual(JSON.parse(raw(id)?.held as string), [1, 3]);
+    assert.equal(raw(id)?.waiting, '[]');
+    assert.equal(raw(id)?.ended_at, T0 + 4_000);
+  });
+
+  it('setSwapAttempts replaces both lists (not a merge), stored as JSON and read back parsed', () => {
+    const id = store.endpoints.swapStart({ endpoint: E, gpu: '0', model_left: null, model_loaded: null, at: T0 });
+    store.endpoints.setSwapAttempts(id, [1, 2], [3]);
+    assert.deepEqual(store.endpoints.openSwaps(E)[0]?.held, [1, 2]);
+    assert.deepEqual(store.endpoints.openSwaps(E)[0]?.waiting, [3]);
+    store.endpoints.setSwapAttempts(id, [4], []);
+    assert.deepEqual(store.endpoints.openSwaps(E)[0]?.held, [4]);
+    assert.deepEqual(store.endpoints.openSwaps(E)[0]?.waiting, []);
+    assert.equal(raw(id)?.held, '[4]');
+    assert.equal(raw(id)?.waiting, '[]');
+  });
+
+  it('setSwapAttempts works on an ended row too; throws on an unknown swap', () => {
+    const id = store.endpoints.swapStart({ endpoint: E, gpu: '0', model_left: null, model_loaded: 'b', at: T0 });
+    store.endpoints.swapEnd(id, T0 + 1);
+    store.endpoints.setSwapAttempts(id, [9], [10]);
+    assert.equal(raw(id)?.held, '[9]');
+    assert.equal(raw(id)?.waiting, '[10]');
+    assert.throws(() => store.endpoints.setSwapAttempts(id + 100, [], []), /unknown swap/);
   });
 });
 
