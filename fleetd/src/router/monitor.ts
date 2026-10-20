@@ -96,6 +96,8 @@ export class RouterMonitor extends EventEmitter<{ change: [EndpointView]; health
   #anySuccess = false;
   #configError: Extract<EndpointHealth, { state: 'config_error' }> | null = null;
   #authKind: ReadKind | null = null;
+  /** The read kinds that must each succeed once before a job-reported auth clears (all three, at first). */
+  #jobAuth: Set<ReadKind> | null = null;
   readonly #fails: Record<ReadKind, number> = { router: 0, status: 0, models: 0 };
   readonly #lastFail: Partial<Record<ReadKind, Failure>> = {};
   #seq = 0;
@@ -152,6 +154,36 @@ export class RouterMonitor extends EventEmitter<{ change: [EndpointView]; health
       models: this.#models,
       observedAt: this.#observedAt,
     };
+  }
+
+  /** True exactly when the health is 'up': local launches are allowed only then (DESIGN §5 "Endpoint outage"). */
+  canLaunch(): boolean {
+    return this.#health.state === 'up';
+  }
+
+  /**
+   * Told by ESA (1c) of a local job's ending: an 'auth' report is a config_error at once, a 'router' report
+   * counts as a failed poll of every read kind, and a 'harness' one is not an endpoint fault. A report makes
+   * no router read and arms no timer: polling keeps its normal cadence (§5).
+   */
+  reportJobError(e: { class: 'router' | 'auth' | 'harness'; message: string }): void {
+    if (e.class === 'harness') return;
+    const k = readRouterKey(this.#keyFile);
+    if (e.class === 'auth') {
+      // With the key file missing or wrong-moded the key gate's error stands: the next poll would restore it.
+      if (!k.ok) return;
+      this.#configError = {
+        state: 'config_error',
+        reason: 'auth',
+        message: `llama-router rejected the key in ${this.#keyFile}; run: fleet router-key set ${this.#keyFile}, then restart fleetd`,
+      };
+      this.#authKind = null;
+      this.#jobAuth = new Set<ReadKind>(['router', 'status', 'models']);
+    } else {
+      // Counted only: a job's router failure is no evidence about the key, so it never clears an auth error.
+      for (const kind of ['router', 'status', 'models'] as const) this.#countFail(kind, 'unreachable', redact(e.message, k.ok ? k.key : null));
+    }
+    this.#safely('health assessment', () => this.#assess());
   }
 
   #monitorConfig(): typeof DEFAULTS {
@@ -227,7 +259,10 @@ export class RouterMonitor extends EventEmitter<{ change: [EndpointView]; health
   async #guarded(kind: 'router' | 'status', reads: (key: string) => Promise<void>): Promise<void> {
     const k = readRouterKey(this.#keyFile);
     if (!k.ok) {
+      // The key-file error replaces any auth error, job-reported or polled, and its clearing rules with it.
       this.#configError = { state: 'config_error', reason: k.reason, message: k.message };
+      this.#authKind = null;
+      this.#jobAuth = null;
     } else {
       if (this.#configError && this.#configError.reason !== 'auth') this.#configError = null;
       try {
@@ -273,12 +308,24 @@ export class RouterMonitor extends EventEmitter<{ change: [EndpointView]; health
   #succeeded(kind: ReadKind): void {
     this.#fails[kind] = 0;
     this.#anySuccess = true;
+    if (this.#jobAuth) {
+      // A job-reported auth clears only once every read kind has succeeded since the report.
+      this.#jobAuth.delete(kind);
+      if (this.#jobAuth.size === 0) {
+        this.#jobAuth = null;
+        this.#configError = null;
+        this.#authKind = null;
+      }
+      return;
+    }
     this.#clearAuth(kind);
   }
 
   /** An auth error is cleared only by the read kind that raised it: a key lacking scope for /router
-   * (403 insufficient_scope) must not be cleared by a /v1/models success in the same poll. */
+   * (403 insufficient_scope) must not be cleared by a /v1/models success in the same poll. A job-reported
+   * auth is cleared by #succeeded once all three kinds have succeeded, not by one kind. */
   #clearAuth(kind: ReadKind): void {
+    if (this.#jobAuth) return;
     if (this.#configError?.reason === 'auth' && this.#authKind === kind) {
       this.#configError = null;
       this.#authKind = null;
@@ -291,9 +338,11 @@ export class RouterMonitor extends EventEmitter<{ change: [EndpointView]; health
       this.#configError = {
         state: 'config_error',
         reason: 'auth',
-        message: `llama-router rejected the key in ${this.#keyFile}${status}; put a client key there with: fleet router-key set`,
+        message: `llama-router rejected the key in ${this.#keyFile}${status}; run: fleet router-key set ${this.#keyFile}, then restart fleetd`,
       };
       this.#authKind = kind;
+      // While a job-reported auth is pending, this kind must succeed again before it clears.
+      this.#jobAuth?.add(kind);
       return;
     }
     const reason: DownReason = error instanceof RouterError && error.status !== undefined ? 'bad_response' : 'unreachable';
@@ -303,6 +352,11 @@ export class RouterMonitor extends EventEmitter<{ change: [EndpointView]; health
   /** A failure that is not an auth error: counts toward down_after, and a key the router rejected is no longer the cause. */
   #failedWith(kind: ReadKind, reason: DownReason, message: string): void {
     this.#clearAuth(kind);
+    this.#countFail(kind, reason, message);
+  }
+
+  /** One failure of a read kind toward down_after. */
+  #countFail(kind: ReadKind, reason: DownReason, message: string): void {
     this.#fails[kind] += 1;
     this.#lastFail[kind] = { reason, message, seq: ++this.#seq };
   }

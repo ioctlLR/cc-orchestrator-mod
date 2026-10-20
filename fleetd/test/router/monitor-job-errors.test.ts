@@ -62,10 +62,12 @@ class StubReads {
   error: Error | null = null;
   /** Only serverStatus() fails with this. */
   serverStatusError: Error | null = null;
+  /** Only status() (the /router read) fails with this. */
+  routerError: Error | null = null;
   reads: RouterReads = {
     status: async () => {
       this.calls.status++;
-      if (this.error) throw this.error;
+      if (this.error ?? this.routerError) throw this.error ?? this.routerError;
       return { status: 'idle', gpu_status: { '0': 'ready' }, instances: {}, num_gpus: 1, model_gpus: {} } as unknown as RouterStatus;
     },
     serverStatus: async () => {
@@ -272,6 +274,60 @@ describe("reportJobError: 'router' (unreachable or failing after ESA's retries)"
     assert.deepEqual(r.monitor.view().health, { state: 'up' });
     r.monitor.reportJobError({ class: 'router', message: ROUTER_MSG });
     assert.deepEqual(r.monitor.view().health, { state: 'up' }, 'the count was not reset');
+  });
+});
+
+describe('reportJobError: regressions (review of 1a)', () => {
+  it("a 'router' report does not clear a polled auth error", async () => {
+    const r = await upRig();
+    r.stub.routerError = new RouterAuthError('router rejected the API key (403 insufficient_scope)', 403);
+    await r.monitor.refresh();
+    const h = r.monitor.view().health;
+    assert.equal(h.state === 'config_error' && h.reason, 'auth');
+    r.monitor.reportJobError({ class: 'router', message: ROUTER_MSG });
+    const after = r.monitor.view().health;
+    assert.equal(after.state === 'config_error' && after.reason, 'auth', JSON.stringify(after));
+    assert.equal(r.monitor.canLaunch(), false);
+    assert.equal(keyIssues(r.store).length, 1);
+  });
+
+  it('a polled 401 of a kind that already succeeded since a job-reported auth makes it wait for that kind again', async () => {
+    const r = rig();
+    r.monitor.start();
+    await r.clock.advanceAsync(0);                     // t=0: both polls, all good
+    r.clock.advance(1_000);
+    r.monitor.reportJobError({ class: 'auth', message: AUTH_MSG });
+    const emits = r.health.length;
+    await r.clock.advanceAsync(4_000);                 // t=5 s: /status succeeds
+    r.stub.serverStatusError = new RouterAuthError('router rejected the API key (401 invalid_api_key)', 401);
+    await r.clock.advanceAsync(5_000);                 // t=10 s: /status 401
+    await r.clock.advanceAsync(5_000);                 // t=15 s: /router and /v1/models succeed, /status 401
+    assert.equal(r.monitor.view().health.state, 'config_error');
+    assert.equal(r.monitor.canLaunch(), false);
+    assert.equal(r.health.slice(emits).some((h) => h.state === 'up'), false, 'it cleared while /status was refused');
+    assert.equal(keyIssues(r.store).length, 1);
+    r.stub.serverStatusError = null;
+    await r.clock.advanceAsync(5_000);                 // t=20 s: /status succeeds
+    assert.deepEqual(r.monitor.view().health, { state: 'up' });
+    assert.deepEqual(keyIssues(r.store), []);
+  });
+
+  it('a key-file error replaces a job-reported auth: a later polled auth clears by its own kind, as in step 1', async () => {
+    const r = await upRig();
+    r.monitor.reportJobError({ class: 'auth', message: AUTH_MSG });
+    fs.chmodSync(r.keyFile, 0o644);
+    await r.monitor.refresh();
+    const h = r.monitor.view().health;
+    assert.equal(h.state === 'config_error' && h.reason, 'key_mode');
+    fs.chmodSync(r.keyFile, 0o600);
+    r.stub.routerError = new RouterError('router unreachable at http://127.0.0.1:11434: fetch failed');
+    r.stub.serverStatusError = new RouterAuthError('router rejected the API key (401 invalid_api_key)', 401);
+    await r.monitor.refresh();                         // /router fails (1), /v1/models ok, /status 401
+    const h2 = r.monitor.view().health;
+    assert.equal(h2.state === 'config_error' && h2.reason, 'auth');
+    r.stub.serverStatusError = null;
+    await r.monitor.refresh();                         // /router fails (2), /status ok: the /status auth clears
+    assert.equal(r.monitor.view().health.state, 'down', JSON.stringify(r.monitor.view().health));
   });
 });
 

@@ -160,7 +160,7 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 4a | **done** (tests 4201f6f; impl passed review; final review: attempt validated, author, test name) | tests 0, impl 0 | |
 | F4 | **done** (final review: an issue whose account is no longer configured is refused) | tests 1, impl 0 | |
 | 1d | **done** (local j-65001a; final review: unsubscribe on close, listener throws kept from ESA) | tests 0, impl 0 | |
-| 1a | tests passed (fe49847); local jobs j-6ddef6 (config), j-ebf596 (monitor) | tests 0 | |
+| 1a | **done** (local j-6ddef6 config, j-ebf596 monitor; impl 1 fix: router reports never clear auth, polled auth re-arms the job set, key gate resets it; final: a job auth report yields to the key gate) | tests 0, impl 1 | open: a read in flight before an auth report can count toward clearing it |
 | 1b | **done** (local j-c9899d; impl 1 fix by the orchestrator: strict schemas, non-empty text, own-property lookups) | tests 0, impl 1 | empty `citations: []` is left to the gate's validator |
 | 3b | **done** (tests 1 fix; impl 0; final send-back: strict tail check, realpath'd binds, --new-session; orchestrator: a ro/rw source covering home throws) | tests 1, impl 1 | open: bwrap re-follows symlinks at mount (TOCTOU; `--bind-fd` would close it) for paths a worker can write; a home bind reached through a symlink mounts at its target |
 | F1 | **done** (impl 0; final send-back: PK-range poll query, IssueRepo.appendEvent, one-row wake_floor) | tests 0, impl 1 | |

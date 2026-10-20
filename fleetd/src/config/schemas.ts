@@ -142,6 +142,8 @@ export const PolicySchema = z.strictObject({
 	token_expiry_warn_days: posInt.prefault(30),
 	min_release_age_days: posInt.prefault(7),
 	executable_config: z.array(nonEmpty).prefault(EXECUTABLE_CONFIG_DEFAULT),
+	// ESA relay thresholds (DESIGN §2a); handoff_deadline_s and summarize_timeout_s stay ESA's.
+	relay: z.strictObject({ reserve_tokens: posInt.optional(), handoff_words: posInt.optional() }).optional(),
 });
 
 // ---- loops (§4 Loop detection) ----

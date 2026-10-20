@@ -88,6 +88,7 @@ export interface PolicyConfig {
 	token_expiry_warn_days: number;
 	min_release_age_days: number;
 	executable_config: string[];
+	relay?: { reserve_tokens?: number; handoff_words?: number }; /* ESA relay thresholds (DESIGN §2a); the rest stays ESA's */
 }
 
 export interface ProjectConfig {
