@@ -98,6 +98,11 @@ export class PipelineRepo {
     });
   }
 
+  /** The pipelines spawned from one task (parent_task = task), by root ascending. */
+  byParentTask(task: TaskId): PipelineRow[] {
+    return rows(this.store.db, 'SELECT * FROM pipelines WHERE parent_task = ? ORDER BY root', task).map(toPipeline);
+  }
+
   /** Open pipelines, by root ascending; of one account when given. */
   open(account?: AccountName): PipelineRow[] {
     const sql = account !== undefined

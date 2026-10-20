@@ -123,3 +123,16 @@ describe('pipelines', () => {
     assert.deepEqual(store.pipelines.open('owner').map((p: { root: TaskId }) => p.root), [a]);
   });
 });
+
+describe('pipelines.byParentTask', () => {
+  it('lists the pipelines spawned from one task, by root', () => {
+    const spawn = seedRootTask(store);
+    const a = makePipeline('owner', { parent_task: spawn });
+    const b = makePipeline('second', { parent_task: spawn });
+    makePipeline('owner', { parent_task: seedRootTask(store) });
+    makePipeline();
+    store.pipelines.close(a, 'cancelled');
+    assert.deepEqual(store.pipelines.byParentTask(spawn).map((p) => [p.root, p.state]), [[a, 'cancelled'], [b, 'open']]);
+    assert.deepEqual(store.pipelines.byParentTask(9999), []);
+  });
+});

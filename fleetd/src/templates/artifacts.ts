@@ -1,0 +1,56 @@
+// Artifact resolution (STEP-1-PLAN.md §2.4 "Traversal"; DESIGN §4 Templates "Nodes declare
+// named artifacts"): which task holds a named artifact, and a list artifact's items.
+
+import type { TemplateDef } from '../config/types.ts';
+import type { TaskId } from '../domain.ts';
+import type { Store } from '../store/store.ts';
+import type { TaskRow } from '../store/tasks.ts';
+import type { SpawnItem } from './ports.ts';
+
+/** The latest (highest seq) `done` node task of the pipeline whose out_artifacts declare `name`. */
+export function latestDoneDeclaring(store: Store, root: TaskId, name: string): TaskRow | undefined {
+  let found: TaskRow | undefined;
+  for (const t of store.tasks.byRoot(root)) {
+    if (t.id !== root && t.state === 'done' && t.out_artifacts.includes(name)) found = t;
+  }
+  return found;
+}
+
+/**
+ * For each name in the task's in_artifacts, the task holding it: the pipeline root for the
+ * template's `input`, else the latest done instance declaring it. A name nothing holds yet is
+ * left out.
+ */
+export function resolveInputs(store: Store, task: TaskRow, def: TemplateDef): Record<string, TaskId> {
+  const out: Record<string, TaskId> = {};
+  for (const name of task.in_artifacts) {
+    if (name === def.input) {
+      out[name] = task.root;
+      continue;
+    }
+    const holder = latestDoneDeclaring(store, task.root, name);
+    if (holder) out[name] = holder.id;
+  }
+  return out;
+}
+
+/** A list artifact's value as spawn items, or a reason it is not one. */
+export function parseSpawnItems(value: unknown): SpawnItem[] | { error: string } {
+  if (!Array.isArray(value)) return { error: value === undefined ? 'the list artifact is missing' : 'the list artifact is not a list' };
+  const items: SpawnItem[] = [];
+  for (const [i, raw] of value.entries()) {
+    if (typeof raw !== 'object' || raw === null || !Object.hasOwn(raw, 'input')) {
+      return { error: `item ${i} is not an object with an input` };
+    }
+    const r = raw as { input: unknown; deps?: unknown };
+    if (r.deps !== undefined) {
+      if (!Array.isArray(r.deps) || !r.deps.every((d) => Number.isInteger(d) && d >= 0 && d < i)) {
+        return { error: `item ${i}'s deps must be indices of earlier items` };
+      }
+      items.push({ input: r.input, deps: [...new Set(r.deps as number[])] });
+    } else {
+      items.push({ input: r.input });
+    }
+  }
+  return items;
+}

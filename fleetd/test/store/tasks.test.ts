@@ -402,3 +402,35 @@ describe('tasks.changesSince (digests)', () => {
     ]);
   });
 });
+
+describe('tasks.nextSeq, inState, insert reason', () => {
+  it('nextSeq is 1 + the highest seq in the pipeline (1 with only the root)', () => {
+    const root = seedPipeline(store);
+    const other = seedPipeline(store);
+    assert.equal(store.tasks.nextSeq(root), 1);
+    seedTask(store, root, { seq: 4 });
+    seedTask(store, root, { seq: 2 });
+    seedTask(store, other, { seq: 9 });
+    assert.equal(store.tasks.nextSeq(root), 5);
+  });
+
+  it('inState lists tasks in a state, optionally of one function, by id', () => {
+    const root = seedPipeline(store);
+    const j1 = seedTask(store, root, { fn: 'join', state: 'running' });
+    const p = seedTask(store, root, { fn: 'produce', state: 'running' });
+    seedTask(store, root, { fn: 'join', state: 'queued' });
+    const j2 = seedTask(store, root, { fn: 'join', state: 'running' });
+    assert.deepEqual(ids(store.tasks.inState('running', 'join')), [j1, j2]);
+    assert.deepEqual(ids(store.tasks.inState('running')), sorted([root, j1, p, j2]));
+  });
+
+  it('insert\'s reason is the state_reason and the first event\'s reason', () => {
+    const root = seedPipeline(store);
+    const id = store.tasks.insert({
+      template: 'software', node: 'n', root, state: 'done', reason: 'created done', max_attempts: 2,
+      budget_active_ms: 1, created_by: 'test',
+    });
+    assert.equal(store.tasks.get(id)?.state_reason, 'created done');
+    assert.deepEqual(store.tasks.events(id), [{ at: T0, from: null, to: 'done', reason: 'created done' }]);
+  });
+});

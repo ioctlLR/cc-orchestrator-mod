@@ -134,6 +134,7 @@ import type { Store } from '../../src/store/store.ts';
 import type { TaskRow } from '../../src/store/tasks.ts';
 import type { TaskId } from '../../src/domain.ts';
 import { TemplateEngine, type AssignRequest } from '../../src/templates/engine.ts';
+import type { Plan } from '../../src/templates/plan.ts';
 
 const PROJECT = 'local/afward/scratch';     // the basic tree's project: account owner, merge approval 'report'
 const SAM_PROJECT = 'local/sam/notes';      // added per test: account second, no merge.json
@@ -1011,5 +1012,139 @@ describe('pipeline close', () => {
     assert.equal(h.store.pipelines.get(root)?.state, 'closed');
     assert.deepEqual(sorted(h.store.tasks.byRoot(root).map((t) => t.id)).map((id) => [id, state(h.store, id)]), before);
     assert.deepEqual(h.ports.stopped(), []);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Added by 4c's implementation review (try 1).
+
+describe('cancel under an implicit spec parent', () => {
+  it('cancelling a card whose spec parent is implicit cancels from the spec root: its join never releases', async () => {
+    const cardRoot = h.engine.assign(req({ template: 'software-like', input: 'card' }));
+    const specRoot = specOf(h.store, cardRoot);
+    h.engine.promote();
+    const join = one(h.store, specRoot, 'join-cards');
+    assert.equal(join.state, 'running');
+
+    await h.engine.handle({ kind: 'cancel', task: cardRoot });
+    assert.equal(h.store.pipelines.get(cardRoot)?.state, 'cancelled');
+    assert.equal(h.store.pipelines.get(specRoot)?.state, 'cancelled');
+    assert.equal(state(h.store, specRoot), 'cancelled');
+    assert.equal(state(h.store, join.id), 'cancelled');
+    assert.deepEqual(h.engine.promote(), []);
+    assert.deepEqual(instances(h.store, specRoot, 'land'), [], 'land, QA and merge never run on cancelled work');
+  });
+
+  it('the implicit parent\'s done nodes carry a reason in their history and an ended_at', () => {
+    const cardRoot = h.engine.assign(req({ template: 'software-like', input: 'card' }));
+    const specRoot = specOf(h.store, cardRoot);
+    for (const n of ['draft', 'approve', 'decompose', 'check-cards', 'spawn-cards']) {
+      const t = one(h.store, specRoot, n);
+      assert.equal(t.ended_at, T0);
+      const ev = h.store.tasks.events(t.id);
+      assert.equal(ev.length, 1);
+      assert.equal(ev[0]?.to, 'done');
+      assert.match(String(ev[0]?.reason), /implicit/);
+    }
+  });
+});
+
+describe('effects that fail after the commit', () => {
+  it('are logged; assign still returns the root and its records stand', () => {
+    h.ports.writeArtifact = (): void => { throw new Error('disk full'); };
+    const root = h.engine.assign(req({ template: 'linear' }));
+    assert.equal(h.store.tasks.get(root)?.node, '@root');
+    assert.deepEqual(nodeNames(h.store, root), ['a']);
+  });
+});
+
+describe('plans and follow-ups (the seam for 4d, §2.4)', () => {
+  /** `checked` walked to a running judge check. */
+  async function runningCheck(): Promise<{ root: TaskId; check: TaskRow }> {
+    const root = h.engine.assign(req({ template: 'checked' }));
+    await step(h, one(h.store, root, 'draft').id, { outcome: 'done' });
+    const check = one(h.store, root, 'check');
+    await step(h, check.id, { hold: true });
+    return { root, check: h.store.tasks.get(check.id) as TaskRow };
+  }
+
+  /** Make commitGate wait for release() (or fail) after recording its call. */
+  function holdCommitGate(fail = false): () => void {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const commitGate = h.ports.commitGate.bind(h.ports);
+    h.ports.commitGate = async (t: TaskRow): Promise<{ commit: string }> => {
+      const r = await commitGate(t);
+      await gate;
+      if (fail) throw new Error('git refused');
+      return r;
+    };
+    return release;
+  }
+
+  const gateAccept = (check: TaskId): Plan => [
+    { op: 'state', task: check, to: 'done', reason: 'gate accept' },
+    { op: 'commit-gate', task: check, then: [{ op: 'advance', from: check }] },
+  ];
+
+  it('an async effect\'s follow-up runs in its own transaction; the step that needs its result waits for it', async () => {
+    const { root, check } = await runningCheck();
+    const release = holdCommitGate();
+    const done = h.engine.execute(gateAccept(check.id));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(state(h.store, check.id), 'done', 'the first transaction committed');
+    assert.equal(h.store.pipelines.get(root)?.last_gate_commit, null);
+    assert.equal(h.store.pipelines.get(root)?.state, 'open', 'the walk waits for the commit');
+    release();
+    await done;
+    assert.equal(h.store.pipelines.get(root)?.last_gate_commit, `gate-1-${check.id}`);
+    assert.equal(h.store.pipelines.get(root)?.state, 'closed', 'then the follow-up walked on');
+    assertEffectsAfterCommit(h.ports);
+  });
+
+  it('a failed async effect runs no follow-up; the first commit stands', async () => {
+    const { root, check } = await runningCheck();
+    const release = holdCommitGate(true);
+    const done = h.engine.execute(gateAccept(check.id));
+    release();
+    await done;
+    assert.equal(state(h.store, check.id), 'done');
+    assert.equal(h.store.pipelines.get(root)?.last_gate_commit, null);
+    assert.equal(h.store.pipelines.get(root)?.state, 'open');
+  });
+
+  it('a follow-up landing after a cancel does not walk the cancelled pipeline', async () => {
+    const { root, check } = await runningCheck();
+    const release = holdCommitGate();
+    const done = h.engine.execute(gateAccept(check.id));
+    await new Promise((r) => setImmediate(r));
+    await h.engine.handle({ kind: 'cancel', task: root });
+    release();
+    await done;
+    assert.equal(h.store.pipelines.get(root)?.state, 'cancelled');
+    assert.deepEqual(nodeNames(h.store, root), ['draft', 'check']);
+  });
+
+  it('append carries task fields onto the new instance', async () => {
+    const { root, check } = await runningCheck();
+    const conflict = [{ header: 'both cards edit src/a.ts', citations: [{ path: 'src/a.ts', lines: [[1, 2]] as [number, number][] }] }];
+    await h.engine.execute([
+      { op: 'state', task: check.id, to: 'done' },
+      { op: 'append', after: check.id, node: 'draft', fields: { notes: { conflict }, carry_snapshot: true } },
+    ]);
+    const d2 = latest(h.store, root, 'draft');
+    assert.deepEqual(h.store.tasks.deps(d2.id), [check.id]);
+    assert.deepEqual(d2.notes, { conflict });
+    assert.equal(d2.carry_snapshot, true);
+  });
+
+  it('a task with no template node (4d\'s ladder nodes) is refused as 4d\'s, not a crash', async () => {
+    const { root } = await runningCheck();
+    const esc = h.store.tasks.insert({
+      template: 'checked', node: '@escalation', fn: 'check', root, seq: h.store.tasks.nextSeq(root),
+      performer: { kind: 'judge' }, state: 'running', max_attempts: 2, budget_active_ms: 1, created_by: 'test',
+    });
+    assert.deepEqual(h.engine.inputs(esc), {});
+    await assert.rejects(h.engine.handle({ kind: 'verdict', task: esc, decision: 'accept', notes: '', citations: [] }), /4d/);
   });
 });

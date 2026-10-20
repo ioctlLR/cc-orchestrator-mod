@@ -25,6 +25,8 @@ export interface NewTask {
   judge?: 'project' | 'general' | null; state?: TaskState; trigger?: unknown; priority?: number;
   worktree?: string | null; branch?: string | null; in_artifacts?: string[]; out_artifacts?: string[];
   handoff?: unknown; notes?: unknown; carry_snapshot?: boolean; rollback_to?: string | null;
+  /** state_reason and the first task_events row's reason (null when omitted). */
+  reason?: string;
 }
 
 export interface TaskEvent { at: number; from: TaskState | null; to: TaskState; reason: string | null }
@@ -99,10 +101,11 @@ export class TaskRepo {
            judge, state, state_reason, trigger, attempt, failed_attempts, max_attempts, priority, worktree, branch,
            in_artifacts, out_artifacts, budget_active_ms, created_by, handoff, notes, carry_snapshot, rollback_to,
            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         t.project ?? null, t.template, t.node, t.fn ?? null, t.root ?? null, t.parent ?? null, t.seq ?? 0,
-        toJson(t.performer), t.agent_type ?? null, t.model ?? null, t.judge ?? null, state, toJson(t.trigger),
+        toJson(t.performer), t.agent_type ?? null, t.model ?? null, t.judge ?? null, state, t.reason ?? null,
+        toJson(t.trigger),
         t.max_attempts, t.priority ?? 0, t.worktree ?? null, t.branch ?? null,
         toJson(t.in_artifacts ?? []), toJson(t.out_artifacts ?? []), t.budget_active_ms, t.created_by,
         toJson(t.handoff), toJson(t.notes), toBool(t.carry_snapshot), t.rollback_to ?? null, at, at,
@@ -110,8 +113,8 @@ export class TaskRepo {
       const id = Number(r.lastInsertRowid);
       if (t.root === undefined) this.store.db.prepare('UPDATE tasks SET root = ? WHERE id = ?').run(id, id);
       this.store.db.prepare(
-        'INSERT INTO task_events (task, at, from_state, to_state, reason) VALUES (?, ?, NULL, ?, NULL)',
-      ).run(id, at, state);
+        'INSERT INTO task_events (task, at, from_state, to_state, reason) VALUES (?, ?, NULL, ?, ?)',
+      ).run(id, at, state, t.reason ?? null);
       if (deps && deps.length > 0) this.addDeps(id, deps);
       return id;
     });
@@ -200,6 +203,19 @@ export class TaskRepo {
   /** The pipeline's tasks, its root container included, by seq then id. */
   byRoot(root: TaskId): TaskRow[] {
     return rows(this.store.db, 'SELECT * FROM tasks WHERE root = ? ORDER BY seq, id', root).map(toTask);
+  }
+
+  /** The seq a new task of the pipeline gets: 1 + the highest seq in it (1 when only the root exists). */
+  nextSeq(root: TaskId): number {
+    const r = row(this.store.db, 'SELECT MAX(seq) AS n FROM tasks WHERE root = ?', root);
+    return Number(r?.n ?? 0) + 1;
+  }
+
+  /** Tasks in one state, optionally of one function, by id. */
+  inState(state: TaskState, fn?: Fn): TaskRow[] {
+    return fn === undefined
+      ? rows(this.store.db, 'SELECT * FROM tasks WHERE state = ? ORDER BY id', state).map(toTask)
+      : rows(this.store.db, 'SELECT * FROM tasks WHERE state = ? AND function = ? ORDER BY id', state, fn).map(toTask);
   }
 
   /** Queued tasks whose every dep is terminal and whose own pipeline is not waiting_reapproval. */
