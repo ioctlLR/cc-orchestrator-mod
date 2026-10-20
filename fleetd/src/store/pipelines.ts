@@ -77,6 +77,12 @@ export class PipelineRepo {
     });
   }
 
+  /** Every round counter back to 0 (§4 Revisions: a revised card's rounds are reset). */
+  resetRounds(root: TaskId): void {
+    const r = this.store.db.prepare('UPDATE pipelines SET rounds = ? WHERE root = ?').run(toJson({ test: 0, review: 0, qa: 0 }), root);
+    if (Number(r.changes) === 0) throw new Error(`resetRounds: unknown pipeline ${root}`);
+  }
+
   setLastGate(root: TaskId, commit: string): void {
     const r = this.store.db.prepare('UPDATE pipelines SET last_gate_commit = ? WHERE root = ?').run(commit, root);
     if (Number(r.changes) === 0) throw new Error(`setLastGate: unknown pipeline ${root}`);

@@ -1,16 +1,23 @@
-// The template engine (STEP-1-PLAN.md §2.4, §3 4c; DESIGN §4 Templates, States, Routing, Merge,
-// Integrate, §3 Accounts, §10 fleet_assign; G4, G5, G15, G22, G29). The rules are pinned in the
-// header of test/templates/engine.test.ts.
+// The template engine (STEP-1-PLAN.md §2.4, §3 4c, 4d; DESIGN §4 Templates, States, Routing,
+// Merge, Integrate, Revisions, Escalation, §3 Accounts, §5 lever 3, §10 fleet_assign; G4, G5,
+// G15, G19, G20, G21, G22, G25, G29, G34, G35). The rules are pinned in the headers of
+// test/templates/engine.test.ts (4c) and test/templates/{routing,ladder,delta}.test.ts (4d).
 //
 // Shape (§2.4 "Plans and effects"): every public mutator runs one store.tx. Inside it, deciders
-// (plain.ts today; 4d's routing.ts, ladder.ts, delta.ts) turn an event into a Plan and #apply
-// carries out its ops in order, capturing each effect op with its task row. After the commit
-// the effects are issued in order; an async effect's follow-up plan (commit-gate) is applied
-// in a transaction of its own when it resolves. A throw inside the transaction rolls it back
-// and drops its effects; an effect that fails after the commit is logged and the commit stands
-// (step 2's outbox makes it durable). handle() and assign() never promote; promote() is the
-// only queued → ready path and enters engine-run nodes (user, external, spawn, join) itself,
-// to a fixpoint. assign() and promote() are synchronous and refuse async effects.
+// (plain.ts, routing.ts, ladder.ts, delta.ts) turn an event into a Plan over a read-only View
+// and #apply carries out its ops in order, capturing each effect op with its task row. After the
+// commit, onAttemptEnded is called for every attempts row the transaction ended, then the effects
+// are issued in order; an async effect's follow-up plan is applied in a transaction of its own
+// when it resolves, and its failure escalates at fleetd (ruling 3). A throw inside the
+// transaction rolls it back and drops its effects; a synchronous effect that fails after the
+// commit is logged and the commit stands (step 2's outbox makes it durable). handle() and assign()
+// never promote; promote() is the only queued → ready path, enters engine-run nodes (user,
+// external, spawn, join, the user rung) itself and settles dep-failed tasks, to a fixpoint.
+// assign() and promote() are synchronous and refuse async effects.
+//
+// Steering's chooseType (§5 lever 3, G25) is awaited outside the transaction: a transaction that
+// meets a choice it has no answer for throws NeedsChoice and rolls back; the engine awaits the
+// answer and runs the same transaction again with it (the store is unchanged, so the run repeats).
 
 import type { FleetConfig, NodeDef, TemplateDef } from '../config/types.ts';
 import { TERMINAL, type AccountName, type AttemptFailure, type CitationGroup, type Decision, type Outcome,
@@ -21,16 +28,25 @@ import type { TaskRow } from '../store/tasks.ts';
 import type { Clock } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import { latestDoneDeclaring, parseSpawnItems, resolveInputs } from './artifacts.ts';
-import { planCancel, planEntry, planEvent, planJoin, type EntryFacts, type NodeCtx } from './plain.ts';
-import { ASYNC_EFFECT_OPS, isEffectOp, NotRoutedYet, type AppendFields, type EffectOp, type Op, type Plan } from './plan.ts';
-import type { Ports, SpawnItem } from './ports.ts';
+import { CARRY_KEY, planDelta, planRevision } from './delta.ts';
+import { ESCALATION_NODE, QUESTION_NODE, supersedeTask, isRungNode, landingRung, planAnswer, planQuestion, planRungEntry,
+  planRungEvent } from './ladder.ts';
+import { planCancel, planEntry, type EntryFacts, type NodeCtx, type TemplateNodeCtx } from './plain.ts';
+import { ASYNC_EFFECT_OPS, isEffectOp, NotRoutedYet, rungPerformer, type AppendFields, type EffectOp, type LadderRecord,
+  type Op, type Plan, type SpawnOpItem, type View } from './plan.ts';
+import type { Ports } from './ports.ts';
+import { planAttemptFailed, planDepFailed, planJoinRelease, planNodeEvent, planOutage, planParked, planRetry,
+  planWorkerEscalate, revisionHolds, revisionOpen, steerDecision } from './routing.ts';
 import { claim as claimTask, promote as promoteQueued } from './states.ts';
-import { isEngineRun, nodeDef, performerOf, successor } from './walk.ts';
+import { isEngineRun, isLiveWorker, nodeDef, performerOf, successor } from './walk.ts';
+
+/** G21: a reviser's notes say whether the revision keeps the spec's scope. */
+export type VerdictNotes = string | { kind: 'clarification' | 'scope-change'; text: string };
 
 export type EngineEvent =
   | { kind: 'started'; task: TaskId; attempt: number }                                   // assigned → running
   | { kind: 'handoff'; task: TaskId; outcome: Outcome; review?: 'accept' | 'changes'; summary: string; citations: CitationGroup[] }
-  | { kind: 'verdict'; task: TaskId; decision: Decision; target?: string; notes: string; revised?: CitationGroup[];
+  | { kind: 'verdict'; task: TaskId; decision: Decision; target?: string; notes: VerdictNotes; revised?: CitationGroup[];
       carry_snapshot?: boolean; rollback_to?: string; user_only?: boolean; citations: CitationGroup[] }
   | { kind: 'escalate'; task: TaskId; to?: 'fable' | 'user'; reason: string; citations: CitationGroup[] }   // fleet_escalate
   | { kind: 'question'; task: TaskId; question: string; citations: CitationGroup[] }                        // fleet_ask
@@ -44,7 +60,11 @@ export type EngineEvent =
   | { kind: 'delta'; root: TaskId; delta: CardDelta }
   | { kind: 'cancel'; task: TaskId } | { kind: 'retry'; task: TaskId };
 
-export interface CardDelta { kept: TaskId[]; revised: { root: TaskId; card: CitationGroup[] }[]; cancelled: TaskId[]; added: CitationGroup[][] }
+/** §4 Revisions: the card writer's delta. `added[].deps` are existing card roots, `after` earlier added items. */
+export interface CardDelta {
+  kept: TaskId[]; revised: { root: TaskId; card: CitationGroup[] }[]; cancelled: TaskId[];
+  added: { card: CitationGroup[]; deps?: TaskId[]; after?: number[] }[];
+}
 
 export interface AssignRequest {
   account: AccountName; project: ProjectKey | null; template?: string; task?: string /* agent type */;
@@ -54,18 +74,35 @@ export interface AssignRequest {
 
 export interface EngineDeps {
   store: Store; config: () => FleetConfig; ports: Ports; clock: Clock;
-  /** §5 lever 3; read by 4d's steering rules (not used by 4c). */
+  /** §5 lever 3: whether new starts of the account's pipelines are steered to local equivalents. */
   steering: (account: AccountName) => boolean;
+  /** Called with the attempts row id, after the commit, wherever the engine ends an attempt row
+   *  (the daemon wires it to PolicyGate.attemptEnded). */
+  onAttemptEnded?: (attempt: number) => void;
 }
 
 /** An effect op captured in the transaction with the row of the task it names, issued after the commit. */
 interface Effect { op: EffectOp; row: TaskRow | undefined }
 
-/** One transaction's working set: its config snapshot and effect queue. */
-interface Tx { cfg: FleetConfig; fx: Effect[]; allowAsync: boolean }
+/** One transaction's working set: its config snapshot, effect queue, ended attempt rows and steering answers. */
+interface Tx { cfg: FleetConfig; fx: Effect[]; ended: number[]; allowAsync: boolean; choices: Map<string, string> }
 
 /** The per-pipeline task defaults, carried on the root container (max_attempts, budget, priority). */
 interface TaskDefaults { max_attempts: number; budget_active_ms: number; priority: number }
+
+/** A steering choice the transaction has no answer for yet (see the header). */
+class NeedsChoice extends Error {
+  readonly key: string;
+  readonly candidates: string[];
+  readonly row: TaskRow;
+  constructor(key: string, candidates: string[], row: TaskRow) {
+    super(`steering: chooseType needed for ${key}`);
+    this.key = key;
+    this.candidates = candidates;
+    this.row = row;
+  }
+}
+const MAX_CHOICES = 8;
 
 /** Where the ahead-of-time merge approval lives: a key of the root container's `notes` (G15). */
 const AHEAD_KEY = 'merge_approved_ahead';
@@ -76,18 +113,24 @@ const TASK_NODE = 'task';
 const TASK_INPUT = 'input';
 
 const CREATED_BY_FLEETD = 'fleetd';
+/** A steering choice made in assign() or promote() waits here (the task's notes) for prepareClaim. */
+const STEER_KEY = 'steer_choice';
 
 export class TemplateEngine {
   readonly #store: Store;
   readonly #config: () => FleetConfig;
   readonly #ports: Ports;
   readonly #clock: Clock;
+  readonly #steering: (account: AccountName) => boolean;
+  readonly #onAttemptEnded: ((attempt: number) => void) | undefined;
 
   constructor(deps: EngineDeps) {
     this.#store = deps.store;
     this.#config = deps.config;
     this.#ports = deps.ports;
     this.#clock = deps.clock;
+    this.#steering = deps.steering;
+    this.#onAttemptEnded = deps.onAttemptEnded;
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -109,32 +152,21 @@ export class TemplateEngine {
         limits: roundLimits(tx.cfg, def, req.rounds), judge: req.judge ?? null, created_by: req.created_by,
         input: { value: req.input },
       });
-      this.#createNode(root, firstNode(def), req.deps ?? [], req.created_by);
+      this.#steer(tx, this.#createNode(root, firstNode(def), req.deps ?? [], req.created_by));
       return root;
     });
   }
 
   /** One transaction per event; effects issued after commit, in order, follow-ups in their own transactions. */
   async handle(ev: EngineEvent): Promise<void> {
-    // A decision that needs an async answer (4d's steering: ports.chooseType) awaits it here,
-    // before the transaction, and passes it to the decider as a fact.
     await this.#run((tx) => {
-      switch (ev.kind) {
-        case 'started': {
-          const t = this.#task(ev.task);
-          if (t.attempt !== ev.attempt) throw new Error(`started: task ${t.id} is on attempt ${t.attempt}, not ${ev.attempt}`);
-          this.#setState(t.id, 'running', `attempt ${ev.attempt} started`);
-          return;
-        }
-        case 'handoff': case 'verdict': case 'script': case 'user-check': case 'external':
-          this.#apply(tx, planEvent(this.#ctx(ev.task), ev));
-          return;
-        case 'cancel':
-          this.#apply(tx, this.#planCancel(ev.task));
-          return;
-        default:
-          throw new NotRoutedYet(`${ev.kind} event`);
+      if (ev.kind === 'started') {
+        const t = this.#task(ev.task);
+        if (t.attempt !== ev.attempt) throw new Error(`started: task ${t.id} is on attempt ${t.attempt}, not ${ev.attempt}`);
+        this.#setState(t.id, 'running', `attempt ${ev.attempt} started`);
+        return;
       }
+      this.#apply(tx, this.#route(tx, ev));
     });
   }
 
@@ -144,26 +176,32 @@ export class TemplateEngine {
   }
 
   /**
-   * queued → ready / dep-failed (4b), entering engine-run nodes and releasing joins, to a
-   * fixpoint in one transaction. Returns the tasks this call moved to ready that are still ready:
-   * only worker-performed ones (an agent type, a judge or a script).
+   * queued → ready / dep-failed (4b), entering engine-run nodes, releasing joins and settling
+   * dep-failed tasks (G20), to a fixpoint in one transaction. Returns the tasks this call moved
+   * to ready that are still ready: only worker-performed ones (an agent type, a judge or a script).
    */
   promote(): TaskId[] {
     const moved: TaskId[] = [];
     this.#runSync((tx) => {
+      const v = this.#view(tx.cfg);
       for (;;) {
         let changed = false;
-        for (const j of this.#releasableJoins()) {
-          this.#apply(tx, planJoin(this.#ctx(j)));
+        for (const { join, spawn } of this.#releasableJoins(v)) {
+          this.#apply(tx, planJoinRelease(v, this.#ctx(join) as TemplateNodeCtx, spawn));
           changed = true;
         }
-        for (const id of promoteQueued(this.#store)) {
+        for (const id of promoteQueued(this.#store, (t) => revisionHolds(v, t))) {
           if (!isEngineRun(this.#task(id))) {
             moved.push(id);
             continue;
           }
           const c = this.#ctx(id);
-          this.#apply(tx, planEntry(c, this.#entryFacts(c, tx.cfg)));
+          this.#apply(tx, c.node === undefined ? planRungEntry(v, c) : planEntry(c, this.#entryFacts(c, tx.cfg)));
+          changed = true;
+        }
+        for (const t of this.#store.tasks.inState('dep-failed')) {
+          const deps = this.#store.tasks.deps(t.id).map((d) => ({ id: d, state: this.#task(d).state }));
+          this.#apply(tx, planDepFailed(v, t, deps));
           changed = true;
         }
         if (!changed) break;
@@ -176,7 +214,28 @@ export class TemplateEngine {
   claim(task: TaskId): { attempt: number; replacement: boolean } {
     const t = this.#task(task);
     if (isEngineRun(t)) throw new Error(`claim: task ${task} (${t.node}) is run by fleetd, not a worker`);
+    if (asRecord(t.notes)[STEER_KEY] !== undefined) throw new Error(`claim: task ${task} waits on a steering choice: await prepareClaim first`);
     return claimTask(this.#store, task);
+  }
+
+  /**
+   * Before a claim (the scheduler awaits it): a steering choice between several candidates made
+   * where nothing could await (assign, promote: a spawned card's first node, a node a join
+   * released) is put to chooseType now, outside any transaction, and its answer taken (§5 lever 3, G25).
+   */
+  async prepareClaim(task: TaskId): Promise<void> {
+    const t = this.#task(task);
+    const pending = asRecord(t.notes)[STEER_KEY];
+    if (!Array.isArray(pending)) return;
+    const type = await this.#ports.chooseType(pending as string[], t);
+    this.#store.tx(() => {
+      const now = this.#task(task);
+      const { [STEER_KEY]: _done, ...rest } = asRecord(now.notes);
+      this.#store.tasks.update(task, { notes: rest });
+      if ((now.state === 'queued' || now.state === 'ready') && pending.includes(type) && this.#config().agents.has(type)) {
+        this.#store.tasks.update(task, { performer: { kind: 'agent', type }, agent_type: type });
+      }
+    });
   }
 
   /** For each of the task's `in` artifacts, the task holding it (the root for the template input). */
@@ -191,18 +250,75 @@ export class TemplateEngine {
       const p = this.#store.pipelines.get(root);
       if (!p) throw new Error(`approveAhead: ${root} is not a pipeline root`);
       if (p.state !== 'open') throw new Error(`approveAhead: pipeline ${root} is ${p.state}`);
-      const r = this.#task(root);
-      this.#store.tasks.update(root, { notes: { ...asRecord(r.notes), [AHEAD_KEY]: { by, at: this.#clock.now() } } });
+      this.#patchNotes(root, { [AHEAD_KEY]: { by, at: this.#clock.now() } });
     });
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Routing: which decider takes an event
+
+  #route(tx: Tx, ev: Exclude<EngineEvent, { kind: 'started' }>): Plan {
+    const v = this.#view(tx.cfg);
+    switch (ev.kind) {
+      case 'handoff': case 'verdict': case 'script': case 'user-check': case 'external': {
+        const c = this.#ctx(ev.task);
+        if (c.node !== undefined) return planNodeEvent(v, c as TemplateNodeCtx, ev);
+        if (ev.kind === 'verdict' && ev.decision === 'spec-revision') return planRevision(v, c, ev);
+        return planRungEvent(v, c, ev);
+      }
+      case 'escalate': {
+        const c = this.#ctx(ev.task);
+        return isRungNode(c.task) ? planRungEvent(v, c, ev) : planWorkerEscalate(c.task, ev);
+      }
+      case 'question': return planQuestion(this.#ctx(ev.task), ev);
+      case 'answer': return planAnswer(v, ev);
+      case 'attempt-failed': return planAttemptFailed(v, this.#task(ev.task), ev.failure, ev.handoff);
+      case 'outage': return planOutage(v, this.#task(ev.task));
+      case 'parked': case 'unparked': return planParked(this.#task(ev.task), ev);
+      case 'delta': return planDelta(v, ev);
+      case 'cancel': return this.#planCancel(ev.task);
+      case 'retry': return planRetry(v, this.#task(ev.task));
+    }
+  }
+
+  /** The deciders' read-only view of the store and the query ports. */
+  #view(cfg: FleetConfig): View {
+    const s = this.#store;
+    return {
+      cfg,
+      task: (id) => this.#task(id),
+      pipeline: (root) => this.#pipeline(root).row,
+      def: (root) => this.#pipeline(root).def,
+      nodes: (root) => s.tasks.byRoot(root).filter((t) => t.id !== root),
+      children: (root) => s.tasks.children(root).map((r) => this.#pipeline(r).row),
+      spawned: (task) => s.pipelines.byParentTask(task),
+      ownsRef: (root, ref) => this.#ports.ownsRef(root, ref),
+      artifact: (task, name) => this.#ports.readArtifact(task, name),
+      escalation: (id) => s.escalations.get(id),
+      openEscalations: (task) => s.escalations.open(task),
+      openQuestions: (task) => s.questions.open(task),
+      pendingAsks: (task) => s.asks.pending().filter((a) => a.task === task).map((a) => a.id),
+      question: (id) => s.questions.get(id),
+      steering: (account) => this.#steering(account),
+    };
   }
 
   // ---------------------------------------------------------------------------------------------
   // Transactions, plan application, effects
 
+  #newTx(allowAsync: boolean, choices: Map<string, string> = new Map()): Tx {
+    return { cfg: this.#config(), fx: [], ended: [], allowAsync, choices };
+  }
+
   /** One transaction, then its (synchronous) effects; a failed effect is logged and the result stands. */
   #runSync<T>(fn: (tx: Tx) => T): T {
-    const tx: Tx = { cfg: this.#config(), fx: [], allowAsync: false };
-    const result = this.#store.tx(() => fn(tx));
+    const tx = this.#newTx(false);
+    const result = this.#store.tx(() => {
+      const r = fn(tx);
+      this.#sweepRungs(tx);
+      return r;
+    });
+    this.#afterCommit(tx);
     for (const e of tx.fx) {
       try {
         this.#issue(e);
@@ -213,28 +329,61 @@ export class TemplateEngine {
     return result;
   }
 
-  /** One transaction, then its effects in order, each async effect's follow-up in a transaction of its own. */
+  /** One transaction (rerun with steering answers it needs), then its effects in order, each async effect's follow-up in its own. */
   async #run(fn: (tx: Tx) => void): Promise<void> {
-    const tx: Tx = { cfg: this.#config(), fx: [], allowAsync: true };
-    this.#store.tx(() => fn(tx));
+    const tx = await this.#commitWithChoices(fn);
+    this.#afterCommit(tx);
     let failed: unknown;
     for (const e of tx.fx) {
       let follow: Plan | undefined;
       try {
         follow = await this.#issue(e);
       } catch (err) {
-        this.#effectFailed(e, err);   // the step that needed its result does not happen
+        this.#effectFailed(e, err);
+        if (ASYNC_EFFECT_OPS.has(e.op.op)) failed = await this.#settle(this.#run((t) => this.#effectEscalation(t, e, err)), failed);
         continue;
       }
       if (follow === undefined) continue;
       const plan = follow;
-      try {
-        await this.#run((t) => this.#apply(t, plan));
-      } catch (err) {
-        failed ??= err;
-      }
+      failed = await this.#settle(this.#run((t) => this.#apply(t, plan)), failed);
     }
     if (failed !== undefined) throw failed;
+  }
+
+  async #commitWithChoices(fn: (tx: Tx) => void): Promise<Tx> {
+    const choices = new Map<string, string>();
+    for (let pass = 0; ; pass++) {
+      const tx = this.#newTx(true, choices);
+      try {
+        this.#store.tx(() => {
+          fn(tx);
+          this.#sweepRungs(tx);
+        });
+        return tx;
+      } catch (err) {
+        if (!(err instanceof NeedsChoice) || pass >= MAX_CHOICES) throw err;
+        choices.set(err.key, await this.#ports.chooseType(err.candidates, err.row));
+      }
+    }
+  }
+
+  async #settle(p: Promise<void>, failed: unknown): Promise<unknown> {
+    try {
+      await p;
+    } catch (err) {
+      return failed ?? err;
+    }
+    return failed;
+  }
+
+  #afterCommit(tx: Tx): void {
+    for (const id of tx.ended) {
+      try {
+        this.#onAttemptEnded?.(id);
+      } catch (err) {
+        log('error', 'template engine: onAttemptEnded failed', { attempt: id, err });
+      }
+    }
   }
 
   #issue(e: Effect): Plan | undefined | Promise<Plan | undefined> {
@@ -247,16 +396,30 @@ export class TemplateEngine {
       case 'poll-external': this.#ports.pollExternal(row()); return undefined;
       case 'stop': this.#ports.stopTask(row(), e.op.why); return undefined;
       case 'write-artifact': this.#ports.writeArtifact(row(), e.op.name, e.op.value); return undefined;
+      case 'deliver-answer': this.#ports.deliverAnswer(row(), e.op.answer); return undefined;
       case 'commit-gate': {
         const t = row();
         const then = e.op.then;
         return this.#ports.commitGate(t).then(({ commit }): Plan => [{ op: 'set-last-gate', root: t.root, commit }, ...then]);
+      }
+      case 'snapshot-reset': {
+        const then = e.op.then;
+        return this.#ports.snapshotAndReset(e.op.root, e.op.to).then((): Plan => then);
       }
     }
   }
 
   #effectFailed(e: Effect, err: unknown): void {
     log('error', 'template engine: an effect failed after its transaction committed', { op: e.op.op, task: e.row?.id, err });
+  }
+
+  /** Ruling 3: a failed async effect escalates at fleetd on the task it was issued for; the rung's accept re-issues it. */
+  #effectEscalation(tx: Tx, e: Effect, err: unknown): void {
+    const op = e.op as Extract<EffectOp, { task: TaskId }>;
+    const t = this.#task(op.task);
+    if (this.#pipeline(t.root).row.state !== 'open') return;
+    const trigger = { kind: 'effect', effect: op.op, error: err instanceof Error ? err.message : String(err), op };
+    this.#applyOp(tx, { op: 'ladder-open', task: t.id, trigger, rung: landingRung(trigger) });
   }
 
   #apply(tx: Tx, plan: Plan): void {
@@ -270,36 +433,62 @@ export class TemplateEngine {
       return;
     }
     switch (op.op) {
-      case 'state':
-        this.#setState(op.task, op.to, op.reason);
-        return;
+      case 'state': this.#setState(op.task, op.to, op.reason); return;
       case 'escalate':
         this.#store.tasks.update(op.task, { trigger: op.trigger });
         this.#setState(op.task, 'escalated', op.reason);
+        this.#ladderOpen(op.task, op.trigger, op.rung);
         return;
-      case 'advance': {
-        const t = this.#task(op.from);
-        const p = this.#pipeline(t.root);
-        if (t.state !== 'done' || p.row.state !== 'open') return;          // a late follow-up: nothing to walk
-        if (this.#store.tasks.dependents(t.id).some((d) => this.#task(d).root === t.root)) return;  // walked already
-        const next = successor(p.def, t.node);
-        if (next) this.#createNode(t.root, next, [t.id], CREATED_BY_FLEETD);
-        else this.#applyOp(tx, { op: 'close', root: t.root, as: 'closed' });
+      case 'ladder-open': this.#ladderOpen(op.task, op.trigger, op.rung); return;
+      case 'ask': {
+        const t = this.#task(op.task);
+        const q = this.#store.questions.create({ task: t.id, attempt: t.attempt, question: op.question, citations: op.citations, rung: op.rung });
+        this.#rungNode(t.root, QUESTION_NODE, op.rung, { kind: 'question', id: q });
         return;
       }
+      case 'climb': this.#climb(op.record, op.to); return;
+      case 'withdraw':
+        if (op.target.kind === 'question') this.#store.questions.withdraw(op.target.id);
+        else this.#store.asks.withdraw(op.target.id);
+        return;
+      case 'resolve':
+        if (op.record.kind === 'escalation') this.#store.escalations.resolve(op.record.id, op.resolution);
+        else this.#store.questions.answer(op.record.id, { answer: op.resolution, by: op.by ?? 'fleetd' });
+        return;
+      case 'end-attempt': {
+        const live = this.#store.attempts.byTask(op.task).find((a) => a.state === 'running');
+        if (!live) return;
+        this.#store.attempts.end(live.id, op.end);
+        tx.ended.push(live.id);
+        return;
+      }
+      case 'set': this.#store.tasks.update(op.task, op.fields); return;
+      case 'patch-notes': this.#patchNotes(op.task, op.patch); return;
+      case 'steer': this.#steer(tx, op.task); return;
+      case 'advance': this.#advance(tx, op.from); return;
       case 'append': {
         const after = this.#task(op.after);
-        this.#createNode(after.root, nodeDef(this.#pipeline(after.root).def, op.node), [after.id], CREATED_BY_FLEETD,
+        const id = this.#createNode(after.root, nodeDef(this.#pipeline(after.root).def, op.node), [after.id], CREATED_BY_FLEETD,
           { fields: op.fields });
+        this.#steer(tx, id);
         return;
       }
-      case 'spawn':
-        this.#spawn(tx, op.task, op.template, op.items);
+      case 'create-node': {
+        const id = this.#createNode(op.root, nodeDef(this.#pipeline(op.root).def, op.node), op.deps, CREATED_BY_FLEETD, { fields: op.fields });
+        for (const w of op.write ?? []) this.#applyOp(tx, { op: 'write-artifact', task: id, name: w.name, value: w.value });
+        this.#steer(tx, id);
         return;
+      }
+      case 'spawn': this.#spawn(tx, op.task, op.template, op.items); return;
       case 'close':
         this.#setState(op.root, op.as === 'closed' ? 'done' : 'cancelled', op.as === 'closed' ? 'pipeline closed' : 'pipeline cancelled');
         this.#store.pipelines.close(op.root, op.as);
         return;
+      case 'cancel-pipeline': this.#apply(tx, planCancel(this.#openTree(op.root))); return;
+      case 'supersede': this.#supersede(tx, op.root, op.except); return;
+      case 'bump-round': this.#store.pipelines.bumpRound(op.root, op.round); return;
+      case 'reset-rounds': this.#store.pipelines.resetRounds(op.root); return;
+      case 'set-reapproval': this.#store.pipelines.setWaitingReapproval(op.root, op.on); return;
       case 'set-last-gate':
         // A follow-up can land after a cancel closed the pipeline: a closed pipeline keeps its last gate.
         if (this.#store.pipelines.get(op.root)?.state === 'open') this.#store.pipelines.setLastGate(op.root, op.commit);
@@ -307,12 +496,114 @@ export class TemplateEngine {
     }
   }
 
-  /** setState plus started_at on the first running and ended_at on a terminal state. */
+  /** The walk from a completed task (G4); a late follow-up or an already walked task changes nothing. */
+  #advance(tx: Tx, from: TaskId): void {
+    const t = this.#task(from);
+    const p = this.#pipeline(t.root);
+    if (t.state !== 'done' || p.row.state !== 'open') return;
+    if (this.#store.tasks.dependents(t.id).some((d) => this.#task(d).root === t.root)) return;
+    const next = successor(p.def, t.node);
+    if (!next) {
+      this.#applyOp(tx, { op: 'close', root: t.root, as: 'closed' });
+      return;
+    }
+    this.#steer(tx, this.#createNode(t.root, next, [t.id], CREATED_BY_FLEETD));
+  }
+
+  /**
+   * setState plus started_at on the first running and ended_at on a terminal state. A cancelled
+   * task's open records go with it: its escalations resolved, its questions and asks withdrawn.
+   */
   #setState(id: TaskId, to: TaskState, reason?: string): void {
     this.#store.tasks.setState(id, to, reason);
     const now = this.#clock.now();
     if (to === 'running' && this.#task(id).started_at === null) this.#store.tasks.update(id, { started_at: now });
     if (TERMINAL.has(to)) this.#store.tasks.update(id, { ended_at: now });
+    if (to !== 'cancelled') return;
+    for (const e of this.#store.escalations.open(id)) this.#store.escalations.resolve(e.id, { decision: 'cancelled', reason: reason ?? null });
+    for (const q of this.#store.questions.open(id)) this.#store.questions.withdraw(q.id);
+    for (const a of this.#store.asks.pending()) if (a.task === id) this.#store.asks.withdraw(a.id);
+  }
+
+  #patchNotes(task: TaskId, patch: Record<string, unknown>): void {
+    this.#store.tasks.update(task, { notes: { ...asRecord(this.#task(task).notes), ...patch } });
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // The ladder's records and rung nodes (G19)
+
+  /**
+   * End of every transaction: a rung node whose record is no longer open (its task cancelled, its
+   * question withdrawn) is cancelled, a live one stopped as superseded, so no rung works on a
+   * closed record.
+   */
+  #sweepRungs(tx: Tx): void {
+    for (const state of ['queued', 'ready', 'assigned', 'running', 'needs-input', 'needs-approval'] as const) {
+      for (const t of this.#store.tasks.inState(state, 'check')) {
+        if (!isRungNode(t)) continue;
+        const link = asRecord(t.trigger);
+        const row = typeof link.escalation === 'number' ? this.#store.escalations.get(link.escalation)
+          : typeof link.question === 'number' ? this.#store.questions.get(link.question) : undefined;
+        if (row === undefined || row.state === 'open') continue;
+        this.#apply(tx, supersedeTask(t, `its ${typeof link.escalation === 'number' ? 'escalation' : 'question'} was closed`));
+      }
+    }
+  }
+
+  /** An escalations row, and the rung node unless it stays at fleetd. */
+  #ladderOpen(task: TaskId, trigger: unknown, rung: Rung): void {
+    const id = this.#store.escalations.create({ task, trigger, rung });
+    if (rung !== 'fleetd') this.#rungNode(this.#task(task).root, ESCALATION_NODE, rung, { kind: 'escalation', id });
+  }
+
+  #climb(rec: LadderRecord, to: Rung): void {
+    const row = rec.kind === 'escalation' ? this.#store.escalations.get(rec.id) : this.#store.questions.get(rec.id);
+    if (!row) throw new Error(`climb: unknown ${rec.kind} ${rec.id}`);
+    if (rec.kind === 'escalation') this.#store.escalations.setRung(rec.id, to);
+    else this.#store.questions.setRung(rec.id, to);
+    this.#rungNode(this.#task(row.task).root, rec.kind === 'escalation' ? ESCALATION_NODE : QUESTION_NODE, to, rec);
+  }
+
+  /** A rung node: fn check, no template node, no deps, queued, linked to its record by `trigger`. */
+  #rungNode(root: TaskId, node: string, rung: Rung, rec: LadderRecord): TaskId {
+    const r = this.#task(root);
+    const performer = rungPerformer(rung);
+    return this.#store.tasks.insert({
+      template: r.template, node, fn: 'check', root, parent: null, seq: this.#store.tasks.nextSeq(root), performer,
+      agent_type: performer.kind === 'agent' ? performer.type : null, project: r.project, state: 'queued',
+      reason: `the ${rec.kind} at the ${rung} rung`, trigger: { [rec.kind]: rec.id }, created_by: CREATED_BY_FLEETD,
+      max_attempts: r.max_attempts, budget_active_ms: r.budget_active_ms, priority: r.priority,
+    });
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Steering (§5 lever 3, G25)
+
+  /**
+   * A new start of a queued agent task under steering runs as its local equivalent: one
+   * candidate by rule, wherever the task is created; several are put to chooseType, awaited
+   * outside the transaction (handle: NeedsChoice) or, where nothing can await (assign, promote),
+   * left for prepareClaim.
+   */
+  #steer(tx: Tx, id: TaskId): void {
+    const t = this.#task(id);
+    if (t.state !== 'queued' || t.performer?.kind !== 'agent' || isRungNode(t)) return;
+    const account = this.#pipeline(t.root).row.account;
+    const d = steerDecision(tx.cfg.agents.get(t.performer.type), this.#steering(account));
+    if (d === null) return;
+    let type: string | undefined;
+    if ('type' in d) type = d.type;
+    else if (!tx.allowAsync) {
+      this.#patchNotes(id, { [STEER_KEY]: d.choose });
+      return;
+    } else {
+      const key = `${t.root}/${t.node}/${t.seq}`;
+      type = tx.choices.get(key);
+      if (type === undefined) throw new NeedsChoice(key, d.choose, structuredClone(t));
+      if (!d.choose.includes(type)) return;
+    }
+    if (!tx.cfg.agents.has(type)) return;
+    this.#store.tasks.update(id, { performer: { kind: 'agent', type }, agent_type: type });
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -336,23 +627,37 @@ export class TemplateEngine {
     return root;
   }
 
-  /** A node instance in the pipeline: the next seq, the root's project and task defaults. */
+  /**
+   * A node instance in the pipeline: the next seq, the root's project and task defaults. A
+   * carry_snapshot left on the root for this node by a restart (§4 Revisions) is taken here.
+   */
   #createNode(root: TaskId, n: NodeDef, deps: TaskId[], created_by: string,
     o: { state?: TaskState; reason?: string; fields?: AppendFields } = {}): TaskId {
     const r = this.#task(root);
     const performer = performerOf(n);
     const state = o.state ?? 'queued';
+    const carry = this.#takeCarry(r, n.id);
     const id = this.#store.tasks.insert({
       template: r.template, node: n.id, fn: n.function, root, parent: null, seq: this.#store.tasks.nextSeq(root),
       performer, agent_type: performer?.kind === 'agent' ? performer.type : null, project: r.project, state,
       reason: o.reason, in_artifacts: n.in ?? [], out_artifacts: n.out ?? [], created_by,
-      max_attempts: r.max_attempts, budget_active_ms: r.budget_active_ms, priority: r.priority, ...o.fields,
+      max_attempts: r.max_attempts, budget_active_ms: r.budget_active_ms, priority: r.priority,
+      ...(carry !== undefined ? { carry_snapshot: carry } : {}), ...o.fields,
     }, deps);
     if (TERMINAL.has(state)) {
       const now = this.#clock.now();
       this.#store.tasks.update(id, { started_at: now, ended_at: now });
     }
     return id;
+  }
+
+  #takeCarry(root: TaskRow, node: string): boolean | undefined {
+    const notes = asRecord(root.notes);
+    const c = notes[CARRY_KEY] as { node?: string; value?: boolean } | undefined;
+    if (c?.node !== node) return undefined;
+    const { [CARRY_KEY]: _taken, ...rest } = notes;
+    this.#store.tasks.update(root.id, { notes: rest });
+    return c.value === true;
   }
 
   /**
@@ -380,8 +685,12 @@ export class TemplateEngine {
     return spawnTask;
   }
 
-  /** One child pipeline per item, in list order, under the spawn task (§3 Accounts: the parent's account). */
-  #spawn(tx: Tx, spawnTask: TaskId, template: string, items: SpawnItem[]): void {
+  /**
+   * One child pipeline per item, in list order, under the spawn task (§3 Accounts: the parent's
+   * account). An item's first node depends on the roots of the earlier items its `deps` name and
+   * on the existing roots in `roots` (a delta's added card, §4 Revisions).
+   */
+  #spawn(tx: Tx, spawnTask: TaskId, template: string, items: SpawnOpItem[]): void {
     const def = tx.cfg.templates.get(template);
     if (!def) throw new Error(`spawn: template ${template} is not loaded`);
     const s = this.#task(spawnTask);
@@ -394,9 +703,21 @@ export class TemplateEngine {
         defaults: { max_attempts: pr.max_attempts, budget_active_ms: pr.budget_active_ms, priority: pr.priority },
         limits: roundLimits(tx.cfg, def, undefined), judge: pr.judge, created_by: CREATED_BY_FLEETD, input: { value: item.input },
       });
-      const deps = (item.deps ?? []).map((i) => roots[i] as TaskId);
-      this.#createNode(root, firstNode(def), deps, CREATED_BY_FLEETD);
+      const deps = [...(item.roots ?? []), ...(item.deps ?? []).map((i) => roots[i] as TaskId)];
+      this.#steer(tx, this.#createNode(root, firstNode(def), deps, CREATED_BY_FLEETD));
       roots.push(root);
+    }
+  }
+
+  /** §4 Revisions: the pipeline's open node tasks cancelled, live workers stopped as superseded. */
+  #supersede(tx: Tx, root: TaskId, except: TaskId[]): void {
+    for (const t of this.#store.tasks.byRoot(root)) {
+      if (t.id === root || TERMINAL.has(t.state) || except.includes(t.id)) continue;
+      this.#setState(t.id, 'cancelled', 'superseded by a revision (§4 Revisions)');
+      if (isLiveWorker(t)) {
+        this.#applyOp(tx, { op: 'end-attempt', task: t.id, end: { state: 'cancelled', ended_by: 'superseded' } });
+        this.#applyOp(tx, { op: 'stop', task: t.id, why: 'superseded' });
+      }
     }
   }
 
@@ -415,18 +736,18 @@ export class TemplateEngine {
     return { row, def: row.template_def as TemplateDef };
   }
 
-  /** The decider's view of a node task; `node` is absent for a task with no template node (4d's ladder nodes). */
+  /** The decider's view of a node task; `node` is absent for a task with no template node (the ladder's rung nodes). */
   #ctx(task: TaskId): NodeCtx {
     const t = this.#task(task);
     if (t.id === t.root) throw new Error(`task ${task} is a pipeline root, not a node`);
     const p = this.#pipeline(t.root);
-    const node = p.def.nodes.find((n) => n.id === t.node);
+    const node = isRungNode(t) ? undefined : p.def.nodes.find((n) => n.id === t.node);
     return { task: t, def: p.def, pipeline: p.row, ...(node ? { node } : {}) };
   }
 
   #entryFacts(c: NodeCtx, cfg: FleetConfig): EntryFacts {
     const n = c.node;
-    if (n === undefined) throw new NotRoutedYet(`entry of task ${c.task.id} (${c.task.node}), not a template node`);
+    if (n === undefined) throw new Error(`entry of task ${c.task.id} (${c.task.node}): not a template node`);
     if (n.function === 'spawn') {
       const spec = n.spawn as { template: string; over: string };
       const holder = latestDoneDeclaring(this.#store, c.task.root, spec.over);
@@ -448,15 +769,19 @@ export class TemplateEngine {
     return null;
   }
 
-  /** Running joins whose own spawn instance (the latest before them) has every child closed or cancelled. */
-  #releasableJoins(): TaskId[] {
-    const out: TaskId[] = [];
+  /**
+   * Running joins whose own spawn instance (the latest before them) has every child closed or
+   * cancelled; a join of a spec with an open revision round is held (routing.ts revisionOpen).
+   */
+  #releasableJoins(v: View): { join: TaskId; spawn: TaskRow }[] {
+    const out: { join: TaskId; spawn: TaskRow }[] = [];
     for (const j of this.#store.tasks.inState('running', 'join')) {
+      if (revisionOpen(v, j.root)) continue;
       const spawnNode = nodeDef(this.#pipeline(j.root).def, j.node).join;
       if (spawnNode === undefined) throw new Error(`join node ${j.node} names no spawn`);
       const spawn = this.#store.tasks.byRoot(j.root).filter((t) => t.node === spawnNode && t.seq < j.seq).at(-1);
       if (!spawn) throw new Error(`join task ${j.id}: no ${spawnNode} instance before it`);
-      if (this.#store.pipelines.byParentTask(spawn.id).every((k) => k.state !== 'open')) out.push(j.id);
+      if (this.#store.pipelines.byParentTask(spawn.id).every((k) => k.state !== 'open')) out.push({ join: j.id, spawn });
     }
     return out;
   }
@@ -477,13 +802,18 @@ export class TemplateEngine {
       const pp = this.#pipeline(parentRoot).row;
       if (pp.implicit_parent && pp.state === 'open') root = parentRoot;
     }
+    return planCancel(this.#openTree(root));
+  }
+
+  /** The pipeline and its children, recursively, each with its open tasks. */
+  #openTree(root: TaskId): { pipeline: PipelineRow; open: TaskRow[] }[] {
     const all: { pipeline: PipelineRow; open: TaskRow[] }[] = [];
     const visit = (r: TaskId): void => {
       all.push({ pipeline: this.#pipeline(r).row, open: this.#store.tasks.byRoot(r).filter((x) => !TERMINAL.has(x.state)) });
       for (const child of this.#store.tasks.children(r)) visit(child);
     };
     visit(root);
-    return planCancel(all);
+    return all;
   }
 
   #requestedDef(req: AssignRequest, cfg: FleetConfig): TemplateDef {

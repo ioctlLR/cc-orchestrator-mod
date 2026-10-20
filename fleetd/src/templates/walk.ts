@@ -2,7 +2,7 @@
 // forward successor, and a `by` string's performer.
 
 import type { NodeDef, TemplateDef } from '../config/types.ts';
-import type { Performer } from '../domain.ts';
+import type { Performer, TaskState } from '../domain.ts';
 import type { TaskRow } from '../store/tasks.ts';
 
 export function nodeDef(def: TemplateDef, id: string): NodeDef {
@@ -27,6 +27,11 @@ export function successor(def: TemplateDef, id: string): NodeDef | undefined {
   return def.nodes.slice(i + 1).find((x) => x.function !== 'revise');
 }
 
+/** The template's card spawn: its first spawn node (spawn-cards over decompose's `cards[]`). */
+export function cardSpawn(def: TemplateDef): NodeDef | undefined {
+  return def.nodes.find((n) => n.function === 'spawn');
+}
+
 /** A node's performer from its `by`; spawn and join nodes have none. */
 export function performerOf(n: NodeDef): Performer | null {
   if (n.function === 'spawn' || n.function === 'join' || n.by === undefined) return null;
@@ -47,4 +52,12 @@ export function isEngineRun(t: Pick<TaskRow, 'fn' | 'performer'>): boolean {
 export function isWorker(t: Pick<TaskRow, 'performer'>): boolean {
   const k = t.performer?.kind;
   return k === 'agent' || k === 'judge' || k === 'script';
+}
+
+/** States in which a worker's session may be alive: claimed, running, or parked (asking, or on a held call). */
+export const LIVE_STATES: ReadonlySet<TaskState> = new Set<TaskState>(['assigned', 'running', 'needs-input', 'needs-approval']);
+
+/** A worker task whose session may be alive: cancelling it stops it and ends its attempt row (G34 c). */
+export function isLiveWorker(t: Pick<TaskRow, 'performer' | 'state'>): boolean {
+  return LIVE_STATES.has(t.state) && isWorker(t);
 }

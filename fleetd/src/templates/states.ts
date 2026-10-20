@@ -8,6 +8,7 @@
 
 import { TERMINAL, type TaskId, type TaskState } from '../domain.ts';
 import type { Store } from '../store/store.ts';
+import type { TaskRow } from '../store/tasks.ts';
 
 /** 4b's legal table. Self-transitions are refused; done and cancelled accept nothing. */
 export const TRANSITIONS: ReadonlyMap<TaskState, ReadonlySet<TaskState>> = new Map<TaskState, ReadonlySet<TaskState>>([
@@ -53,13 +54,14 @@ export function assertTransition(from: TaskState, to: TaskState,
 
 /**
  * One store.tx: for each tasks.readyCandidates() row (queued, every dep terminal, pipeline not
- * waiting_reapproval), if any dep is failed or cancelled → dep-failed (G20) with a state_reason
+ * waiting_reapproval) that `hold` does not keep queued, if any dep is failed or cancelled → dep-failed (G20) with a state_reason
  * naming that dep's id; else (every dep done) → ready. Returns only the ids newly ready.
  */
-export function promote(store: Store): TaskId[] {
+export function promote(store: Store, hold: (t: TaskRow) => boolean = () => false): TaskId[] {
   return store.tx(() => {
     const ready: TaskId[] = [];
     for (const t of store.tasks.readyCandidates()) {
+      if (hold(t)) continue;   // 4d: held by a revision round (routing.ts revisionHolds); stays queued
       const dep = store.tasks.deps(t.id).find((d) => {
         const s = store.tasks.get(d)?.state;
         return s === 'failed' || s === 'cancelled';

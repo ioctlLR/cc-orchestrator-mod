@@ -61,6 +61,11 @@
 //   no open node by that closes cancelled, so its parent's join counts it closed. The other
 //   triggers here are not settled by fleetd's rules and climb to the judge rung in the same
 //   transaction. Rung nodes: ladder.test.ts.
+// - Retry (ruled, the socket's `retry`): a failed, escalated or dep-failed task → queued (a new
+//   start); an escalated one's open escalations resolve and their open rung nodes are cancelled
+//   (a live one stopped, superseded); at failed_attempts >= max_attempts the task's max_attempts is
+//   raised to one past them (the person chose one more attempt; failed_attempts is not reset).
+//   Any other state is refused.
 // - Outage (G29): running → queued, failed_attempts unchanged, the attempts row left running, so
 //   the next claim is the same n with replacement: true and no second row.
 // - Send-back (G4, lazy): a judge check's `send-back` names a target in its `send_back` (with one
@@ -111,6 +116,7 @@ import {
   trigger, verdict, type H,
 } from './harness-4d.ts';
 import { roundsExhaustedRung, steeringCandidates } from '../../src/templates/routing.ts';
+import { checkAgents } from '../../src/config/refs.ts';
 import type { AgentType, NodeDef, TemplateDef } from '../../src/config/types.ts';
 import type { AttemptFailure, TaskId } from '../../src/domain.ts';
 import type { TaskRow } from '../../src/store/tasks.ts';
@@ -144,6 +150,17 @@ describe('routing.ts pure helpers', () => {
     assert.deepEqual(steeringCandidates(base), []);
     assert.deepEqual(steeringCandidates({ ...base, local_equivalent: 'test-writer' }), ['test-writer']);
     assert.deepEqual(steeringCandidates({ ...base, local_equivalent: ['test-writer', 'reviewer'] }), ['test-writer', 'reviewer']);
+  });
+
+  it('refs: a list local_equivalent drops only its bad entries (G25)', () => {
+    const agents = new Map(h.cfg.agents);
+    const fg = agents.get('fact-gatherer') as AgentType & { backend: 'claude' | 'esa' };
+    agents.set('fact-gatherer', { ...fg, local_equivalent: ['test-writer', 'nobody', 'reviewer'] });
+    const errs: string[] = [];
+    checkAgents(agents, h.cfg.esaProfiles, (_f, _k, m) => { errs.push(m); });
+    assert.deepEqual(agents.get('fact-gatherer')?.local_equivalent, ['test-writer', 'reviewer']);
+    assert.equal(errs.length, 1);
+    assert.match(errs[0] as string, /nobody/);
   });
 
   it('roundsExhaustedRung: a gate escalates to fable, any other check enters at fleetd (§4 Escalation)', () => {
@@ -281,6 +298,35 @@ describe('dep-failed (G20): fleetd\'s rule cancels the dependent', () => {
   });
 });
 
+describe('a session that ends while parked (4d review, try 1)', () => {
+  it('attempt-failed from needs-input: the question is withdrawn, its rung node cancelled, then the retry', async () => {
+    const { root, a } = await runningA();
+    await h.engine.handle({ kind: 'question', task: a.id, question: 'which?', citations: [] });
+    const [q] = h.store.questions.open(a.id);
+    assert.ok(q);
+    await h.engine.handle(failed(a.id, 'died'));
+    assert.equal(state(h.store, a.id), 'queued');
+    assert.equal(h.store.questions.get(q.id)?.state, 'withdrawn');
+    assert.equal(state(h.store, one(h.store, root, '@question').id), 'cancelled');
+    assertAttemptEnded(h, a.id, 'failed');
+    assertFailedCountAgrees(h.store, a.id);
+  });
+
+  it('outage from needs-approval: the pending ask is withdrawn, queued with no attempt used', async () => {
+    const { a } = await runningA();
+    const ask = h.store.asks.create({ task: a.id, tool: 'Bash', input: { command: 'npm publish' }, input_key: 'k',
+      scope_key: 'Bash:npm publish', reason: 'grey', routed_to: 'owner' });
+    await h.engine.handle({ kind: 'parked', task: a.id, ask });
+    assert.equal(state(h.store, a.id), 'needs-approval');
+    await h.engine.handle({ kind: 'outage', task: a.id });
+    assert.equal(state(h.store, a.id), 'queued');
+    assert.equal(h.store.asks.get(ask)?.state, 'withdrawn');
+    assert.equal(row(h.store, a.id).failed_attempts, 0);
+    assert.deepEqual(attemptStates(h.store, a.id), [{ n: 1, state: 'running' }]);
+    assert.deepEqual(await run(h, a.id), { attempt: 1, replacement: true });
+  });
+});
+
 describe('outage (G29, §5 Endpoint outage)', () => {
   it('back to queued with no attempt used: same n on the next claim, replacement, no second row', async () => {
     const { a } = await runningA();
@@ -299,6 +345,92 @@ describe('outage (G29, §5 Endpoint outage)', () => {
     assert.equal(h.store.attempts.byTask(a.id).length, 2);
     await h.engine.handle(handoff(a.id, 'done'));
     assert.equal(state(h.store, a.id), 'done');
+  });
+});
+
+describe('retry (/fleet retry; ruled: a retry at max_attempts allows one more attempt)', () => {
+  it('from escalated (blocked): the escalation resolves, its rung node is cancelled, the task queued, max_attempts unchanged', async () => {
+    const { root, a } = await runningA();
+    await h.engine.handle(handoff(a.id, 'blocked'));
+    const [e] = h.store.escalations.open(a.id);
+    const j = one(h.store, root, '@escalation');
+    await h.engine.handle({ kind: 'retry', task: a.id });
+    assert.equal(state(h.store, a.id), 'queued');
+    assert.equal(h.store.escalations.get(e?.id ?? -1)?.state, 'resolved');
+    assert.equal(state(h.store, j.id), 'cancelled');
+    assert.equal(row(h.store, a.id).max_attempts, 2);
+    assert.deepEqual(await run(h, a.id), { attempt: 2, replacement: false });
+  });
+
+  it('a running rung node is stopped as superseded', async () => {
+    const { root, a } = await runningA();
+    await h.engine.handle(handoff(a.id, 'blocked'));
+    const j = one(h.store, root, '@escalation');
+    await run(h, j.id);
+    await h.engine.handle({ kind: 'retry', task: a.id });
+    assert.equal(state(h.store, j.id), 'cancelled');
+    assert.deepEqual(h.ports.stopped(), [{ task: j.id, why: 'superseded' }]);
+    assertAttemptEnded(h, j.id, 'cancelled');
+  });
+
+  it('from escalated by attempts: max_attempts is raised by one, failed_attempts kept; the next failure escalates again', async () => {
+    const { a } = await runningA({ max_attempts: 1 });
+    await h.engine.handle(failed(a.id, 'died'));
+    assert.equal(trigger(row(h.store, a.id)).kind, 'attempts');
+    await h.engine.handle({ kind: 'retry', task: a.id });
+    const t = row(h.store, a.id);
+    assert.equal(t.state, 'queued');
+    assert.equal(t.max_attempts, 2);
+    assert.equal(t.failed_attempts, 1);
+    assertFailedCountAgrees(h.store, a.id);
+    assert.deepEqual(await run(h, a.id), { attempt: 2, replacement: false });
+    await h.engine.handle(failed(a.id, 'died'));
+    assert.equal(state(h.store, a.id), 'escalated');
+    assert.equal(row(h.store, a.id).failed_attempts, 2);
+  });
+
+  it('from failed: queued; at max_attempts, max_attempts is raised by one', async () => {
+    for (const max of [2, 1]) {
+      const { a } = await runningA({ max_attempts: max });
+      const live = h.store.attempts.byTask(a.id).find((x) => x.state === 'running');
+      assert.ok(live);
+      h.store.attempts.end(live.id, { state: 'failed' });
+      h.store.tasks.update(a.id, { failed_attempts: 1 });
+      h.store.tasks.setState(a.id, 'failed', 'test: a failed attempt left failed');
+      await h.engine.handle({ kind: 'retry', task: a.id });
+      const t = row(h.store, a.id);
+      assert.equal(t.state, 'queued');
+      assert.equal(t.max_attempts, Math.max(max, 2), `max_attempts ${max}`);
+    }
+  });
+
+  it('from dep-failed: queued', async () => {
+    const root = h.engine.assign(req({ template: 'linear' }));
+    const a = one(h.store, root, 'a');
+    h.store.tasks.setState(a.id, 'dep-failed', 'test: stands in for a dep that ended failed');
+    await h.engine.handle({ kind: 'retry', task: a.id });
+    assert.equal(state(h.store, a.id), 'queued');
+  });
+
+  it('a rung node parked on its own question (needs-input) is stopped and cancelled by the retry', async () => {
+    const { root, a } = await runningA();
+    await h.engine.handle(handoff(a.id, 'blocked'));
+    const j = one(h.store, root, '@escalation');
+    await run(h, j.id);
+    await h.engine.handle({ kind: 'question', task: j.id, question: 'which reading?', citations: [] });
+    assert.equal(state(h.store, j.id), 'needs-input');
+    await h.engine.handle({ kind: 'retry', task: a.id });
+    assert.equal(state(h.store, j.id), 'cancelled');
+    assert.ok(h.ports.stopped().some((x) => x.task === j.id && x.why === 'superseded'));
+    assertAttemptEnded(h, j.id, 'cancelled');
+    assert.deepEqual(h.store.questions.open(), [], 'its question withdrawn with it');
+    assert.equal(state(h.store, one(h.store, root, '@question').id), 'cancelled', 'and that question\'s rung node');
+  });
+
+  it('a task in any other state is refused and nothing changes', async () => {
+    const { a } = await runningA();
+    await assert.rejects(h.engine.handle({ kind: 'retry', task: a.id }));
+    assert.equal(state(h.store, a.id), 'running');
   });
 });
 
@@ -713,6 +845,31 @@ describe('steering (§5 lever 3, §4 Routing, G25)', () => {
     await h.engine.handle(handoff(b.id, 'done'));
     assert.equal(row(h.store, b.id).agent_type, 'fact-gatherer', 'still the type it ran as');
     assert.equal(one(h.store, root, 'c').agent_type, 'test-writer');
+  });
+
+  it('single candidate: a spawned card\'s first node is steered too (created in promote)', async () => {
+    fg().local_equivalent = 'test-writer';
+    h.steer.owner = true;
+    const { cards: [c1] } = await specWithCards(h, ['card-1']);
+    assert.ok(c1 !== undefined);
+    assert.equal(one(h.store, c1, 'facts').agent_type, 'test-writer');
+  });
+
+  it('several candidates where nothing can await (assign, promote): claim waits for prepareClaim, which asks chooseType', async () => {
+    fg().local_equivalent = ['test-writer', 'reviewer'];
+    h.steer.owner = true;
+    const card = h.engine.assign(req({ template: 'software-like', input: [group('the card')] }));
+    const f = one(h.store, card, 'facts');
+    assert.equal(f.agent_type, 'fact-gatherer', 'not chosen yet');
+    h.engine.promote();
+    assert.throws(() => h.engine.claim(f.id), /prepareClaim/);
+    await h.engine.prepareClaim(f.id);
+    const calls = h.ports.of('chooseType');
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0]?.args[0], ['test-writer', 'reviewer']);
+    assert.equal(calls[0]?.inTx, false);
+    assert.equal(row(h.store, f.id).agent_type, 'test-writer');
+    assert.deepEqual(await run(h, f.id), { attempt: 1, replacement: false });
   });
 
   it('a retry after a failed attempt is a new start: it is steered', async () => {

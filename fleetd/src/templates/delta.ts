@@ -1,0 +1,188 @@
+// Revisions and the card delta (STEP-1-PLAN.md §3 Item 4 "4d", §7 G21, G35; DESIGN.md §4
+// Revisions, Commits and snapshots, §3 Accounts, §10 fleet_verdict). The rules are pinned in the
+// header of test/templates/delta.test.ts. Pure deciders returning Plans over a read-only View.
+//
+// Records kept on the spec root's `notes` (the root container's): `clarifications` (for the merge
+// report), `revision` (the open revision round: its phase and the scope-change verdict's
+// carry_snapshot); on a card root's `notes`: `carry_next` (the carry_snapshot the next instance
+// of the implement node takes, consumed by the engine when it creates that node).
+
+import type { TemplateDef } from '../config/types.ts';
+import { TERMINAL, type CitationGroup, type TaskId } from '../domain.ts';
+import type { PipelineRow } from '../store/pipelines.ts';
+import type { TaskRow } from '../store/tasks.ts';
+import type { CardDelta, EngineEvent } from './engine.ts';
+import { closeRung, recordOf, requeue, supersedeTask } from './ladder.ts';
+import type { NodeCtx } from './plain.ts';
+import type { Op, Plan, View } from './plan.ts';
+import { revision, type RevisionRecord } from './routing.ts';
+import { cardSpawn, successor } from './walk.ts';
+
+export const CARRY_KEY = 'carry_next';
+
+type Verdict = Extract<EngineEvent, { kind: 'verdict' }>;
+
+// ---- the delta's refusals (§4 Revisions: integrated work is never cancelled or restarted) ----
+
+/** Why a delta is refused, or null; `cards` are the spec's card pipelines. */
+export function deltaRefusal(delta: CardDelta, cards: PipelineRow[]): string | null {
+  const byRoot = new Map(cards.map((p) => [p.root, p]));
+  const changeable = (what: string, root: TaskId): string | null => {
+    const p = byRoot.get(root);
+    if (p === undefined) return `${what} ${root} is not a card pipeline of the spec`;
+    return p.state === 'open' ? null : `${what} ${root} is ${p.state}: integrated work is never cancelled or restarted`;
+  };
+  for (const r of delta.cancelled) { const why = changeable('cancelled', r); if (why) return why; }
+  for (const { root } of delta.revised) { const why = changeable('revised', root); if (why) return why; }
+  for (const r of delta.kept) if (!byRoot.has(r)) return `kept ${r} is not a card pipeline of the spec`;
+  for (const [i, a] of delta.added.entries()) {
+    for (const d of a.deps ?? []) if (!byRoot.has(d)) return `added card ${i}: dep ${d} is not a card pipeline of the spec`;
+    for (const j of a.after ?? []) {
+      if (!Number.isInteger(j) || j < 0 || j >= i) return `added card ${i}: after ${j} is not an earlier added card`;
+    }
+  }
+  return null;
+}
+
+/**
+ * The delta event (ruled): accepted only once a revision round's check-cards has accepted and no
+ * delta has been applied since, and applied whole: kept untouched, cancelled as a root cancel,
+ * revised restarted, added spawned under the spec's card spawn (so they hold its join).
+ */
+export function planDelta(v: View, ev: Extract<EngineEvent, { kind: 'delta' }>): Plan {
+  const spec = ev.root;
+  const rev = revision(v, spec);
+  if (rev?.phase !== 'delta') throw new Error(`delta for ${spec}: no revision round awaits one (${rev?.phase ?? 'none open'})`);
+  const why = deltaRefusal(ev.delta, cardPipelines(v, spec));
+  if (why !== null) throw new Error(`delta refused: ${why}`);
+  const ops: Op[] = [{ op: 'patch-notes', task: spec, patch: { revision: { ...rev, phase: 'spent' } } }];
+  for (const r of ev.delta.cancelled) ops.push({ op: 'cancel-pipeline', root: r });
+  if (ev.delta.added.length > 0) ops.push(...spawnAdded(v, spec, ev.delta.added));
+  for (const { root, card } of ev.delta.revised) ops.push(...planRestart(v, root, card, rev.carry_snapshot));
+  return ops;
+}
+
+/** The spec's card pipelines: children of its card spawn's instances (never its QA pipelines). */
+export function cardPipelines(v: View, spec: TaskId): PipelineRow[] {
+  const spawn = cardSpawn(v.def(spec));
+  if (spawn === undefined) return [];
+  return v.children(spec).filter((p) => p.parent_task !== null && v.task(p.parent_task).node === spawn.id);
+}
+
+/**
+ * Added cards: children of the spec's latest card-spawn instance, deps on existing roots and on
+ * earlier added items. When that spawn's join is already done (the delta came after the cards
+ * integrated, e.g. after QA), the walk re-enters at a new join instance: the spec's open nodes
+ * after the join are superseded and land, QA and merge follow the new join, so they wait for the
+ * added cards. The QA pipelines are left as they are.
+ */
+function spawnAdded(v: View, spec: TaskId, added: CardDelta['added']): Op[] {
+  const def = v.def(spec);
+  const node = cardSpawn(def);
+  const spawn = node && v.nodes(spec).filter((t) => t.node === node.id).at(-1);
+  if (!node?.spawn || !spawn) throw new Error(`delta for ${spec}: the spec has no card spawn`);
+  const ops: Op[] = [{ op: 'spawn', task: spawn.id, template: node.spawn.template,
+    items: added.map((a) => ({ input: a.card, deps: a.after ?? [], roots: a.deps ?? [] })) }];
+  const joinAt = def.nodes.findIndex((n) => n.function === 'join' && n.join === node.id);
+  const join = joinAt < 0 ? undefined : def.nodes[joinAt];
+  const lastJoin = join && v.nodes(spec).filter((t) => t.node === join.id && t.seq > spawn.seq).at(-1);
+  if (!join || lastJoin?.state !== 'done') return ops;
+  const after = new Set(def.nodes.slice(joinAt + 1).map((n) => n.id));
+  for (const t of v.nodes(spec)) if (after.has(t.node)) ops.push(...supersedeTask(t, 'superseded: the delta added cards'));
+  return [...ops, { op: 'create-node', root: spec, node: join.id, deps: [] }];
+}
+
+/**
+ * §4 Revisions: a revised card restarts from tests on the same worktree: its open tasks are
+ * cancelled (workers stopped, superseded), the worktree snapshotted and reset to the last gate,
+ * and only then the rounds reset, the revised card written as the card input, and a fresh
+ * restart node created; facts is not re-run. The next implement takes the reviser's carry_snapshot.
+ */
+export function planRestart(v: View, root: TaskId, card: CitationGroup[], carry: boolean | undefined): Op[] {
+  const def = v.def(root);
+  const then: Plan = [
+    { op: 'reset-rounds', root },
+    { op: 'write-artifact', task: root, name: def.input, value: card },
+    ...(carry !== undefined ? [{ op: 'patch-notes', task: root, patch: { [CARRY_KEY]: { node: implementNode(def), value: carry } } } as Op] : []),
+    { op: 'create-node', root, node: restartNode(def), deps: [] },
+  ];
+  return [{ op: 'supersede', root, except: [] }, { op: 'snapshot-reset', task: root, root, to: 'last_gate', then }];
+}
+
+/** The node a revised card restarts from: the one after the first (tests, after facts). */
+function restartNode(def: TemplateDef): string {
+  const first = def.nodes[0];
+  const n = first && successor(def, first.id);
+  if (!n) throw new Error(`template ${def.name}: no node to restart from`);
+  return n.id;
+}
+
+/** The node that follows the first gate (implement): the one carry_snapshot is for (§4 Revisions). */
+export function implementNode(def: TemplateDef): string {
+  const gate = def.nodes.find((n) => n.function === 'check' && n.commit === true);
+  const n = gate && successor(def, gate.id);
+  if (!n) throw new Error(`template ${def.name}: no node after a gate`);
+  return n.id;
+}
+
+// ---- spec-revision verdicts on a ladder rung (§4 Revisions, G21) ----
+
+/**
+ * spec-revision from a rung: a clarification is recorded on the spec root and the escalated task
+ * retried (or, with a revised card, the card restarted); a scope change pauses the spec's open
+ * cards, parks a re-approval carrying the revised spec, and opens a revision round.
+ */
+export function planRevision(v: View, c: NodeCtx, ev: Verdict): Plan {
+  if (c.task.state !== 'running') throw new Error(`verdict for rung ${c.task.id}, which is ${c.task.state}`);
+  const rec = recordOf(c.task);
+  const esc = rec.kind === 'escalation' ? v.escalation(rec.id) : undefined;
+  if (!esc || esc.state !== 'open') throw new Error(`spec-revision on rung ${c.task.id}: no open escalation`);
+  const e = v.task(esc.task);
+  const spec = specRootOf(v, e.root);
+  const notes = typeof ev.notes === 'string' ? { kind: 'clarification' as const, text: ev.notes } : ev.notes;
+  const head: Op[] = [...closeRung(c.task, `spec-revision: ${notes.kind}`),
+    { op: 'resolve', record: rec, resolution: { decision: 'spec-revision', by: esc.rung, notes, revised: ev.revised } }];
+  if (notes.kind === 'clarification') return [...head, ...clarification(v, spec, e, notes.text, ev)];
+  return [...head, ...scopeChange(v, spec, e, ev)];
+}
+
+function clarification(v: View, spec: TaskId, e: TaskRow, text: string, ev: Verdict): Op[] {
+  const prior = asRecord(v.task(spec).notes).clarifications;
+  const ops: Op[] = [{ op: 'patch-notes', task: spec, patch: { clarifications: [...(Array.isArray(prior) ? prior : []), { text, task: e.id }] } }];
+  if (ev.revised === undefined) return [...ops, ...retry(e, 'clarification recorded')];
+  if (e.root === spec) throw new Error(`clarification with a revised card for task ${e.id}, which is not in a card pipeline`);
+  return [...ops, ...planRestart(v, e.root, ev.revised, ev.carry_snapshot)];
+}
+
+function scopeChange(v: View, spec: TaskId, e: TaskRow, ev: Verdict): Op[] {
+  const def = v.def(spec);
+  const approve = def.nodes.find((n) => n.function === 'check' && n.by === 'user' && n.approval !== 'merge');
+  if (approve === undefined) throw new Error(`scope change on ${spec}: template ${def.name} has no approval to re-run`);
+  const specName = approve.in?.[0];
+  const carriesSpec = specName !== undefined && ev.revised !== undefined;
+  const rev: RevisionRecord = { phase: 'reapproval', carry_snapshot: ev.carry_snapshot ?? false };
+  // An escalated card task waits under the pause; one of the spec's own nodes is superseded,
+  // since decompose and check-cards run again after the re-approval.
+  const first: Op[] = e.root === spec
+    ? (TERMINAL.has(e.state) ? [] : [{ op: 'state', task: e.id, to: 'cancelled', reason: 'superseded by the scope change (§4 Revisions)' }])
+    : retry(e, 'scope change: waits for the re-approval');
+  return [
+    ...first,
+    ...cardPipelines(v, spec).filter((p) => p.state === 'open').map((p): Op => ({ op: 'set-reapproval', root: p.root, on: true })),
+    { op: 'create-node', root: spec, node: approve.id, deps: [],
+      ...(carriesSpec ? { fields: { out_artifacts: [specName] }, write: [{ name: specName, value: ev.revised }] } : {}) },
+    { op: 'patch-notes', task: spec, patch: { revision: rev } },
+  ];
+}
+
+const retry = (e: TaskRow, reason: string): Op[] => e.state === 'escalated' ? requeue(e, reason) : [];
+
+/** A card pipeline's spec: the pipeline of its parent task; any other pipeline is its own spec. */
+function specRootOf(v: View, root: TaskId): TaskId {
+  const p = v.pipeline(root);
+  return p.parent_task !== null ? v.task(p.parent_task).root : root;
+}
+
+function asRecord(x: unknown): Record<string, unknown> {
+  return typeof x === 'object' && x !== null && !Array.isArray(x) ? x as Record<string, unknown> : {};
+}

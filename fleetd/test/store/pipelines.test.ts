@@ -82,6 +82,16 @@ describe('pipelines', () => {
     assert.deepEqual(store.pipelines.get(root)?.rounds, { test: 2, review: 0, qa: 1 });
   });
 
+  it('resetRounds sets every counter back to 0 and keeps the limits; unknown pipeline throws', () => {
+    const root = makePipeline();
+    store.pipelines.bumpRound(root, 'test');
+    store.pipelines.bumpRound(root, 'review');
+    store.pipelines.resetRounds(root);
+    assert.deepEqual(store.pipelines.get(root)?.rounds, { test: 0, review: 0, qa: 0 });
+    assert.deepEqual(store.pipelines.get(root)?.round_limits, LIMITS);
+    assert.throws(() => store.pipelines.resetRounds(4242));
+  });
+
   it('setLastGate records the gate commit', () => {
     const root = makePipeline();
     store.pipelines.setLastGate(root, 'abc123');

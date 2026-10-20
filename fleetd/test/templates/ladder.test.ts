@@ -221,6 +221,32 @@ describe('ladder for escalations (§4 Escalation, G19)', () => {
     assert.deepEqual(one(h.store, root, '@escalation').performer, { kind: 'judge' });
   });
 
+  it('the judge\'s accept of an attempts escalation allows one more attempt (max_attempts + 1, as a retry)', async () => {
+    const root = h.engine.assign(req({ template: 'linear', max_attempts: 1 }));
+    const a = one(h.store, root, 'a');
+    await run(h, a.id);
+    await h.engine.handle({ kind: 'attempt-failed', task: a.id, failure: 'died' });
+    const j = rung(root);
+    await run(h, j.id);
+    await h.engine.handle(verdict(j.id, 'accept'));
+    assert.equal(row(h.store, a.id).state, 'queued');
+    assert.equal(row(h.store, a.id).max_attempts, 2);
+    assert.equal(row(h.store, a.id).failed_attempts, 1);
+    assert.deepEqual(await run(h, a.id), { attempt: 2, replacement: false });
+  });
+
+  it('a climb goes up: an escalate naming the current rung or one below is refused', async () => {
+    const { root, a } = await escalatedA();
+    const j = rung(root);
+    await run(h, j.id);
+    await h.engine.handle(verdict(j.id, 'escalate'));
+    const f = rung(root);
+    await run(h, f.id);
+    await assert.rejects(h.engine.handle({ kind: 'escalate', task: f.id, to: 'fable', reason: 'r', citations: [] }));
+    assert.equal(row(h.store, f.id).state, 'running');
+    assert.equal(h.store.escalations.open(a.id)[0]?.rung, 'fable');
+  });
+
   it('rollback_to on the retry: an owned ref is reset to before the task is ready again', async () => {
     const { root, a } = await escalatedA();
     const j = rung(root);

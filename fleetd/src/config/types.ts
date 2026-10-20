@@ -57,7 +57,7 @@ export interface AgentType {
 	active_ms?: number;
 	max_questions?: number;
 	scope: 'project' | 'global';
-	local_equivalent?: string;
+	local_equivalent?: string | string[]; /* a list is G25's future form (chooseType picks) */
 	grey?: string[]; /* G12 */
 }
 

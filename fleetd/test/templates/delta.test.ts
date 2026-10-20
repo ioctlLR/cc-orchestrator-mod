@@ -288,6 +288,67 @@ describe('revisions (§4 Revisions, G21)', () => {
   });
 });
 
+describe('revision rounds: the spec itself (4d review, try 1)', () => {
+  it('a scope change from an escalated spec node supersedes it: after the re-approval one walk, through decompose again', async () => {
+    const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
+    await step(h, one(h.store, spec, 'draft').id, { outcome: 'done', artifacts: { spec: [group('spec v1')] } });
+    h.engine.promote();
+    await answer(h, one(h.store, spec, 'approve').id, { user: 'accept' });
+    const d1 = one(h.store, spec, 'decompose');
+    await step(h, d1.id, { outcome: 'blocked' });
+    const esc = one(h.store, spec, '@escalation');
+    await run(h, esc.id);
+    await h.engine.handle(scopeChange(esc.id, [group('spec v2')]));
+    assert.equal(state(h.store, d1.id), 'cancelled', 'superseded, not requeued: no second walk');
+    h.engine.promote();
+    const approve2 = latest(h.store, spec, 'approve');
+    assert.equal(approve2.state, 'needs-approval');
+    await answer(h, approve2.id, { user: 'accept' });
+    assert.equal(instances(h.store, spec, 'decompose').filter((t) => t.state !== 'cancelled').length, 1);
+    const d2 = latest(h.store, spec, 'decompose');
+    assert.deepEqual(h.store.tasks.deps(d2.id), [approve2.id]);
+    await step(h, d2.id, { outcome: 'done' });
+    await step(h, one(h.store, spec, 'check-cards').id, { decision: 'accept' });
+    h.engine.promote();
+    assert.equal(one(h.store, spec, 'spawn-cards').state, 'done', 'no cards existed yet: the round spawns them');
+    assert.equal(h.store.tasks.children(spec).length, 1);
+    assert.equal(one(h.store, spec, 'join-cards').state, 'running');
+  });
+
+  it('while the round is open the spec\'s join holds: nothing after it runs until the delta is applied', async () => {
+    const { specRoot: spec, cards: [c1, c2] } = await specWithCards(h, ['card-1', 'card-2']);
+    assert.ok(c1 !== undefined && c2 !== undefined);
+    await drain(h, {}, { defaults: true, only: (t) => t.root === c1 });
+    const { esc } = await blockedAtImplement(c2);
+    await h.engine.handle(scopeChange(esc.id, [group('spec v2')]));
+    await h.engine.handle({ kind: 'cancel', task: c2 });
+    h.engine.promote();
+    assert.equal(one(h.store, spec, 'join-cards').state, 'running', 'every card closed, but the re-approval is pending');
+    assert.deepEqual(instances(h.store, spec, 'land'), []);
+    await answer(h, latest(h.store, spec, 'approve').id, { user: 'accept' });
+    await step(h, latest(h.store, spec, 'decompose').id, { outcome: 'done' });
+    await step(h, latest(h.store, spec, 'check-cards').id, { decision: 'accept' });
+    h.engine.promote();
+    assert.equal(one(h.store, spec, 'join-cards').state, 'running', 'still held: the delta is not applied');
+    await applyDelta(spec, { kept: [c1] });
+    h.engine.promote();
+    assert.equal(one(h.store, spec, 'join-cards').state, 'done');
+    assert.equal(one(h.store, spec, 'land').state, 'ready');
+  });
+
+  it('a revised card\'s open question is withdrawn with the superseded task', async () => {
+    const { spec, c3 } = await revisionRound();
+    const t3 = latest(h.store, c3, 'tests');
+    await h.engine.handle({ kind: 'question', task: t3.id, question: 'which fixture?', citations: [] });
+    const [q] = h.store.questions.open(t3.id);
+    assert.ok(q);
+    await applyDelta(spec, { revised: [{ root: c3, card: [group('card-3 v2')] }] });
+    assert.equal(state(h.store, t3.id), 'cancelled');
+    assert.equal(h.store.questions.get(q.id)?.state, 'withdrawn');
+    assert.ok(h.ports.stopped().some((x) => x.task === t3.id && x.why === 'superseded'));
+  });
+});
+
 describe('the card delta (§4 Revisions)', () => {
   it('ruled: a delta outside a revision round is refused', async () => {
     const { spec, c2, c3 } = await threeCards();
@@ -483,6 +544,46 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
     assert.equal(one(h.store, spec, 'merge-approval').state, 'needs-approval');
   });
 
+  it('a scope change after QA: added cards are card pipelines, QA pipelines untouched, land again only after a new join', async () => {
+    const spec = await runSpec([defects('d1'), defects('d2'), defects('d3')]);
+    const joinQa = latest(h.store, spec, 'join-qa');
+    assert.equal(joinQa.state, 'escalated');
+    const qaOf = (): [TaskId, string | undefined][] => h.store.tasks.children(spec)
+      .filter((k) => h.store.pipelines.get(k)?.template === 'qa-like').map((k) => [k, h.store.pipelines.get(k)?.state]);
+    const qaBefore = qaOf();
+    assert.equal(qaBefore.length, 3);
+    const esc = one(h.store, spec, '@escalation');
+    await run(h, esc.id);
+    await h.engine.handle(scopeChange(esc.id, [group('spec v3')]));
+    assert.equal(state(h.store, joinQa.id), 'cancelled', 'a spec node escalated: superseded');
+    h.engine.promote();
+    await answer(h, latest(h.store, spec, 'approve').id, { user: 'accept' });
+    await step(h, latest(h.store, spec, 'decompose').id, { outcome: 'done' });
+    await step(h, latest(h.store, spec, 'check-cards').id, { decision: 'accept' });
+    const lands = instances(h.store, spec, 'land').length;
+    const spawns = instances(h.store, spec, 'spawn-cards').length;
+    await assert.rejects(applyDelta(spec, { kept: [qaBefore[0]?.[0] as TaskId] }), 'a QA pipeline is not a card of the spec');
+    await applyDelta(spec, { added: [{ card: [group('card-x')] }] });
+
+    const cx = h.store.tasks.children(spec)
+      .find((k) => JSON.stringify(h.ports.artifact(k, 'card')) === JSON.stringify([group('card-x')]));
+    assert.ok(cx !== undefined);
+    const p = h.store.pipelines.get(cx);
+    assert.equal(p?.template, 'software-like');
+    assert.equal(row(h.store, p?.parent_task as TaskId).node, 'spawn-cards');
+    assert.equal(instances(h.store, spec, 'spawn-cards').length, spawns, 'under the existing card spawn');
+    assert.deepEqual(qaOf(), qaBefore, 'QA pipelines untouched');
+
+    h.engine.promote();
+    assert.equal(latest(h.store, spec, 'join-cards').state, 'running', 'a new join waits for the added card');
+    assert.equal(instances(h.store, spec, 'land').length, lands, 'no land before it');
+    await drain(h, {}, { defaults: true, only: (t) => t.root === cx });
+    h.engine.promote();
+    assert.equal(latest(h.store, spec, 'join-cards').state, 'done');
+    assert.equal(instances(h.store, spec, 'land').length, lands + 1);
+    assert.equal(latest(h.store, spec, 'land').state, 'ready');
+  });
+
   it('the third QA round with limit 2 escalates instead of re-entering', async () => {
     const spec = await runSpec([defects('d1'), defects('d2'), defects('d3')]);
     assert.equal(h.store.pipelines.get(spec)?.round_limits.qa, 2);
@@ -557,6 +658,35 @@ describe('G34: spawn and cancel edge cases', () => {
     await h.engine.handle({ kind: 'cancel', task: root });
     assert.equal(state(h.store, a.id), 'cancelled');
     assert.ok(h.ports.stopped().some((s) => s.task === a.id && s.why === 'cancel'));
+  });
+
+  it('(c) cancel stops a worker parked on a held call (needs-approval) and ends its attempt row', async () => {
+    const root = h.engine.assign(req({ template: 'linear' }));
+    const a = one(h.store, root, 'a');
+    await run(h, a.id);
+    await h.engine.handle({ kind: 'parked', task: a.id, ask: 1 });
+    assert.equal(state(h.store, a.id), 'needs-approval');
+    await h.engine.handle({ kind: 'cancel', task: root });
+    assert.equal(state(h.store, a.id), 'cancelled');
+    assert.deepEqual(h.ports.stopped(), [{ task: a.id, why: 'cancel' }]);
+    assertAttemptEnded(h, a.id, 'cancelled');
+  });
+
+  it('(c) cancel closes the cancelled tasks\' records: an escalation resolved, a question withdrawn', async () => {
+    const r1 = h.engine.assign(req({ template: 'linear' }));
+    const a1 = one(h.store, r1, 'a');
+    await run(h, a1.id);
+    await h.engine.handle(handoff(a1.id, 'blocked'));
+    const r2 = h.engine.assign(req({ template: 'linear' }));
+    const a2 = one(h.store, r2, 'a');
+    await run(h, a2.id);
+    await h.engine.handle({ kind: 'question', task: a2.id, question: 'which?', citations: [] });
+    await h.engine.handle({ kind: 'cancel', task: r1 });
+    await h.engine.handle({ kind: 'cancel', task: r2 });
+    assert.deepEqual(h.store.escalations.open(), []);
+    assert.deepEqual(h.store.questions.open(), []);
+    assert.equal(state(h.store, one(h.store, r1, '@escalation').id), 'cancelled');
+    assert.equal(state(h.store, one(h.store, r2, '@question').id), 'cancelled');
   });
 
   it('(c) a parked user check is cancelled without a stop', async () => {

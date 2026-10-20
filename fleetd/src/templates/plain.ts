@@ -1,17 +1,18 @@
 // 4c's deciders: the plain paths as pure functions returning a Plan (STEP-1-PLAN.md §2.4,
 // §3 4c; the rules are pinned in the header of test/templates/engine.test.ts). A completion
 // walks on, a send-back on a node with no `rounds` appends its target, user and external checks,
-// spawn and join. Everything else (outcomes other than done, review changes, red scripts,
-// rounds, gates, revisions, the ladder) throws NotRoutedYet: 4d's routing.ts takes over
-// planEvent and falls back to these for the plain paths.
+// spawn and join. 4d's routing.ts routes every event first and falls back to these for the plain
+// paths; what they do not route (outcomes other than done, review changes, red scripts, rounds,
+// gates) still throws NotRoutedYet, so a caller that skips routing.ts fails loudly.
 
 import type { NodeDef, TemplateDef } from '../config/types.ts';
 import type { PipelineRow } from '../store/pipelines.ts';
 import type { TaskRow } from '../store/tasks.ts';
 import type { EngineEvent } from './engine.ts';
+import { fleetdRung, notesText } from './ladder.ts';
 import { NotRoutedYet, type Op, type Plan } from './plan.ts';
 import type { SpawnItem } from './ports.ts';
-import { isWorker } from './walk.ts';
+import { isLiveWorker } from './walk.ts';
 
 /** What a decider sees of one node task. `node` is absent for a task with no template node (4d's
  *  ladder nodes, `@escalation` / `@question`, G19). */
@@ -76,7 +77,8 @@ export function planEvent(ctx: NodeCtx, ev: NodeEvent): Plan {
       if (target === undefined || !allowed.includes(target)) {
         throw new Error(`send-back from ${n.id} to ${String(ev.target)}: not one of its targets (${allowed.join(', ')})`);
       }
-      return sendBack(c, target, ev.notes ? `send-back: ${ev.notes}` : 'send-back');
+      const notes = notesText(ev.notes);
+      return sendBack(c, target, notes ? `send-back: ${notes}` : 'send-back');
     }
     case 'script': {
       requireState(c, 'running', 'script result');
@@ -104,8 +106,8 @@ export function planEvent(ctx: NodeCtx, ev: NodeEvent): Plan {
       const target = n.send_back?.[0];
       if (target !== undefined) return sendBack(c, target, `external ${name} failed`);
       // G22 (ruled 2026-10-20): no send_back → escalates at fleetd; no successor.
-      return [{ op: 'escalate', task: c.task.id, trigger: { kind: 'external-failure', check: n.id, external: name },
-        reason: `external ${name} failed` }];
+      const trigger = { kind: 'external-failure', check: n.id, external: name };
+      return [{ op: 'escalate', task: c.task.id, trigger, reason: `external ${name} failed`, rung: fleetdRung(trigger) }];
     }
   }
 }
@@ -137,8 +139,12 @@ export function planEntry(ctx: NodeCtx, f: EntryFacts): Plan {
       if (!spec) throw new Error(`spawn node ${c.node.id} has no spawn`);
       if (!f.templateKnown || 'error' in f.items) {
         const bad = 'error' in f.items ? `${spec.over}: ${f.items.error}` : `template ${spec.template} is not loaded`;
-        return [...ops, { op: 'escalate', task: id, trigger: { kind: 'spawn-input', over: spec.over, reason: bad },
-          reason: `spawn ${c.node.id}: ${bad}` }];
+        const trigger = { kind: 'spawn-input', over: spec.over, reason: bad };
+        return [...ops, { op: 'escalate', task: id, trigger, reason: `spawn ${c.node.id}: ${bad}`, rung: fleetdRung(trigger) }];
+      }
+      if (f.items.length === 0) {   // G34 (a): a spawn over an empty list escalates instead of releasing its join
+        const trigger = { kind: 'spawn-empty', over: spec.over };
+        return [...ops, { op: 'escalate', task: id, trigger, reason: `spawn ${c.node.id}: ${spec.over} is empty`, rung: fleetdRung(trigger) }];
       }
       return [...ops, { op: 'spawn', task: id, template: spec.template, items: f.items },
         ...complete(c, `spawned ${f.items.length}`)];
@@ -153,15 +159,18 @@ export function planJoin(c: NodeCtx): Plan {
   return complete(withNode(c), 'every child closed');
 }
 
-/** Cancel of an open pipeline root: every non-terminal task of it and its children, recursively. */
+/**
+ * Cancel of an open pipeline root: every non-terminal task of it and its children, recursively;
+ * a live worker is stopped and its attempt row ended cancelled (G34 c), a parked user check is not.
+ */
 export function planCancel(pipelines: { pipeline: PipelineRow; open: TaskRow[] }[]): Plan {
   const ops: Op[] = [];
   for (const { pipeline, open } of pipelines) {
     for (const t of open) {
       if (t.id === pipeline.root) continue;
       ops.push({ op: 'state', task: t.id, to: 'cancelled', reason: `pipeline ${pipeline.root} cancelled` });
-      if (t.state === 'running' && isWorker(t)) {
-        ops.push({ op: 'stop', task: t.id, why: 'cancel' });
+      if (isLiveWorker(t)) {
+        ops.push({ op: 'end-attempt', task: t.id, end: { state: 'cancelled', ended_by: 'cancel' } }, { op: 'stop', task: t.id, why: 'cancel' });
       }
     }
     if (pipeline.state === 'open') ops.push({ op: 'close', root: pipeline.root, as: 'cancelled' });

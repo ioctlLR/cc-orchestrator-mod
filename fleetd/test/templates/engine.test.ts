@@ -86,8 +86,8 @@
 //                    node names a send_back, → done with a state_reason naming the failure and
 //                    its first target appended alone (dep on the check); with none, running →
 //                    escalated with a non-null `trigger` naming the external failure, and no
-//                    successor is created (so in qa-like no qa instance exists). The ladder rung
-//                    that then takes it (an escalations row, fleetd's rules) is 4d's.
+//                    successor is created (so in qa-like no qa instance exists); as ruled for 4d
+//                    (G35) it climbs from fleetd to the judge rung in the same transaction.
 //     spawn        → reads the `over` list (ports.readArtifact on the latest done task of the
 //                    pipeline declaring it), creates one child pipeline per item in list order
 //                    (root parent = the spawn task, its pipelines row parent_task likewise, the
@@ -729,7 +729,7 @@ describe('external check (G22)', () => {
     assert.deepEqual(h.engine.inputs(qa.id), { 'qa-run': root });
   });
 
-  it('failure with no send_back (qa-like) escalates at fleetd: no qa instance is created (G22)', async () => {
+  it('failure with no send_back (qa-like) escalates at fleetd and climbs to the judge: no qa instance (G22, G35)', async () => {
     const root = h.engine.assign(req({ template: 'qa-like', input: 'run 1' }));
     h.engine.promote();
     const ci = one(h.store, root, 'ci');
@@ -738,8 +738,12 @@ describe('external check (G22)', () => {
     assert.equal(ended.state, 'escalated');
     assert.ok(ended.trigger !== null && ended.trigger !== undefined, 'the escalation carries its trigger');
     assert.match(JSON.stringify(ended.trigger), /fail/);
-    assert.deepEqual(nodeNames(h.store, root), ['ci']);
-    assert.deepEqual(h.engine.promote(), []);
+    assert.deepEqual(nodeNames(h.store, root), ['ci', '@escalation'], 'no qa instance; the judge rung node (4d ruling)');
+    const esc = one(h.store, root, '@escalation');
+    assert.deepEqual(esc.performer, { kind: 'judge' });
+    assert.equal(h.store.escalations.open(ci.id)[0]?.rung, 'judge');
+    assert.deepEqual(h.engine.promote(), [esc.id]);
+    assert.equal(state(h.store, ci.id), 'escalated', 'ci stays escalated');
     assert.equal(h.store.pipelines.get(root)?.state, 'open');
   });
 
@@ -1138,13 +1142,18 @@ describe('plans and follow-ups (the seam for 4d, §2.4)', () => {
     assert.equal(d2.carry_snapshot, true);
   });
 
-  it('a task with no template node (4d\'s ladder nodes) is refused as 4d\'s, not a crash', async () => {
-    const { root } = await runningCheck();
+  it('a ladder node with no escalation record is refused, not a crash, and nothing changes', async () => {
+    const { root, check } = await runningCheck();
     const esc = h.store.tasks.insert({
       template: 'checked', node: '@escalation', fn: 'check', root, seq: h.store.tasks.nextSeq(root),
       performer: { kind: 'judge' }, state: 'running', max_attempts: 2, budget_active_ms: 1, created_by: 'test',
     });
     assert.deepEqual(h.engine.inputs(esc), {});
-    await assert.rejects(h.engine.handle({ kind: 'verdict', task: esc, decision: 'accept', notes: '', citations: [] }), /4d/);
+    const before = h.store.tasks.byRoot(root).map((t) => [t.id, t.state]);
+    await assert.rejects(h.engine.handle({ kind: 'verdict', task: esc, decision: 'accept', notes: '', citations: [] }),
+      (err: unknown) => err instanceof Error && !(err instanceof TypeError));
+    assert.deepEqual(h.store.tasks.byRoot(root).map((t) => [t.id, t.state]), before);
+    assert.equal(state(h.store, check.id), 'running');
+    assert.deepEqual(h.store.escalations.open(), []);
   });
 });

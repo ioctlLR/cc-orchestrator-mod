@@ -94,7 +94,7 @@ export const AgentTypeSchema = z.strictObject({
 	active_ms: posInt.optional(),
 	max_questions: posInt.optional(),
 	scope: z.enum(['project', 'global']),
-	local_equivalent: nonEmpty.optional(),
+	local_equivalent: z.union([nonEmpty, z.array(nonEmpty).min(1)]).optional(),   // a list: G25
 	grey: z.array(nonEmpty).optional(),
 }).superRefine((a, ctx) => {
 	if (a.network === true)

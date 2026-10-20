@@ -17,14 +17,21 @@ export function checkAgents(agents: Map<string, Agent>, profiles: Record<string,
 		}
 	}
 	for (const [name, a] of [...agents]) {
-		const target = a.local_equivalent;
-		if (target === undefined) continue;
-		const found = target === name ? undefined : agents.get(target);
-		if (found !== undefined && found.backend === 'esa') continue;
-		const why = found !== undefined ? 'is not a local type' : target === name ? 'is the type itself' : 'is not a loaded agent type';
-		err(`agents/${name}.json`, 'ref', `local_equivalent "${target}" ${why}`);
+		const le = a.local_equivalent;
+		if (le === undefined) continue;
+		const good: string[] = [];
+		for (const target of typeof le === 'string' ? [le] : le) {   // a list is G25's form; only bad entries are dropped
+			const found = target === name ? undefined : agents.get(target);
+			if (found !== undefined && found.backend === 'esa') {
+				good.push(target);
+				continue;
+			}
+			const why = found !== undefined ? 'is not a local type' : target === name ? 'is the type itself' : 'is not a loaded agent type';
+			err(`agents/${name}.json`, 'ref', `local_equivalent "${target}" ${why}`);
+		}
+		if (good.length === (typeof le === 'string' ? 1 : le.length)) continue;
 		const { local_equivalent: _drop, ...rest } = a;
-		agents.set(name, rest);
+		agents.set(name, good.length === 0 ? rest : { ...rest, local_equivalent: typeof le === 'string' ? le : good });
 	}
 }
 
