@@ -149,7 +149,8 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 8a | tests: re-review after fix 1 | tests 1 | current model = in-flight, else resident with ready work; loadMs tie-break; split by rule |
 | 9a | **done** (data passed re-review; two test nits by the orchestrator) | data 1 | spec routing didn't fit planJoinRelease; qa ran build and ci; fact-gatherer lacked Write |
 | 4a | **done** (tests 4201f6f; impl passed review; final review: attempt validated, author, test name) | tests 0, impl 0 | |
-| L1 | tests: fix after review 1 | tests 1 | digest dropped the oldest wakes; porcelain fixtures not real; `-z`; tag named main |
+| F4 | **done** (final review: an issue whose account is no longer configured is refused) | tests 1, impl 0 | |
+| L1 | tests passed (cf45a5e, 4ab56fa); local jobs j-8e556c, j-9a68c7 implementing | tests 1 | digest dropped the oldest wakes; porcelain fixtures not real; `-z`; tag named main |
 
 ### Local-model log (the owner wants an assessment at the end: output quality given the brief, MCP tool-design suggestions)
 
@@ -204,5 +205,9 @@ From step 2's test reviews (2026-10-20; numbered after STEP-4-PLAN's G72):
 - Ruling (L1 review, for 4f): push with the full refspec `refs/heads/<t>:refs/heads/<t>` (a tag named like the branch makes `git push fleet <t>` ambiguous); the fast-forward uses `refs/remotes/fleet/<t>` in `merge --ff-only`, `update-ref` and `merge-base` (a local branch `fleet/<t>` would shadow it), and runs status and merge with `-C <worktreeFor path>`.
 - G94 (1d): fleetd requires a router with leases; in advisory mode no `granted` is emitted, so `leaseHeldSince` stays null and P8's quantum never accrues.
 - Plan amendment (1d review): 1c's `test/integration/esa-backend.int.test.ts` covers the real lease chain with the vendored ESA fake router (`queueLeaseFor`, `revokeLease`; call `keeper.renewOnce()` directly), including the holder label `fleetd/shared:<model>` that P10 relies on.
+- G91 (1b, accepted): the result tools are per task: `fleet_handoff` requires `review` for a `check` task, so pi refuses a bad handoff inside the worker's turn; routing.ts:75 stays as a backstop. Rider: for an Anthropic `check` task (no schema gate) the policy gate denies a `done` handoff without `review`.
+- G93 (1b, rejected): job dirs stay `<esa>/jobs/<task>-<attemptN>` (X5); safe beside ESA's own `j-*` dirs.
+- G95 (1b review): routing.ts:76 acts on `review: 'changes'` from a task of any fn, but DESIGN §10 says it is ignored elsewhere: guard on `fn === 'check'`. Also, the engine's `NodeEvent` handoff has no `next_steps`.
+- STEP-2-PLAN §2.2/§3 1b are stale: `resultTools({review})` replaces the `RESULT_TOOLS` constant; `buildDelegate`'s input adds `profiles`, `prompt`, `skills`. §2.2's LeasePool sketch gains `wanted()`, `waiting()`, `facts()`, `granted`/`released` and the `{esa, clock}` constructor.
 - Open for 4b's tests: register.test.ts answers no `http.fetch`; once 4b attaches, its tests must answer a minimal attach reply.
 - Ruling (4a): node:test files never live under `mod/` (`claude plugin test mod` loads every `*.test.ts` there); L1's tests are at the repo root under `test/mod-lib/`.

@@ -52,8 +52,13 @@ export class CallError extends Error {
   }
 }
 
-export interface AttachReq { session_id: string; cwd: string; account: AccountName; kind: 'chat' | `issue:${string}`; protocol: number }
-export interface AttachRes { attachment: string; project: ProjectKey | null; protocol: number; poll_interval_ms: number }
+export interface AttachReq { session_id: string; cwd: string; account?: AccountName; kind: 'chat' | `issue:${string}`; protocol: number }
+export interface AttachRes {
+  attachment: string; project: ProjectKey | null;
+  /** The mapped project's merge.json target; null with no project or no merge.json (G63). */
+  project_target: string | null;
+  protocol: number; poll_interval_ms: number;
+}
 export interface Envelope { attachment: string }   // every call but attach carries it (G7)
 
 export interface HandlerCtx {

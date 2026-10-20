@@ -180,6 +180,15 @@ describe('kind issue:<n>: the issue fixes the account (review ruling)', () => {
     }
   });
 
+  it('an issue whose account is no longer configured → 400 naming issue, no row', async () => {
+    const h = await startTestServer();
+    const n = issueFor(h, 'departed');
+    const res = await h.call('attach', body({ kind: `issue:${n}` }), PEERS.fleet);
+    assertErr(res, 400, 'bad_request');
+    assert.match(JSON.stringify(res), /issue/);
+    assert.equal(rowCount(h), 0);
+  });
+
   it('a resolved issue is accepted, for its account', async () => {
     const h = await startTestServer();
     const n = issueFor(h, 'second');
