@@ -41,6 +41,8 @@ Per sub-item of STEP-1-PLAN.md §3: plan subagent if needed → test-writer → 
 - **Final review:** the orchestrator may send back once (one fix plus one normal review). Comment/doc cleanup and one-line fixes the orchestrator does itself.
 - **Reviewers** are fresh subagents that did not write the code.
 - **Local models** (ESA MCP): swaps allowed freely. `scaffold` = Flash-Next, faster, more context, one slot, ~21 s load. `implement` = Qwen3.8-27B, slightly stronger at code, two slots, ~7 s load. Jobs start from a commit: commit first. Review `esa/<job>` with `git diff`, then run the result's cleanup command. Who does each sub-item: STEP-1-PLAN.md §5.
+- **A local fix to uncommitted work:** snapshot the files onto a throwaway branch without touching the build branch or the index (`GIT_INDEX_FILE=<tmp> git read-tree HEAD && git add <paths> && git commit-tree $(git write-tree) -p HEAD` → `git branch -f wip/<item>`), delegate with `base: wip/<item>`, take the files back with `git checkout esa/<job> -- <paths>`, then delete both branches.
+- **Waiting on a local job:** a background `until [ -f <cwd>/.esa/jobs/<job>/result.json ]; do sleep 5; done`, not `job_status` polling.
 - **Briefs** give DESIGN.md §0 as vocabulary; no re-litigating DESIGN.md. A design gap becomes a proposed doc change listed below, and building continues.
 - Owner updates: at most 40 words each. Do not use the `wrap_up` tool.
 
@@ -54,13 +56,13 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 |---|---|---|---|
 | 1a | **done** (a7a0cd0) | tests 1, impl 1 | logger could throw; double close; fixed |
 | 1b | **done** (0219300; final review: no changes) | tests 1, impl 1 | chmodded socket dirs it didn't create, fixed |
-| 2a | tests passed (3c27619, try 2); impl (local) in review | tests 1 | G31 added |
-| 7a | tests writing | 0 | |
-| 5b | tests: 1 failed review, fixing | tests 1 | no symlink-escape test |
+| 2a | **done** (52c8a72; final review: shared ThinkingLevel, exact drift check) | tests 1, impl 1 | home_binds accepted whole-home paths, fixed |
+| 7a | tests: 1 failed review, fixing | tests 1 | first-run config dir; key-in-env unasserted |
+| 3b | tests in review | 0 | |
+| 5a | tests in review (739) | 0 | |
+| 5b | tests passed (bbd323c, try 2); impl (local) in review | tests 1 | |
 | 3a | **done** (3dc08ef; final review: no changes) | tests 1, impl 1 | `asks.scope` missed `type`, fixed |
-| 3b | tests writing | 0 | |
 | 6a | **done** (e749d3c; final review: no changes) | impl 2 | addon truncated non-integer fds, fixed |
-| 5a | tests writing | 0 | |
 | 7b | fixtures committed (22cdb24) | — | scaffold |
 
 ### Local-model log (the owner wants an assessment at the end: output quality given the brief, MCP tool-design suggestions)
@@ -73,7 +75,9 @@ Ignore j-7c68d7's speed: the GPU was shared with another 100k+ session at the ti
 | j-7fd4cd | scaffold | 7b `/status` fixtures (6 files) | ~1.5 min | success | None. It flagged the invented fields (`footprint`, `lease_queue`) itself. |
 | j-698a3a | scaffold | 3a schema DDL (408 lines) | ~3 min | success; failed review try 1 | `asks.scope` dropped `type` against §2.3's explicit list (model misread). Judgement calls were sound. |
 | j-1de104 | scaffold | 1a utils (57 lines) | ~2 min | success; failed review try 1 | Logger could throw; double fd close on a failed close. The brief didn't ask for either, so mostly a brief gap. |
-| j-ac44b1 | implement | 2a types + zod schemas (438 lines) | ~7 min, 2 sessions (relayed) | success, 110/110 pass | (review pending) |
+| j-ac44b1 | implement | 2a types + zod schemas (438 lines) | ~7 min, 2 sessions (relayed) | success, 110/110; failed review try 1 | `home_binds` accepted `~/`, `.` (whole home): model, a security edge the tests didn't pin. Type drift check one-directional. |
+| j-e40fd4 | implement | 2a fix (from a temp `wip/` commit) | ~3 min | success; passed review | Drift check still missed optional-only fields (fixed in final review). |
+| j-6e3a2a | implement | 5b citations (168 lines) | ~4.5 min, ran alongside j-e40fd4 (2 slots) | success, 24/24 | (review pending) |
 
 MCP / ESA notes so far:
 - `job_status` long-polls only 50 s. Every poll costs the orchestrator a full context resend. Waiting with a background shell loop on `<cwd>/.esa/jobs/<job>/result.json` works and costs nothing until it fires. A blocking `wait_jobs([ids])`, or a completion notification, would avoid the workaround.
