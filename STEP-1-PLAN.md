@@ -229,7 +229,7 @@ swaps(id PK, endpoint, gpu, model_left, model_loaded, started_at, ended_at, held
 usage(account, model, span_s, window_start, input, output, cache_read, cache_write, weighted, PRIMARY KEY(account, model, span_s, window_start))
 ```
 
-Indexes: `tasks(root)`, `tasks(state)`, `task_deps(dep)`, `attempts(task)`, `asks(state, routed_to)`, `attachments(account, project, last_poll_at)`, `issues(account, state)`, `observations(endpoint, at)`.
+Indexes: `tasks(root)`, `tasks(state)`, `task_deps(dep)`, `attempts(task)`, `sessions(attempt)`, `tool_calls(attempt)`, `task_events(task)`, `asks(state, routed_to)`, `attachments(account, project, last_poll_at)`, `issues(account, state)`, `observations(endpoint, at)`.
 
 ```ts
 export class Store {

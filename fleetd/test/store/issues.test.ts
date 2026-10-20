@@ -100,4 +100,14 @@ describe('issues.open and resolve', () => {
     assert.deepEqual(ids(store.issues.open('owner')), [a]);
     assert.deepEqual(ids(store.issues.open('second')), [b]);
   });
+
+  it('resolve throws on an unknown issue and the second time; resolved_at stays', () => {
+    const id = store.issues.raise({ account: 'owner', kind: 'ask', root: 1, title: 't', text: 'x' });
+    assert.throws(() => store.issues.resolve(id + 100), /unknown issue/);
+    clock.advance(5);
+    store.issues.resolve(id);
+    clock.advance(5);
+    assert.throws(() => store.issues.resolve(id), /not open/);
+    assert.equal(store.issues.get(id)?.resolved_at, T0 + 5);
+  });
 });

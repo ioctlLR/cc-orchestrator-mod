@@ -109,6 +109,11 @@ describe('pipelines', () => {
     assert.equal(store.pipelines.get(a)?.state, 'closed');
   });
 
+  it('setLastGate and setWaitingReapproval throw on an unknown pipeline', () => {
+    assert.throws(() => store.pipelines.setLastGate(999, 'abc'), /unknown pipeline/);
+    assert.throws(() => store.pipelines.setWaitingReapproval(999, true), /unknown pipeline/);
+  });
+
   it('open lists open pipelines, optionally for one account', () => {
     const a = makePipeline('owner');
     const b = makePipeline('second');

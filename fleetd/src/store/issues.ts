@@ -1,0 +1,108 @@
+// IssueRepo: issues, issue_events (STEP-1-PLAN.md §2.3; DESIGN §9: one issue per top-level
+// pipeline or item). The rules it implements are pinned in the header of
+// test/store/issues.test.ts.
+
+import type { Store } from './store.ts';
+import { orNull, type Raw, row, rows } from './json.ts';
+import type { AccountName, TaskId } from '../domain.ts';
+
+export type IssueState = 'open' | 'resolved';
+
+export interface IssueRow {
+  id: number; account: AccountName; kind: string; root: TaskId | null; standalone_key: string | null;
+  title: string; state: IssueState; created_at: number; updated_at: number; resolved_at: number | null;
+}
+
+/** Exactly these three keys (strict deepEqual in the test). */
+export interface IssueEvent { at: number; kind: string; text: string }
+
+export interface RaiseIssue {
+  account: AccountName; kind: string; root?: TaskId; standalone_key?: string; title: string; text: string;
+}
+
+function toIssue(r: Raw): IssueRow {
+  return {
+    id: r.id as number,
+    account: r.account as AccountName,
+    kind: r.kind as string,
+    root: orNull<TaskId>(r.root),
+    standalone_key: orNull<string>(r.standalone_key),
+    title: r.title as string,
+    state: r.state as IssueState,
+    created_at: r.created_at as number,
+    updated_at: r.updated_at as number,
+    resolved_at: orNull<number>(r.resolved_at),
+  };
+}
+
+export class IssueRepo {
+  readonly store: Store;
+
+  constructor(store: Store) {
+    this.store = store;
+  }
+
+  /** Upsert by (account, root) or (account, standalone_key); exactly one of root / standalone_key or throw. See the test header for create/update/reopen rules. Returns the issue id. */
+  raise(i: RaiseIssue): number {
+    const hasRoot = i.root !== undefined;
+    const hasKey = i.standalone_key !== undefined;
+    if (hasRoot === hasKey) throw new Error('raise: exactly one of root and standalone_key is required');
+    return this.store.tx(() => {
+      const at = this.store.clock.now();
+      const existing = hasRoot
+        ? row(this.store.db, 'SELECT id FROM issues WHERE account = ? AND root = ?', i.account, i.root as TaskId)
+        : row(this.store.db, 'SELECT id FROM issues WHERE account = ? AND standalone_key = ?', i.account, i.standalone_key as string);
+      let id: number;
+      if (existing) {
+        id = existing.id as number;
+        this.store.db.prepare(
+          "UPDATE issues SET title = ?, updated_at = ?, state = 'open', resolved_at = NULL WHERE id = ?",
+        ).run(i.title, at, id);
+      } else {
+        const r = this.store.db.prepare(
+          `INSERT INTO issues (account, kind, root, standalone_key, title, state, created_at, updated_at, resolved_at)
+           VALUES (?, ?, ?, ?, ?, 'open', ?, ?, NULL)`,
+        ).run(
+          i.account, i.kind, hasRoot ? (i.root as TaskId) : null, hasKey ? (i.standalone_key as string) : null,
+          i.title, at, at,
+        );
+        id = Number(r.lastInsertRowid);
+      }
+      this.store.db.prepare('INSERT INTO issue_events (issue, at, kind, text) VALUES (?, ?, ?, ?)')
+        .run(id, at, i.kind, i.text);
+      return id;
+    });
+  }
+
+  get(id: number): IssueRow | undefined {
+    const r = row(this.store.db, 'SELECT * FROM issues WHERE id = ?', id);
+    return r ? toIssue(r) : undefined;
+  }
+
+  /** The issue's issue_events ordered by at then id. */
+  events(id: number): IssueEvent[] {
+    return rows(this.store.db, 'SELECT at, kind, text FROM issue_events WHERE issue = ? ORDER BY at, id', id)
+      .map((r) => ({ at: r.at as number, kind: r.kind as string, text: r.text as string }));
+  }
+
+  /** Open issues ordered by id; of one account when given. */
+  open(account?: AccountName): IssueRow[] {
+    const sql = account === undefined
+      ? "SELECT * FROM issues WHERE state = 'open' ORDER BY id"
+      : "SELECT * FROM issues WHERE state = 'open' AND account = ? ORDER BY id";
+    return rows(this.store.db, sql, ...(account === undefined ? [] : [account])).map(toIssue);
+  }
+
+  /** state 'resolved', resolved_at = now; throws on an unknown issue and on one not open. */
+  resolve(id: number): void {
+    const at = this.store.clock.now();
+    const r = this.store.db.prepare(
+      "UPDATE issues SET state = 'resolved', resolved_at = ? WHERE id = ? AND state = 'open'",
+    ).run(at, id);
+    if (Number(r.changes) === 0) {
+      const cur = row(this.store.db, 'SELECT state FROM issues WHERE id = ?', id);
+      if (!cur) throw new Error(`resolve: unknown issue ${id}`);
+      throw new Error(`resolve: issue ${id} is ${cur.state}, not open`);
+    }
+  }
+}

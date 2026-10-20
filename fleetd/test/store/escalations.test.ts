@@ -58,6 +58,8 @@ describe('escalations', () => {
     assert.equal(e?.resolved_at, T0 + 30);
     assert.throws(() => store.escalations.resolve(id, {}));
     assert.throws(() => store.escalations.setRung(id, 'user'));
+    assert.throws(() => store.escalations.setRung(id + 100, 'user'), /unknown escalation/);
+    assert.throws(() => store.escalations.setRung(id, 'user'), /not open/);
   });
 
   it('open lists open escalations, all or of one task', () => {

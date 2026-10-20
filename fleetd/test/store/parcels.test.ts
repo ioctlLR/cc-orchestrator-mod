@@ -77,6 +77,7 @@ describe('parcels', () => {
     store.parcels.markImported(a);
     assert.equal(store.parcels.get(a)?.imported_at, T0 + 2);
     assert.deepEqual(store.parcels.pending('second').map((p: { id: number }) => p.id), [b]);
-    assert.throws(() => store.parcels.markImported(a));
+    assert.throws(() => store.parcels.markImported(a), /already imported/);
+    assert.throws(() => store.parcels.markImported(a + 100), /unknown parcel/);
   });
 });

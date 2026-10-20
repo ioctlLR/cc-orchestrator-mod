@@ -1,0 +1,206 @@
+// AttemptRepo: attempts, sessions, tool_calls (STEP-1-PLAN.md §2.3; DESIGN §0 attempt,
+// §6 Replacement, G29). The rules it implements are pinned in the header of
+// test/store/attempts.test.ts.
+
+import type { Store } from './store.ts';
+import { fromBool, fromJson, orNull, toBool, toJson, type Raw, row, rows } from './json.ts';
+import type { AccountName, Outcome, TaskId } from '../domain.ts';
+
+export type AttemptState = 'running' | 'done' | 'failed' | 'cancelled';
+
+export interface AttemptRow {
+  id: number; task: TaskId; n: number; state: AttemptState; endpoint: string; model: string; account: AccountName;
+  agent_type_def: unknown; template_def: unknown; outcome: Outcome | null; ended_by: string | null;
+  error_class: string | null; failure: unknown; handoff: unknown; nudges: number; policy_violations: unknown;
+  active_ms: number | null; started_at: number; ended_at: number | null;
+}
+
+export interface NewAttempt {
+  task: TaskId; endpoint: string; model: string; account: AccountName; agent_type_def: unknown; template_def: unknown;
+}
+
+export interface AttemptEnd {
+  state: 'done' | 'failed' | 'cancelled'; outcome?: Outcome; ended_by?: string; error_class?: string;
+  failure?: unknown; handoff?: unknown; active_ms?: number;
+}
+
+export interface SessionRow {
+  id: number; attempt: number; seq: number; esa_job: string | null; engine_session_id: string | null;
+  conversation_id: string | null; started_at: number; ended_at: number | null;
+}
+
+export interface NewSession { esa_job?: string; engine_session_id?: string; conversation_id?: string }
+
+export interface ToolCallRow {
+  id: number; attempt: number; session: number | null; seq: number; tool: string; input: unknown; verdict: string;
+  reason: string | null; result: unknown; is_error: boolean; started_at: number; ended_at: number | null;
+}
+
+export interface NewToolCall {
+  attempt: number; session?: number; tool: string; input: unknown; verdict: string; reason?: string;
+  result?: unknown; is_error?: boolean;
+}
+
+function toAttempt(r: Raw): AttemptRow {
+  return {
+    id: r.id as number,
+    task: r.task as number,
+    n: r.n as number,
+    state: r.state as AttemptState,
+    endpoint: r.endpoint as string,
+    model: r.model as string,
+    account: r.account as AccountName,
+    agent_type_def: fromJson(r.agent_type_def),
+    template_def: fromJson(r.template_def),
+    outcome: orNull(r.outcome),
+    ended_by: orNull(r.ended_by),
+    error_class: orNull(r.error_class),
+    failure: fromJson(r.failure),
+    handoff: fromJson(r.handoff),
+    nudges: Number(r.nudges ?? 0),
+    policy_violations: fromJson(r.policy_violations),
+    active_ms: orNull(r.active_ms),
+    started_at: r.started_at as number,
+    ended_at: orNull(r.ended_at),
+  };
+}
+
+function toSession(r: Raw): SessionRow {
+  return {
+    id: r.id as number,
+    attempt: r.attempt as number,
+    seq: r.seq as number,
+    esa_job: orNull<string>(r.esa_job),
+    engine_session_id: orNull(r.engine_session_id),
+    conversation_id: orNull(r.conversation_id),
+    started_at: r.started_at as number,
+    ended_at: orNull(r.ended_at),
+  };
+}
+
+function toToolCall(r: Raw): ToolCallRow {
+  return {
+    id: r.id as number,
+    attempt: r.attempt as number,
+    session: orNull<number>(r.session),
+    seq: r.seq as number,
+    tool: r.tool as string,
+    input: fromJson(r.input),
+    verdict: r.verdict as string,
+    reason: orNull(r.reason),
+    result: fromJson(r.result),
+    is_error: fromBool(r.is_error),
+    started_at: r.started_at as number,
+    ended_at: orNull(r.ended_at),
+  };
+}
+
+export class AttemptRepo {
+  readonly store: Store;
+
+  constructor(store: Store) {
+    this.store = store;
+  }
+
+  /** n = 1 + the task's highest n; state 'running'; nudges 0; started_at now. Throws while another attempt of the task is running. Returns the attempt id. */
+  start(a: NewAttempt): number {
+    return this.store.tx(() => {
+      const running = row(this.store.db, "SELECT id FROM attempts WHERE task = ? AND state = 'running'", a.task);
+      if (running) throw new Error(`start: task ${a.task} already has a running attempt ${running.id}`);
+      const top = row(this.store.db, 'SELECT MAX(n) AS n FROM attempts WHERE task = ?', a.task);
+      const n = Number(top?.n ?? 0) + 1;
+      const at = this.store.clock.now();
+      const r = this.store.db.prepare(
+        `INSERT INTO attempts (task, n, state, endpoint, model, account, agent_type_def, template_def,
+           outcome, ended_by, error_class, failure, handoff, nudges, policy_violations, active_ms,
+           started_at, ended_at)
+         VALUES (?, ?, 'running', ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, 0, NULL, NULL, ?, NULL)`,
+      ).run(
+        a.task, n, a.endpoint, a.model, a.account, toJson(a.agent_type_def), toJson(a.template_def), at,
+      );
+      return Number(r.lastInsertRowid);
+    });
+  }
+
+  get(id: number): AttemptRow | undefined {
+    const r = row(this.store.db, 'SELECT * FROM attempts WHERE id = ?', id);
+    return r ? toAttempt(r) : undefined;
+  }
+
+  /** The task's attempts ordered by n. */
+  byTask(task: TaskId): AttemptRow[] {
+    return rows(this.store.db, 'SELECT * FROM attempts WHERE task = ? ORDER BY n', task).map(toAttempt);
+  }
+
+  /** Record the result, ended_at = now. Throws unless the attempt is running (it ends once). */
+  end(id: number, r: AttemptEnd): void {
+    this.store.tx(() => {
+      const cur = row(this.store.db, 'SELECT state FROM attempts WHERE id = ?', id);
+      if (!cur) throw new Error(`end: unknown attempt ${id}`);
+      if (cur.state !== 'running') throw new Error(`end: attempt ${id} is ${cur.state}, not running`);
+      this.store.db.prepare(
+        'UPDATE attempts SET state = ?, outcome = ?, ended_by = ?, error_class = ?, failure = ?, handoff = ?, active_ms = ?, ended_at = ? WHERE id = ?',
+      ).run(
+        r.state, r.outcome ?? null, r.ended_by ?? null, r.error_class ?? null,
+        toJson(r.failure), toJson(r.handoff), r.active_ms ?? null, this.store.clock.now(), id,
+      );
+    });
+  }
+
+  /** Attempts of the task in state 'failed' only (parks, replacement sessions, cancels and done do not count). */
+  failedCount(task: TaskId): number {
+    const r = row(this.store.db, "SELECT COUNT(*) AS c FROM attempts WHERE task = ? AND state = 'failed'", task);
+    return Number(r?.c ?? 0);
+  }
+
+  /** seq = 1 + the attempt's highest seq; started_at now. Returns the session id. */
+  addSession(attempt: number, s: NewSession): number {
+    return this.store.tx(() => {
+      const top = row(this.store.db, 'SELECT MAX(seq) AS seq FROM sessions WHERE attempt = ?', attempt);
+      const seq = Number(top?.seq ?? 0) + 1;
+      const r = this.store.db.prepare(
+        'INSERT INTO sessions (attempt, seq, esa_job, engine_session_id, conversation_id, started_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, NULL)',
+      ).run(
+        attempt, seq, s.esa_job ?? null, s.engine_session_id ?? null, s.conversation_id ?? null,
+        this.store.clock.now(),
+      );
+      return Number(r.lastInsertRowid);
+    });
+  }
+
+  /** ended_at = now; throws on an unknown session and on one already ended (a session ends once). */
+  endSession(id: number): void {
+    const r = this.store.db.prepare('UPDATE sessions SET ended_at = ? WHERE id = ? AND ended_at IS NULL')
+      .run(this.store.clock.now(), id);
+    if (Number(r.changes) === 0) {
+      const cur = row(this.store.db, 'SELECT id FROM sessions WHERE id = ?', id);
+      if (!cur) throw new Error(`endSession: unknown session ${id}`);
+      throw new Error(`endSession: session ${id} already ended`);
+    }
+  }
+
+  /** The attempt's sessions ordered by seq. */
+  sessions(attempt: number): SessionRow[] {
+    return rows(this.store.db, 'SELECT * FROM sessions WHERE attempt = ? ORDER BY seq', attempt).map(toSession);
+  }
+
+  /** seq = 1 + the attempt's highest tool_calls seq; started_at now. Returns the row id. */
+  recordToolCall(c: NewToolCall): number {
+    return this.store.tx(() => {
+      const top = row(this.store.db, 'SELECT MAX(seq) AS seq FROM tool_calls WHERE attempt = ?', c.attempt);
+      const seq = Number(top?.seq ?? 0) + 1;
+      const r = this.store.db.prepare(
+        'INSERT INTO tool_calls (attempt, session, seq, tool, input, verdict, reason, result, is_error, started_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+      ).run(
+        c.attempt, c.session ?? null, seq, c.tool, toJson(c.input), c.verdict, c.reason ?? null,
+        toJson(c.result), toBool(c.is_error), this.store.clock.now(),
+      );
+      return Number(r.lastInsertRowid);
+    });
+  }
+
+  /** The attempt's tool calls ordered by seq; input/result parsed, is_error a boolean (false when not given). */
+  toolCalls(attempt: number): ToolCallRow[] {
+    return rows(this.store.db, 'SELECT * FROM tool_calls WHERE attempt = ? ORDER BY seq', attempt).map(toToolCall);
+  }
+}

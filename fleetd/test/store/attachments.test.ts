@@ -129,6 +129,17 @@ describe('attachments', () => {
     assert.equal(store.attachments.newestLive('nobody'), undefined);
   });
 
+  it('detach throws on an unknown id and the second time; touch throws on an unknown id', () => {
+    const id = attach('owner', 'github/o/r');
+    assert.throws(() => store.attachments.detach('nope'), /unknown attachment/);
+    assert.throws(() => store.attachments.touch('nope', T0 + 1), /unknown attachment/);
+    clock.advance(10);
+    store.attachments.detach(id);
+    clock.advance(10);
+    assert.throws(() => store.attachments.detach(id), /already detached/);
+    assert.equal(store.attachments.get(id)?.detached_at, T0 + 10);
+  });
+
   it('newestLive ranks by attach time, not by last poll', () => {
     const first = attach('owner', 'github/o/r');
     clock.advance(10);

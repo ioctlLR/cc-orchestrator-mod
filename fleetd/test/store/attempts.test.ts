@@ -122,7 +122,7 @@ describe('attempts', () => {
     const ss = store.attempts.sessions(a);
     assert.equal(ss.length, 2);
     assert.deepEqual(
-      ss.map((s: { id: number; seq: number; esa_job: string; attempt: number }) => [s.id, s.seq, s.esa_job, s.attempt]),
+      ss.map((s: { id: number; seq: number; esa_job: string | null; attempt: number }) => [s.id, s.seq, s.esa_job, s.attempt]),
       [[s1, 1, 'job-1', a], [s2, 2, 'job-2', a]],
     );
     assert.equal(ss[0]?.engine_session_id, 'e1');
@@ -146,12 +146,35 @@ describe('attempts', () => {
     store.attempts.recordToolCall({ attempt: begin(8), tool: 'Read', input: {}, verdict: 'allow' });
     const calls = store.attempts.toolCalls(a);
     assert.deepEqual(
-      calls.map((c: { seq: number; tool: string; verdict: string; session: number }) => [c.seq, c.tool, c.verdict, c.session]),
+      calls.map((c: { seq: number; tool: string; verdict: string; session: number | null }) => [c.seq, c.tool, c.verdict, c.session]),
       [[1, 'Read', 'allow', s], [2, 'Bash', 'deny', s]],
     );
     assert.deepEqual(calls[1]?.input, { command: 'git push' });
     assert.equal(calls[1]?.reason, 'git push is fleetd\'s');
     assert.equal(calls[1]?.is_error, true);
     assert.equal(calls[0]?.is_error, false);
+  });
+});
+
+describe('attempts: unknown ids, once-only, absent links', () => {
+  it('endSession throws on an unknown session and the second time; the first ended_at stays', () => {
+    const a = begin(7);
+    const s = store.attempts.addSession(a, { esa_job: 'job-1' });
+    assert.throws(() => store.attempts.endSession(s + 100), /unknown session/);
+    clock.advance(10);
+    store.attempts.endSession(s);
+    clock.advance(10);
+    assert.throws(() => store.attempts.endSession(s), /already ended/);
+    assert.equal(store.attempts.sessions(a)[0]?.ended_at, T0 + 10);
+  });
+
+  it('an absent esa_job or session is stored as NULL and read back as null', () => {
+    const a = begin(7);
+    store.attempts.addSession(a, {});
+    store.attempts.recordToolCall({ attempt: a, tool: 'Read', input: {}, verdict: 'allow' });
+    assert.equal(store.attempts.sessions(a)[0]?.esa_job, null);
+    assert.equal(store.attempts.toolCalls(a)[0]?.session, null);
+    const raw = store.db.prepare('SELECT esa_job FROM sessions WHERE attempt = ?').get(a) as { esa_job: unknown };
+    assert.equal(raw.esa_job, null);
   });
 });

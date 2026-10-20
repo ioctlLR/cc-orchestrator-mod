@@ -108,6 +108,15 @@ describe('endpoints swap log', () => {
     store.endpoints.swapEnd(s2, T0 + 95_000);
     assert.deepEqual(store.endpoints.openSwaps('llama-router'), []);
   });
+
+  it('swapEnd throws on an unknown swap and the second time; the first ended_at stays', () => {
+    const s = store.endpoints.swapStart({ endpoint: 'llama-router', gpu: '0', model_left: null, model_loaded: 'x', at: T0 });
+    assert.throws(() => store.endpoints.swapEnd(s + 100, T0 + 1), /unknown swap/);
+    store.endpoints.swapEnd(s, T0 + 5);
+    assert.throws(() => store.endpoints.swapEnd(s, T0 + 9), /already ended/);
+    const row = store.db.prepare('SELECT ended_at FROM swaps WHERE id = ?').get(s) as { ended_at: number };
+    assert.equal(row.ended_at, T0 + 5);
+  });
 });
 
 describe('endpoints model stats', () => {

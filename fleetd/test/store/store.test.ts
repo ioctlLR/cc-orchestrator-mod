@@ -95,6 +95,24 @@ describe('Store.tx', () => {
     }
   });
 
+  it('a failed COMMIT (deferred FK) rolls back, rethrows, and the next tx works', () => {
+    const store = memoryStore();
+    try {
+      store.db.exec(`CREATE TABLE p (id INTEGER PRIMARY KEY);
+        CREATE TABLE c (id INTEGER PRIMARY KEY, p INTEGER REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED);`);
+      assert.throws(() => store.tx(() => {
+        put(store, 'a');
+        store.db.exec('INSERT INTO c (id, p) VALUES (1, 99)');
+      }), /FOREIGN KEY constraint failed/);
+      assert.deepEqual(keys(store), []);
+      assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM c').get() as { n: number }).n, 0);
+      store.tx(() => put(store, 'b'));
+      assert.deepEqual(keys(store), ['b']);
+    } finally {
+      store.close();
+    }
+  });
+
   it('a nested tx joins the outer one: both commit together', () => {
     const store = memoryStore();
     try {
