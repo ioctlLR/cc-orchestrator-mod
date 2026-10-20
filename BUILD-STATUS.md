@@ -32,6 +32,16 @@ Human section checked: 2026-10-20 11:31 -05:00
 | 0, checks needing nothing | the `SO_PEERCRED` check is done (SPIKE.md §8); the others are next |
 | 2, 4 | next: the parts that wait on nothing from you |
 
+### Asks for ESA (raise them when convenient; nothing here blocks the build)
+
+STEP-2-PLAN.md §3 0f has the detail. Building uses the stopgaps the plan names.
+
+| Ask | What | Stopgap meanwhile |
+|---|---|---|
+| R17 | The fake router's `/status` in the real router's shape, with per-model `slots` settable to null | fleetd's own `RouterFake` wrapper |
+| R18 | Export the forwarder, the mount ordering and masks, and a session-file handoff for a job that has ended | fleetd copies the forwarder and imports `dist/handoff.js` by file URL |
+| R19 | `ask_parent` takes fleetd's citation groups (or a caller-supplied schema), and its 500-character cap is stated | fleetd maps the flat citations into one group |
+
 ### Your queue (from BUILD-PLAN.md, not on the build path until you act)
 
 | What | Unblocks |
