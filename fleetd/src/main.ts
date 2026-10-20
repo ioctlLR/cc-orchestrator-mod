@@ -123,8 +123,11 @@ async function main(): Promise<number> {
   lc.register({
     name: 'engine',
     start: () => {
-      // TODO(4d): pass onAttemptEnded: (a) => gate.attemptEnded(a) once EngineDeps has it.
-      engine = new TemplateEngine({ store, config, ports: new StepOnePorts({ store }), clock, steering: () => false });
+      // The gate starts after the engine (it holds the engine); an attempt cannot end before both exist.
+      engine = new TemplateEngine({
+        store, config, ports: new StepOnePorts({ store }), clock, steering: () => false,
+        onAttemptEnded: (a) => gate.attemptEnded(a),
+      });
     },
     stop: () => {},
   });
