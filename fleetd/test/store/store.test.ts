@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import * as path from 'node:path';
 
 import { Store } from '../../src/store/store.ts';
+import { SCHEMA_VERSION } from '../../src/store/migrate.ts';
 import { realClock } from '../../src/util/clock.ts';
 import { FakeClock } from '../helpers/clock.ts';
 import { T0, memoryStore } from '../helpers/store.ts';
@@ -31,7 +32,7 @@ describe('Store.open', () => {
     const store = memoryStore();
     try {
       const row = store.db.prepare('PRAGMA user_version').get() as { user_version: number };
-      assert.equal(row.user_version, 1);
+      assert.equal(row.user_version, SCHEMA_VERSION);
       const fk = store.db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number };
       assert.equal(fk.foreign_keys, 1);
     } finally {
