@@ -22,6 +22,9 @@
 //     shows), and ends at the first later snapshot with g not loading and a model on g that the pre-swap
 //     snapshot (the last one before the start) did not have there. model_left: a model on g before and not
 //     at the end, or null (a load onto an empty GPU). model_loaded: the model new on g at the end.
+//   - A pending swap on g ends with no row at the first later snapshot with g not loading and no model new on
+//     g (a failed load; 7b implementation review). A model that shows up on g after that, with no loading
+//     snapshot of g seen since, is a start = end swap at that snapshot.
 //   - A model newly on g with no loading snapshot of g seen records a swap with started_at = ended_at =
 //     that snapshot's at.
 //   - The first snapshot ever seen records nothing (initial residency is not a swap). An unload with nothing
@@ -169,6 +172,33 @@ describe('SwapTracker: one GPU', () => {
     assert.equal(back.model_loaded, A);
     assert.equal(back.started_at, T0 + 15_000);
     assert.deepEqual(swaps().map((s) => [s.model_left, s.model_loaded]), [[A, B], [B, A]]);
+  });
+});
+
+describe('SwapTracker: a failed load (7b implementation review)', () => {
+  it('loading then not loading with nothing new → no row, and the pending start is dropped', () => {
+    snap(0, READY, on0(A));
+    snap(5_000, LOADING, {});
+    assert.deepEqual(snap(10_000, READY, {}), []);        // the load failed: GPU ready, nothing resident
+    assert.deepEqual(snap(15_000, READY, {}), []);
+    assert.equal(swaps().length, 0);
+    const row = one(snap(60_000, READY, on0(B)));         // later, B appears with no loading seen
+    assert.equal(row.model_left, null);
+    assert.equal(row.started_at, T0 + 60_000);           // not the failed load's start at 5 s
+    assert.equal(row.ended_at, T0 + 60_000);
+    const st = store.endpoints.modelStats(B);
+    assert.ok(st === undefined || st.load_ms_ewma === null, `load_ms_ewma ${st?.load_ms_ewma}`);
+  });
+
+  it('a failed load with the old model still resident → no row; a later loading starts afresh', () => {
+    snap(0, READY, on0(A));
+    snap(5_000, LOADING, on0(A));
+    assert.deepEqual(snap(10_000, READY, on0(A)), []);
+    snap(20_000, LOADING, {});
+    const row = one(snap(26_000, READY, on0(B)));
+    assert.equal(row.started_at, T0 + 20_000);
+    assert.equal(row.model_left, A);
+    assert.equal(store.endpoints.modelStats(B)?.load_ms_ewma, 6_000);
   });
 });
 

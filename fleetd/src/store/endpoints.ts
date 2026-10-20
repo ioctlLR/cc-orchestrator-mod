@@ -15,7 +15,11 @@ export interface EndpointStateRow {
 /** Exactly these three keys. */
 export interface Observation { at: number; kind: string; body: unknown }
 
-export interface NewSwap { endpoint: string; gpu: string; model_left: string | null; model_loaded: string; at: number }
+/** held and waiting default to [] (attempts fill them from step 2); both are stored as JSON. */
+export interface NewSwap {
+  endpoint: string; gpu: string; model_left: string | null; model_loaded: string; at: number;
+  held?: unknown[]; waiting?: unknown[];
+}
 
 export interface SwapRow {
   id: number; endpoint: string; gpu: string; model_left: string | null; model_loaded: string;
@@ -70,6 +74,12 @@ export class EndpointRepo {
       .run(e, this.store.clock.now(), kind, toJson(body));
   }
 
+  /** Delete the endpoint's observations with at < before; returns how many went. */
+  pruneObservations(e: string, before: number): number {
+    const r = this.store.db.prepare('DELETE FROM observations WHERE endpoint = ? AND at < ?').run(e, before);
+    return Number(r.changes);
+  }
+
   /** The endpoint's observations with at >= sinceAt (all when omitted), by at then id; body parsed. */
   observations(e: string, sinceAt?: number): Observation[] {
     const found = sinceAt === undefined
@@ -82,8 +92,8 @@ export class EndpointRepo {
   swapStart(r: NewSwap): number {
     const res = this.store.db.prepare(
       `INSERT INTO swaps (endpoint, gpu, model_left, model_loaded, started_at, ended_at, held, waiting)
-       VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL)`,
-    ).run(r.endpoint, r.gpu, r.model_left, r.model_loaded, r.at);
+       VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
+    ).run(r.endpoint, r.gpu, r.model_left, r.model_loaded, r.at, toJson(r.held ?? []), toJson(r.waiting ?? []));
     return Number(res.lastInsertRowid);
   }
 

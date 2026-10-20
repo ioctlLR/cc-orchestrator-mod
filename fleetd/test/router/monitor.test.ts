@@ -7,7 +7,7 @@
 //   export type EndpointHealth, EndpointView, ModelView as §2.7.
 //   export class RouterMonitor extends EventEmitter<{ change: [EndpointView]; health: [EndpointHealth]; swap: [SwapRow] }> {
 //     constructor(deps: { reads: RouterReads; keyFile: string; config: () => FleetConfig; store: Store; clock: Clock });
-//     start(): void; stop(): void; refresh(): Promise<EndpointView>; view(): EndpointView;
+//     start(): void; stop(): Promise<void>; refresh(): Promise<EndpointView>; view(): EndpointView;
 //   }
 // It builds its views with discovery.buildViews, validates /status with status-types.parseStatus, and feeds
 // swaps.SwapTracker (see those files' headers).
@@ -24,8 +24,9 @@
 //     poll kind does not start again while its previous read is still in flight. refresh() reads both kinds
 //     at once and resolves with the view; it never rejects. A refresh() made while a poll kind's read is in
 //     flight joins that read instead of starting a second one (the other kinds are read afresh). stop()
-//     clears every timer (clock.pending is 0), is safe twice or before start(), and a read in flight at
-//     stop() re-arms nothing when it settles. The monitor uses only the injected Clock for time and timers.
+//     clears every timer at once (clock.pending is 0), is safe twice or before start(), and a read in flight at
+//     stop() re-arms nothing when it settles; its promise resolves once that read has settled (never rejects).
+//     The monitor uses only the injected Clock for time and timers.
 //   Health: before the first poll, an in-memory placeholder { state: 'down', reason: 'unreachable' } and no
 //     models; the placeholder is not an assessment and is never written. Failures are counted per read kind
 //     (router = status(), status = serverStatus() with parseStatus, models = models()): a kind's failure
@@ -35,7 +36,11 @@
 //     parseStatus rejects → 'bad_response'. Otherwise, once any read has succeeded, it is up. So the first
 //     success → up, and after an outage it is up once every kind that reached down_after has succeeded.
 //     RouterAuthError → config_error 'auth' at once. Polling goes on at the normal cadence in every state
-//     (never faster).
+//     (never faster). A config_error lasts only while its cause does (7b implementation review): a key reason
+//     ends once readRouterKey succeeds, and 'auth' ends at any read outcome that is not an auth error, so a
+//     fixed key with the router unreachable goes down after down_after, not config_error. Any throw while
+//     turning a read's body into state (a hostile body) is a 'bad_response' failure of that read kind, and a
+//     body of any depth is stored and viewed without overflowing (status-types.ts keeps only what fleetd reads).
 //   The first real assessment (up, down or config_error) always writes endpoint_state and emits 'health',
 //     even when it equals the placeholder, so a start with the router down replaces a previous run's 'up'.
 //   Each health transition: endpoint_state('llama-router') is set (state, reason, message), view().since =
@@ -43,15 +48,15 @@
 //     health emits no 'health'.
 //   Owner issue: entering config_error (key_missing, key_mode or auth) raises one issue for the account
 //     with engineer: true, standalone_key 'router-key' (kind not pinned); its title or event text names the
-//     key file and never contains the key file's contents. Staying in config_error adds no event. Returning
-//     to up resolves it. With no engineer account no issue is raised (and nothing throws). Health messages
+//     key file and never contains the key file's contents. Staying in config_error adds no event; a new
+//     reason within it (key_missing → auth) updates the same issue with one event. Returning to up resolves it. With no engineer account no issue is raised (and nothing throws). Health messages
 //     never contain the key file's contents either.
 //   View: observedAt = clock.now() at the last read; gpus = gpu_status of the latest successful read of
 //     either kind; after a refresh() resolves, the last 'change' payload deep-equals view().
 //   Observations: after a successful refresh, the store has observations of kinds 'router', 'status' and
 //     'models' at clock.now() (per-read frequency not pinned). The 'status' body is compact: it keeps
-//     `gpu_status` and `models` and drops `replicas` (per-slot stats). Every poll prunes observations older
-//     than policy.json retention_days.
+//     `gpu_status` and `models` and drops `replicas` (per-slot stats). Polls prune observations older than
+//     policy.json retention_days, the first poll always and then at most once an hour.
 //   Swaps (G23 as ruled at the 7b test review): only /status reads feed the SwapTracker, one snapshot per
 //     successful read: gpu_status, and each model in state 'ready' with its `gpus`. /router reads feed no
 //     snapshot, so /router and /status disagreeing makes no swap. A swap that ends is emitted once as 'swap'.
@@ -672,6 +677,123 @@ describe('swaps through the monitor', () => {
     assert.equal(r.swaps[0].gpu, '0');
     assert.equal(r.swaps[0].model_left, FLASH);
     assert.equal(r.swaps[0].model_loaded, Q27);
+  });
+});
+
+describe('7b implementation review', () => {
+  function deep(n: number): unknown {
+    let d: unknown = { leaf: 1 };
+    for (let i = 0; i < n; i++) d = { d };
+    return d;
+  }
+
+  it('deeply nested bodies of every kind: up, an observation of each kind, a view that clones', async () => {
+    const r = rig();
+    const st = fixture('status-basic.json');
+    st.extra = deep(200_000);
+    st.models[FLASH].footprint = deep(200_000);
+    st.models[FLASH].leases = [{ holder: 'esa', id: 'l-1', nested: deep(200_000) }];
+    const rb = { ...routerBody({ '8101': FLASH }), extra: deep(200_000), models: { [FLASH]: { slots: 4, deep: deep(200_000) } } };
+    const md = fixture('models.json').data;
+    md[0].architecture.deep = deep(200_000);
+    r.stub.reads.serverStatus = async () => st;
+    r.stub.reads.status = async () => rb as unknown as RouterStatus;
+    r.stub.reads.models = async () => md;
+    const v = await r.monitor.refresh();
+    assert.deepEqual(v.health, { state: 'up' });
+    assert.doesNotThrow(() => structuredClone(v));
+    assert.deepEqual(v.models[FLASH]!.leases, [{ holder: 'esa', id: 'l-1' }]);
+    const kinds = new Set(r.store.endpoints.observations(E).map((o) => o.kind));
+    assert.deepEqual([...kinds].sort(), ['models', 'router', 'status']);
+    assert.deepEqual(r.changes.at(-1), r.monitor.view());
+  });
+
+  it('a body that throws while it is read → bad_response for that kind, down after down_after', async () => {
+    const r = rig();
+    await r.monitor.refresh();
+    const hostile = { status: 'idle', get gpu_status(): never { throw new Error('getter exploded'); }, instances: {} };
+    r.stub.reads.status = async () => hostile as unknown as RouterStatus;
+    await r.monitor.refresh();
+    assert.equal(r.monitor.view().health.state, 'up');
+    const h = (await r.monitor.refresh()).health;
+    assert.equal(h.state, 'down');
+    assert.equal(h.state === 'down' && h.reason, 'bad_response');
+  });
+
+  it('config_error auth ends when the reads fail otherwise: a fixed key with the router unreachable goes down', async () => {
+    const r = rig();
+    r.stub.failAll(new RouterAuthError('rejected (401 invalid_api_key)', 401));
+    assert.equal((await r.monitor.refresh()).health.state, 'config_error');
+    r.stub.failAll(new RouterError('router unreachable'));
+    await r.monitor.refresh();
+    const h = (await r.monitor.refresh()).health;
+    assert.equal(h.state, 'down');
+    assert.equal(h.state === 'down' && h.reason, 'unreachable');
+    assert.equal(r.store.endpoints.state(E)?.state, 'down');
+  });
+
+  it('config_error key_missing ends once the key file reads: a key written with the router unreachable goes down', async () => {
+    const r = rig({ key: null });
+    assert.equal((await r.monitor.refresh()).health.state, 'config_error');
+    writeKey(r.keyFile, KEY);
+    r.stub.failAll(new RouterError('router unreachable'));
+    await r.monitor.refresh();
+    const h = (await r.monitor.refresh()).health;
+    assert.equal(h.state === 'down' && h.reason, 'unreachable');
+    assert.deepEqual(r.health.map((x: any) => [x.state, x.reason]), [['config_error', 'key_missing'], ['down', 'unreachable']]);
+  });
+
+  it('key_missing → auth updates the same issue with one event naming the file, never the key', async () => {
+    const r = rig({ key: null });
+    await r.monitor.refresh();
+    const [first] = keyIssues(r.store);
+    assert.ok(first);
+    assert.equal(r.store.issues.events(first.id).length, 1);
+    writeKey(r.keyFile, KEY);
+    r.stub.failAll(new RouterAuthError('rejected (401 invalid_api_key)', 401));
+    await r.monitor.refresh();
+    await r.monitor.refresh();
+    const issues = keyIssues(r.store);
+    assert.deepEqual(issues.map((i) => i.id), [first.id]);
+    const events = r.store.issues.events(first.id);
+    assert.equal(events.length, 2);
+    assert.ok(events[1]!.text.includes(r.keyFile));
+    assert.ok(events[1]!.text.includes('rejected'));
+    assert.equal(issueText(r.store, first.id).includes(KEY), false);
+    assert.deepEqual(r.health.map((x: any) => x.reason), ['key_missing', 'auth']);
+  });
+
+  it('stop() resolves only once a read in flight has settled', async () => {
+    const r = rig();
+    const hold = deferred();
+    r.stub.statusHold = hold.promise;
+    r.monitor.start();
+    await r.clock.advanceAsync(0);
+    let done = false;
+    const p = r.monitor.stop().then(() => (done = true));
+    assert.equal(r.clock.pending, 0);
+    await new Promise((res) => setImmediate(res));
+    assert.equal(done, false, 'stop() waits for the /status read');
+    r.stub.statusHold = null;
+    hold.resolve();
+    await p;
+    assert.equal(done, true);
+    assert.equal(r.clock.pending, 0);
+  });
+
+  it('observations are pruned at most once an hour', async () => {
+    const r = rig();
+    r.clock.advance(40 * DAY);
+    await r.monitor.refresh();                         // the first poll prunes
+    const ins = r.store.db.prepare('INSERT INTO observations (endpoint, at, kind, body) VALUES (?, ?, ?, ?)');
+    const old = r.clock.now() - 31 * DAY;
+    ins.run(E, old, 'status', '{}');
+    r.clock.advance(30 * 60_000);
+    await r.monitor.refresh();
+    assert.ok(r.store.endpoints.observations(E).some((o) => o.at === old), 'kept within the hour');
+    r.clock.advance(31 * 60_000);
+    await r.monitor.refresh();
+    assert.equal(r.store.endpoints.observations(E).some((o) => o.at === old), false, 'pruned after the hour');
   });
 });
 

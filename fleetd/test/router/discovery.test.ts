@@ -29,6 +29,9 @@
 //     maxParallel null, limitError the text; a value → limitError undefined.
 //   - decodeTokS/prefillTokS: the /status entry's recent.decode_tok_s / recent.prefill_tok_s; null when
 //     `recent` is null or there is no entry.
+//   - Model ids are router data (7b implementation review): ids such as `__proto__`, `constructor` and
+//     `toString` are ordinary ids, looked up as own keys only (in /status, /router models and endpoints.json
+//     models), and the views object is a plain object with each as an own key.
 // The end-to-end path through makeEngine(...).router and RouterFake is in monitor.test.ts.
 
 import { describe, it } from 'node:test';
@@ -256,5 +259,40 @@ describe('residency (/router instances)', () => {
       cfg: cfg(),
     });
     assert.deepEqual(withPolicy, plain);
+  });
+});
+
+describe('prototype-named model ids (7b implementation review)', () => {
+  const IDS = ['__proto__', 'constructor', 'toString'];
+
+  it('are ordinary views: no throw, own keys, nothing read from Object.prototype', () => {
+    const models: ServerModel[] = IDS.map((id) => ({ id, context_length: 4096 }));
+    const m = '{"state":"ready","gpus":[0],"inflight":0,"slots":3,"queued":0,"leases":[],"recent":null}';
+    const parsed = parseStatus(JSON.parse(`{"gpu_status":{"0":"ready"},"models":{"__proto__":${m},"constructor":${m}}}`));
+    assert.ok(parsed.ok);
+    const r = JSON.parse('{"status":"idle","gpu_status":{"0":"ready"},"instances":{"8101":"__proto__"},"models":{"toString":{"slots":5}}}') as RouterStatus;
+    const v = buildViews({ models, router: r, status: parsed.ok ? parsed.value : null, cfg: cfg() });
+    assert.equal(Object.getPrototypeOf(v), Object.prototype);
+    for (const id of IDS) assert.ok(Object.hasOwn(v, id), id);
+    const get = (id: string) => Object.getOwnPropertyDescriptor(v, id)?.value as (typeof v)[string];
+    assert.equal(get('__proto__').state, 'ready');
+    assert.equal(get('__proto__').resident, true);
+    assert.equal(get('__proto__').maxParallel, 2);
+    assert.equal(get('constructor').slots, 3);
+    assert.equal(get('toString').state, 'unknown');      // no /status entry: Object.prototype.toString is not one
+    assert.equal(get('toString').slots, 5);              // from /router models
+    assert.equal(get('toString').maxParallel, 4);
+  });
+
+  it('no /status, /router or endpoints.json entry is found on Object.prototype', () => {
+    const models: ServerModel[] = [{ id: 'constructor' }, { id: 'hasOwnProperty' }];
+    const v = buildViews({ models, router: router({}, { models: {} }), status: status('status-basic.json'), cfg: cfg() });
+    for (const id of ['constructor', 'hasOwnProperty']) {
+      const view = Object.getOwnPropertyDescriptor(v, id)?.value;
+      assert.equal(view.state, 'unknown', id);
+      assert.equal(view.slots, null, id);
+      assert.equal(view.maxParallel, null, id);
+      assert.ok(view.limitError.includes(`set max_parallel in endpoints.json for ${id}`), id);
+    }
   });
 });
