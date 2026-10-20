@@ -12,7 +12,10 @@ function makeReplacer(): (key: string, value: unknown) => unknown {
     if (typeof value === 'object' && value !== null) {
       if (seen.has(value)) return '[Circular]';
       seen.add(value);
-      if (value instanceof Error) return { name: value.name, message: value.message, stack: value.stack };
+      if (value instanceof Error) {
+        const code = (value as { code?: unknown }).code;
+        return { name: value.name, message: value.message, ...(code === undefined ? {} : { code }), stack: value.stack };
+      }
     }
     return value;
   };

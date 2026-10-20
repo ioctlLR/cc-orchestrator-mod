@@ -52,7 +52,15 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 
 | Sub-item | Phase | Tries used | Notes |
 |---|---|---|---|
+| 1a | tests passed (05e2af3, try 2); impl (local) in review | tests 1, impl 0 | |
+| 1b | tests | 1 failed review, fixing | pid-file lock passed; dev-only env hook unasserted; readiness race |
+| 2a | tests: 1 failed review, fixing | tests 1 | pinned defaults with no source → G31 |
+| 3a | **done** (3dc08ef; final review: no changes) | tests 1, impl 1 | `asks.scope` missed `type`, fixed |
+| 3b | tests writing | 0 | |
+| 6a | **done** (e749d3c; final review: no changes) | impl 2 | addon truncated non-integer fds, fixed |
+| 5a, 5b | tests writing | 0 | |
+| 7b | fixtures committed (22cdb24) | — | scaffold |
 
 ### Proposed design-doc changes
 
-STEP-1-PLAN.md §7, G1–G30 (building on the proposed defaults).
+STEP-1-PLAN.md §7, G1–G31 (building on the proposed defaults). G31 is the config defaults no doc gives (aged-ask threshold, retention, parcel caps, n-gram loop settings, ...).

@@ -1,4 +1,7 @@
-// atomicWrite: write data to a temp file in the target's own directory with an exact mode (umask-proof), fsync it, rename it over the target, then fsync the directory; on any failure remove the temp file (only if this call created it) and rethrow.
+// atomicWrite: write data to a temp file in the target's own directory with an exact mode (umask-proof),
+// fsync it, rename it over the target, then fsync the directory. On any failure before the rename, the
+// temp file is removed (only if this call created it) and the error rethrown. A failed directory fsync
+// also throws, though the target has already been replaced.
 
 import fs from 'node:fs';
 import { dirname } from 'node:path';
