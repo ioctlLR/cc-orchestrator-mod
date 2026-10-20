@@ -150,6 +150,9 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 9a | **done** (data passed re-review; two test nits by the orchestrator) | data 1 | spec routing didn't fit planJoinRelease; qa ran build and ci; fact-gatherer lacked Write |
 | 4a | **done** (tests 4201f6f; impl passed review; final review: attempt validated, author, test name) | tests 0, impl 0 | |
 | F4 | **done** (final review: an issue whose account is no longer configured is refused) | tests 1, impl 0 | |
+| 1d | **done** (local j-65001a; final review: unsubscribe on close, listener throws kept from ESA) | tests 0, impl 0 | |
+| 1a | tests passed (fe49847); local jobs j-6ddef6 (config), j-ebf596 (monitor) | tests 0 | |
+| 1b | tests passed (d6b1f66); local job j-c9899d | tests 0 | |
 | L1 | tests passed (cf45a5e, 4ab56fa); local jobs j-8e556c, j-9a68c7 implementing | tests 1 | digest dropped the oldest wakes; porcelain fixtures not real; `-z`; tag named main |
 
 ### Local-model log (the owner wants an assessment at the end: output quality given the brief, MCP tool-design suggestions)
@@ -209,5 +212,7 @@ From step 2's test reviews (2026-10-20; numbered after STEP-4-PLAN's G72):
 - G93 (1b, rejected): job dirs stay `<esa>/jobs/<task>-<attemptN>` (X5); safe beside ESA's own `j-*` dirs.
 - G95 (1b review): routing.ts:76 acts on `review: 'changes'` from a task of any fn, but DESIGN §10 says it is ignored elsewhere: guard on `fn === 'check'`. Also, the engine's `NodeEvent` handoff has no `next_steps`.
 - STEP-2-PLAN §2.2/§3 1b are stale: `resultTools({review})` replaces the `RESULT_TOOLS` constant; `buildDelegate`'s input adds `profiles`, `prompt`, `skills`. §2.2's LeasePool sketch gains `wanted()`, `waiting()`, `facts()`, `granted`/`released` and the `{esa, clock}` constructor.
+- G96 (1a review, for 1c): a `router` ending while the polls stay good (a model crash-looping behind a healthy /router) causes replacements that use no attempt, each followed by a 15 s down blip; cap repeated router endings per attempt while the monitor is up.
+- Ruling (1a): ESA caches the router key on its first good read, so a wrong key persists until fleetd restarts; the auth issue text says `fleet router-key set` then restart fleetd (as DESIGN §8's rotation). No `router-key set` signal.
 - Open for 4b's tests: register.test.ts answers no `http.fetch`; once 4b attaches, its tests must answer a minimal attach reply.
 - Ruling (4a): node:test files never live under `mod/` (`claude plugin test mod` loads every `*.test.ts` there); L1's tests are at the repo root under `test/mod-lib/`.
