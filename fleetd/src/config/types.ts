@@ -1,0 +1,168 @@
+// Config types (STEP-1-PLAN.md §2.2; TemplateDef/NodeDef from §2.4; DESIGN §12).
+// The zod schemas in schemas.ts mirror these; loadConfig is item 2b's and lives in load.ts.
+
+import type { AccountName, Fn, ProjectKey, RoundName, WaitClass } from '../domain.ts';
+
+export interface AccountConfig {
+	name: string; /* file stem */
+	names: string[];
+	wait_class: WaitClass;
+	engineer?: true;
+	unix_user?: string;
+	config_dir: string;
+	neutral_cwd: string;
+	chat_model?: string;
+	issue_chats: { max_open: number; idle_s: number };
+	anthropic: {
+		rate: { rpm?: number; tpm?: number };
+		budget: { windows: { span_s: number; weighted_tokens: number }[]; usd_per_day?: number };
+		pacing: { base_ms: number; max_ms: number };
+	};
+}
+
+export interface ResolvedAccount extends AccountConfig { uid?: number }   // uid resolved from unix_user (G8)
+
+export interface LocalModelConfig {
+	max_parallel?: number;
+	max_total?: number;
+	speed_class?: string;
+	quality_class?: string;
+	vision?: { min_px: number };
+}
+
+export interface EndpointsConfig {
+	'llama-router': {
+		backend: 'esa';
+		base_url: string;
+		models: Record<string, LocalModelConfig>;
+		monitor?: { router_poll_ms?: number; status_poll_ms?: number; down_after?: number };   // monitor: G23
+	};
+	anthropic: { backend: 'claude'; auth: 'oauth-token'; models: Record<string, { token_weight: number }> };
+}
+
+export interface AgentType {
+	name: string;
+	model?: string;
+	profile?: string;
+	system_prompt_file: string;
+	tools: string[];
+	bash_prefixes?: string[];
+	diagnostics?: true;
+	network?: true;
+	home_binds?: { path: string; writable?: boolean }[];
+	mcp: string[]; /* "server:tool" */
+	skills: string[];
+	effort?: string;
+	git?: true;
+	active_ms?: number;
+	max_questions?: number;
+	scope: 'project' | 'global';
+	local_equivalent?: string;
+	grey?: string[]; /* G12 */
+}
+
+export type Backend = 'claude' | 'esa';   // derived: model → claude, profile → esa; exactly one of them
+
+export interface LoopsConfig {
+	seq_max_len: number; /* k=4 */
+	seq_repeats: number; /* r=3 */
+	error_streak: number; /* 4 */
+	no_progress_ms: number; /* 10 min */
+	ngram: { min_output_tokens: number; /* 16000 */ n: number; window: number; threshold: number };
+}
+
+export interface PolicyConfig {
+	ask_issue_after_ms: number;
+	attachment_expiry_polls: number;
+	poll_interval_ms: number; /* G6 */
+	stop_ignored_denies: number;
+	defaults: { max_attempts: number; /* 2 */ rounds: Record<RoundName, number>; /* 3,3,2 */ active_ms: number; /* 45 min */ priority: number; /* 0 */ };
+	retention_days: number;
+	stale_days: number;
+	haiku: { input_tokens: number; /* 8000 */ };
+	citation_header_words: number; /* 40 */
+	swap_quantum_ms: number; /* 10 min */
+	yield_min_hold_ms: number; /* 120 s */
+	wait_classes: Record<WaitClass, { max_wait_ms: number }>; /* urgent 5 min, patient 30 min */
+	parcel_caps: { total_bytes: number; file_bytes: number; items: number };
+	token_expiry_warn_days: number;
+	min_release_age_days: number;
+	executable_config: string[];
+}
+
+export interface ProjectConfig {
+	key: ProjectKey; /* from the path */
+	account: AccountName;
+	forge_remote?: string;
+	checkout?: string;
+}
+
+export interface MergeConfig {
+	target: string;
+	unit_test: string;
+	ecosystems: string[];
+	inputs: string[];
+	build_scripts: string[];
+	network_exceptions: { package: string; hosts: string[] }[];
+	land: 'pr' | 'build';
+	build?: string;
+	remote?: string;
+	ci_checks?: string[];
+	approval: 'standing' | 'report';
+}
+
+export interface EsaProfile {
+	model: string;
+	kinds?: ('code' | 'research')[];
+	thinking?: string;
+	sampling?: Record<string, unknown>;
+	description?: string;
+}
+
+export interface FleetConfig {
+	accounts: Map<AccountName, ResolvedAccount>;
+	endpoints: EndpointsConfig;
+	agents: Map<string, AgentType & { backend: Backend }>;
+	templates: Map<string, TemplateDef>;
+	loops: LoopsConfig;
+	policy: PolicyConfig;
+	projects: Map<ProjectKey, ProjectConfig & { merge?: MergeConfig }>;
+	esaProfiles: Record<string, EsaProfile>;
+	skills: Map<string, string>; /* name → path */
+	errors: ConfigError[];
+}
+
+export interface ConfigError { file: string; message: string; kind: 'parse' | 'schema' | 'ref' | 'rejected' | 'io' }
+
+export interface ConfigSource { /* config/watch.ts */
+	current(): FleetConfig; /* last good snapshot (G3) */
+	on(ev: 'change', fn: (cfg: FleetConfig, changedFiles: string[]) => void): void;
+	close(): void;
+}
+
+export interface UserResolver { uidOf(user: string): number | undefined }   // getent passwd (G8); fake in tests
+
+export interface TemplateDef {
+	name: string;
+	input: string; /* artifact name */
+	workspace: 'git';
+	parent?: { template: string; spawn_node: string }; /* implicit parent for a direct assignment (G5) */
+	rounds?: Partial<Record<RoundName, number>>; /* overrides policy.json defaults */
+	nodes: NodeDef[];
+}
+
+export interface NodeDef {
+	id: string;
+	function: Fn;
+	by?: string; /* agent type | 'judge' | 'script:<n>' | 'user' | 'external:<n>' */
+	in?: string[];
+	out?: string[];
+	commit?: true;
+	send_back?: string[];
+	rounds?: RoundName;
+	returns_to?: string;
+	on_conflict?: string;
+	spawn?: { template: string; over: string }; /* a list artifact, e.g. 'cards[]' */
+	join?: string; /* the spawn node id */
+	approval?: 'merge'; /* G15 */
+}

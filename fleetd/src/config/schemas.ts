@@ -1,0 +1,281 @@
+// Config schemas (STEP-1-PLAN.md §2.2; TemplateDef/NodeDef from §2.4; DESIGN §12).
+// Mirrors the interfaces in types.ts. Strict at every depth (G3); pinned defaults and the
+// values no doc gives are §7 G31.
+
+import { z } from 'zod';
+import type {
+	AccountConfig, AgentType, Backend, EndpointsConfig, EsaProfile, LoopsConfig, MergeConfig,
+	PolicyConfig, ProjectConfig, TemplateDef,
+} from './types.ts';
+
+const nonEmpty = z.string().min(1);
+const posInt = z.number().int().positive();
+const nonNegInt = z.number().int().nonnegative();
+
+// ---- accounts (§12, §3 Accounts) ----
+
+export const AccountSchema = z.strictObject({
+	names: z.array(nonEmpty).min(1),
+	wait_class: z.enum(['patient', 'urgent']),
+	engineer: z.literal(true).optional(),
+	unix_user: nonEmpty.optional(),
+	config_dir: nonEmpty,
+	neutral_cwd: nonEmpty,
+	chat_model: nonEmpty.optional(),
+	issue_chats: z.strictObject({ max_open: posInt, idle_s: nonNegInt }),
+	anthropic: z.strictObject({
+		rate: z.strictObject({ rpm: nonNegInt.optional(), tpm: nonNegInt.optional() }),
+		budget: z.strictObject({
+			windows: z.array(z.strictObject({ span_s: posInt, weighted_tokens: nonNegInt })).min(1),
+			usd_per_day: z.number().nonnegative().optional(),
+		}),
+		pacing: z.strictObject({ base_ms: nonNegInt, max_ms: posInt }),
+	}),
+});
+
+// ---- endpoints (§12, §5 Per-model limits) ----
+
+const LocalModelSchema = z.strictObject({
+	max_parallel: posInt.optional(),
+	max_total: posInt.optional(),
+	speed_class: nonEmpty.optional(),
+	quality_class: nonEmpty.optional(),
+	vision: z.strictObject({ min_px: posInt }).optional(),
+});
+
+export const EndpointsSchema = z.strictObject({
+	'llama-router': z.strictObject({
+		backend: z.literal('esa'),
+		base_url: z.url(),
+		models: z.record(z.string(), LocalModelSchema),
+		monitor: z.strictObject({
+			router_poll_ms: posInt.optional(),
+			status_poll_ms: posInt.optional(),
+			down_after: posInt.optional(),
+		}).optional(),
+	}),
+	anthropic: z.strictObject({
+		backend: z.literal('claude'),
+		auth: z.literal('oauth-token'),
+		models: z.record(z.string(), z.strictObject({ token_weight: z.number().positive() })),
+	}),
+});
+
+// ---- agents (§12, §6) ----
+
+// home_binds paths: relative to home, or ~/...; never absolute, never escaping, never the whole home
+// (DESIGN §6: the sandbox's $HOME is a tmpfs of only the declared toolchain dirs) (G31).
+const homeBindPath = nonEmpty.refine(
+	(p) => {
+		if (p === '~' || p.startsWith('/')) return false;
+		const rel = p.startsWith('~/') ? p.slice(2) : p;
+		const segs = rel.split('/').filter((seg) => seg !== '' && seg !== '.');
+		return segs.length > 0 && !segs.some((seg) => seg === '..');
+	},
+	{ message: 'path must be relative to home or ~/..., never absolute, escaping, or the whole home' },
+);
+
+export const AgentTypeSchema = z.strictObject({
+	name: nonEmpty,
+	model: nonEmpty.optional(),
+	profile: nonEmpty.optional(),
+	system_prompt_file: nonEmpty,
+	tools: z.array(nonEmpty),
+	bash_prefixes: z.array(nonEmpty).optional(),
+	diagnostics: z.literal(true).optional(),
+	// network: false is the same as absent and is dropped (G31); only true is rejected (§15 D-P1).
+	network: z.boolean().transform((v) => (v ? true : undefined)).optional(),
+	home_binds: z.array(z.strictObject({ path: homeBindPath, writable: z.boolean().optional() })).optional(),
+	mcp: z.array(nonEmpty.regex(/^[\w.-]+:[\w.-]+$/)),
+	skills: z.array(nonEmpty),
+	effort: nonEmpty.optional(),
+	git: z.literal(true).optional(),
+	active_ms: posInt.optional(),
+	max_questions: posInt.optional(),
+	scope: z.enum(['project', 'global']),
+	local_equivalent: nonEmpty.optional(),
+	grey: z.array(nonEmpty).optional(),
+}).superRefine((a, ctx) => {
+	if (a.network === true)
+		ctx.addIssue({ code: 'custom', message: 'network: true is not allowed: networked types wait on D-P1' });
+	const hasModel = a.model !== undefined;
+	const hasProfile = a.profile !== undefined;
+	if (hasModel === hasProfile)
+		ctx.addIssue({ code: 'custom', message: 'exactly one of model and profile is required' });
+}).transform((a) => ({ ...a, backend: (a.model !== undefined ? 'claude' : 'esa') as Backend }));
+
+// ---- policy (§12, §4 Escalation, §5, §4a; G6, G30) ----
+
+// §4 Bootstrap "Executable config"; a trailing / is a directory (G16); husky's files are `.husky/`.
+const EXECUTABLE_CONFIG_DEFAULT = [
+	'.claude/', '.mcp.json', 'CLAUDE.md', '.envrc', '.vscode/', '.cargo/config.toml', '.npmrc',
+	'uv.toml', 'pnpm-workspace.yaml', '.esa/config.json', '.github/workflows/', '.husky/',
+];
+
+export const PolicySchema = z.strictObject({
+	ask_issue_after_ms: posInt.prefault(60 * 60_000),
+	attachment_expiry_polls: posInt.prefault(3),
+	poll_interval_ms: posInt.prefault(5000),
+	stop_ignored_denies: posInt.prefault(3),
+	defaults: z.strictObject({
+		max_attempts: posInt.prefault(2),
+		rounds: z.strictObject({ test: posInt.prefault(3), review: posInt.prefault(3), qa: posInt.prefault(2) }).prefault({}),
+		active_ms: posInt.prefault(45 * 60_000),
+		priority: z.number().int().prefault(0),
+	}).prefault({}),
+	retention_days: posInt.prefault(30),
+	stale_days: posInt.prefault(14),
+	haiku: z.strictObject({ input_tokens: posInt.prefault(8000) }).prefault({}),
+	citation_header_words: posInt.prefault(40),
+	swap_quantum_ms: posInt.prefault(10 * 60_000),
+	yield_min_hold_ms: posInt.prefault(120_000),
+	wait_classes: z.strictObject({
+		urgent: z.strictObject({ max_wait_ms: posInt.prefault(5 * 60_000) }).prefault({}),
+		patient: z.strictObject({ max_wait_ms: posInt.prefault(30 * 60_000) }).prefault({}),
+	}).prefault({}),
+	parcel_caps: z.strictObject({
+		total_bytes: posInt.prefault(100 * 1024 * 1024),
+		file_bytes: posInt.prefault(50 * 1024 * 1024),
+		items: posInt.prefault(100),
+	}).prefault({}),
+	token_expiry_warn_days: posInt.prefault(30),
+	min_release_age_days: posInt.prefault(7),
+	executable_config: z.array(nonEmpty).prefault(EXECUTABLE_CONFIG_DEFAULT),
+});
+
+// ---- loops (§4 Loop detection) ----
+
+export const LoopsSchema = z.strictObject({
+	seq_max_len: posInt.prefault(4),
+	seq_repeats: posInt.prefault(3),
+	error_streak: posInt.prefault(4),
+	no_progress_ms: posInt.prefault(10 * 60_000),
+	ngram: z.strictObject({
+		min_output_tokens: posInt.prefault(16000),
+		n: posInt.prefault(8),
+		window: posInt.prefault(2000),
+		threshold: z.number().gt(0).lte(1).prefault(0.5),
+	}).prefault({}),
+});
+
+// ---- merge (§12, §4 Merge, §4 Bootstrap; G18) ----
+
+export const MergeSchema = z.strictObject({
+	target: nonEmpty,
+	unit_test: nonEmpty,
+	ecosystems: z.array(nonEmpty),
+	inputs: z.array(nonEmpty),
+	build_scripts: z.array(nonEmpty),
+	network_exceptions: z.array(z.strictObject({ package: nonEmpty, hosts: z.array(nonEmpty) })),
+	land: z.enum(['pr', 'build']),
+	build: nonEmpty.optional(),
+	remote: nonEmpty.optional(),
+	ci_checks: z.array(nonEmpty).optional(),
+	approval: z.enum(['standing', 'report']),
+}).superRefine((m, ctx) => {
+	if (m.land === 'build' && m.build === undefined)
+		ctx.addIssue({ code: 'custom', path: ['build'], message: 'build is required when land is build' });
+});
+
+// ---- esa-profiles (§12; ESA validateProfiles) ----
+
+const EsaProfileSchema = z.strictObject({
+	model: nonEmpty,
+	kinds: z.array(z.enum(['code', 'research'])).min(1).optional(),
+	thinking: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional(),
+	// sampling may not set model, messages or stream (same rule as ESA's validateProfiles).
+	sampling: z.record(z.string().refine((k) => k !== 'model' && k !== 'messages' && k !== 'stream',
+		{ message: 'sampling may not set model, messages or stream' }), z.unknown()).optional(),
+	description: nonEmpty.optional(),
+});
+
+export const EsaProfilesSchema = z.record(
+	z.string().regex(/^[A-Za-z0-9._-]+$/),
+	EsaProfileSchema,
+);
+
+// ---- projects (§12, §2b) ----
+
+export const ProjectSchema = z.strictObject({
+	account: nonEmpty,
+	forge_remote: nonEmpty.optional(),
+	checkout: nonEmpty.optional(),
+});
+
+// ---- templates, shape only (§2.4 TemplateDef/NodeDef; semantics are 4a's validateTemplate) ----
+
+const NodeDefSchema = z.strictObject({
+	id: nonEmpty,
+	function: z.enum(['produce', 'check', 'revise', 'act', 'spawn', 'join']),
+	by: nonEmpty.optional(),
+	in: z.array(nonEmpty).optional(),
+	out: z.array(nonEmpty).optional(),
+	commit: z.literal(true).optional(),
+	send_back: z.array(nonEmpty).optional(),
+	rounds: z.enum(['test', 'review', 'qa']).optional(),
+	returns_to: nonEmpty.optional(),
+	on_conflict: nonEmpty.optional(),
+	spawn: z.strictObject({ template: nonEmpty, over: nonEmpty }).optional(),
+	join: nonEmpty.optional(),
+	approval: z.literal('merge').optional(),
+});
+
+export const TemplateSchema = z.strictObject({
+	name: nonEmpty,
+	input: nonEmpty,
+	workspace: z.literal('git'),
+	parent: z.strictObject({ template: nonEmpty, spawn_node: nonEmpty }).optional(),
+	rounds: z.partialRecord(z.enum(['test', 'review', 'qa']), posInt).optional(),
+	nodes: z.array(NodeDefSchema).min(1),
+});
+
+// ---- file kinds and parseFile ----
+
+export const FILE_KINDS = ['accounts', 'agents', 'endpoints', 'esa-profiles', 'loops', 'merge', 'policy', 'projects', 'templates'] as const;
+export type FileKind = (typeof FILE_KINDS)[number];
+
+const SCHEMAS: Record<FileKind, z.ZodType> = {
+	accounts: AccountSchema,
+	agents: AgentTypeSchema,
+	endpoints: EndpointsSchema,
+	'esa-profiles': EsaProfilesSchema,
+	loops: LoopsSchema,
+	merge: MergeSchema,
+	policy: PolicySchema,
+	projects: ProjectSchema,
+	templates: TemplateSchema,
+};
+
+/** Parse a config file's raw contents: JSON text, then the kind's schema. Never throws. */
+export function parseFile(kind: FileKind, text: string): { ok: true; value: unknown } | { ok: false; message: string } {
+	let doc: unknown;
+	try {
+		doc = JSON.parse(text);
+	} catch (e) {
+		return { ok: false, message: `invalid JSON: ${e instanceof Error ? e.message : String(e)}` };
+	}
+	try {
+		const r = SCHEMAS[kind].safeParse(doc);
+		return r.success ? { ok: true, value: r.data } : { ok: false, message: z.prettifyError(r.error) };
+	} catch (e) {
+		return { ok: false, message: `schema error: ${e instanceof Error ? e.message : String(e)}` };
+	}
+}
+
+// ---- type-level checks: each schema's output and its interface are mutually assignable ----
+
+// Both directions: the schema output is assignable to the interface, and the interface to the output.
+type Drift<A, B> = A extends B ? (B extends A ? true : never) : never;
+
+const _account: Drift<z.infer<typeof AccountSchema>, Omit<AccountConfig, 'name'>> = true;
+const _endpoints: Drift<z.infer<typeof EndpointsSchema>, EndpointsConfig> = true;
+const _agent: Drift<z.infer<typeof AgentTypeSchema>, AgentType & { backend: Backend }> = true;
+const _policy: Drift<z.infer<typeof PolicySchema>, PolicyConfig> = true;
+const _loops: Drift<z.infer<typeof LoopsSchema>, LoopsConfig> = true;
+const _merge: Drift<z.infer<typeof MergeSchema>, MergeConfig> = true;
+// The interface's thinking is a loose string; the schema pins it to ESA's levels, so compare against that.
+const _profiles: Drift<z.infer<typeof EsaProfilesSchema>,
+	Record<string, Omit<EsaProfile, 'thinking'> & { thinking?: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' }>> = true;
+const _project: Drift<z.infer<typeof ProjectSchema>, Omit<ProjectConfig, 'key'>> = true;
+const _template: Drift<z.infer<typeof TemplateSchema>, TemplateDef> = true;
+void [_account, _endpoints, _agent, _policy, _loops, _merge, _profiles, _project, _template];

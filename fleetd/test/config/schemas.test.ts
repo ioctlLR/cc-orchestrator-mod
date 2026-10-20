@@ -317,7 +317,8 @@ describe('agents (§12, §6)', () => {
 
   it('home_binds paths are relative to home or ~/..., never absolute or escaping', () => {
     accepts(AgentTypeSchema, variant(implementer, (v) => (v.home_binds = [{ path: '.cache/uv' }, { path: '~/.rustup', writable: true }])));
-    for (const bad of ['/home/afward/.ssh', '/etc', '../other', '~/../other', 'a/../../b', '', '~']) {
+    for (const bad of ['/home/afward/.ssh', '/etc', '../other', '~/../other', 'a/../../b', '', '~',
+      '~/', '.', './', '~/.', '~//', './.']) {
       rejects(AgentTypeSchema, variant(implementer, (v) => (v.home_binds = [{ path: bad }])));
     }
     rejects(AgentTypeSchema, variant(implementer, (v) => (v.home_binds = [{ path: '.cache', writable: 'yes' }])));
