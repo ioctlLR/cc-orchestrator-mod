@@ -1,97 +1,45 @@
 #!/usr/bin/env -S node --import tsx
 // fleetd: the daemon entry (STEP-1-PLAN §1 "Daemon entry, paths and the daemon lock").
 // Startup order: parse args → state dir (0750) → daemon lock (held: exit 75) → scrub
-// ESA_ROUTER_API_KEY → components through Lifecycle (config, store, ESA engine, monitors,
-// socket server) → log "listening". Shutdown on SIGTERM/SIGINT: Lifecycle.stop(), exit 0.
+// ESA_ROUTER_API_KEY → components through Lifecycle (config, store, ESA engine, router monitor,
+// template engine, policy gate and its sweep, socket server) → log "listening". Shutdown on
+// SIGTERM/SIGINT: Lifecycle.stop() (the same components in reverse), exit 0.
 
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
-import path from 'node:path';
+import type { Engine } from 'external-subagents/core';
 import { parseArgs } from './daemon/args.ts';
-import { paths, type Paths } from './daemon/paths.ts';
+import { paths } from './daemon/paths.ts';
 import { acquireDaemonLock } from './daemon/lock.ts';
-import { Lifecycle, type Component } from './daemon/lifecycle.ts';
+import { Lifecycle } from './daemon/lifecycle.ts';
+import type { ConfigSource } from './config/types.ts';
+import { getentResolver } from './config/users.ts';
+import { watchConfig } from './config/watch.ts';
+import { createCitationValidator, type TreeView } from './policy/citations.ts';
+import { PolicyGate } from './policy/gate.ts';
+import { makeEngine } from './router/esa-config.ts';
+import { RouterMonitor } from './router/monitor.ts';
+import { readRouterKey } from './router/router-key.ts';
+import { buildCalls } from './socket/handlers/index.ts';
+import { peerCred } from './socket/peer.ts';
+import { SocketServer } from './socket/server.ts';
+import { Store } from './store/store.ts';
+import { TemplateEngine } from './templates/engine.ts';
+import { StepOnePorts } from './templates/step1-ports.ts';
+import { validateTemplates } from './templates/validate.ts';
+import { realClock, type TimerHandle } from './util/clock.ts';
 import { log } from './util/log.ts';
 
 const EXIT_USAGE = 2;
 const EXIT_LOCK_HELD = 75;
+/** The gate's sweep (aged asks → issues): how often it runs. */
+const SWEEP_MS = 10_000;
 
-/**
- * The socket server component: socket dir 0750, a stale socket unlinked (only after the daemon
- * lock is held, so a live daemon's socket is never removed), listen, chmod 0660 (DESIGN §2b
- * Service). Until item 6b supplies the handler, every request gets a 404 JSON answer.
- */
-function socketComponent(p: Paths, handler: http.RequestListener = notFound): Component {
-  const server = http.createServer(handler);
-  let listening = false;
-  const close = async (): Promise<void> => {
-    if (listening) {
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        server.closeAllConnections();
-      });
-      listening = false;
-    }
-    fs.rmSync(p.socket, { force: true });
-  };
-  return {
-    name: 'socket',
-    start: async () => {
-      makeSocketDir(p.socketDir);
-      removeStaleSocket(p.socket);
-      await new Promise<void>((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(p.socket, () => { server.off('error', reject); resolve(); });
-      });
-      listening = true;
-      try {
-        fs.chmodSync(p.socket, 0o660);
-      } catch (error) {
-        await close().catch(() => undefined);
-        throw error;
-      }
-    },
-    stop: close,
-  };
-}
+/** Config files read only at start (the ESA engine's router URL and profiles, the monitor's cadences). */
+const RESTART_FILES = new Set(['endpoints.json', 'esa-profiles.json']);
 
-/**
- * Create the socket dir 0750 (umask-proof), chmodding only the dirs this call created; an
- * existing dir (e.g. $XDG_RUNTIME_DIR at 0700, /tmp, the cwd) keeps its mode, with a warning
- * if it is wider than 0750.
- */
-function makeSocketDir(dir: string): void {
-  const first = fs.mkdirSync(dir, { recursive: true, mode: 0o750 });
-  if (first === undefined) {
-    const m = fs.statSync(dir).mode & 0o777;
-    if (m & ~0o750) log('warn', 'socket dir is wider than 0750', { dir, mode: m.toString(8) });
-    return;
-  }
-  const created: string[] = [];
-  for (let d = dir; ; d = path.dirname(d)) {
-    created.push(d);
-    if (d === first || d === path.dirname(d)) break;
-  }
-  for (const d of created.reverse()) fs.chmodSync(d, 0o750);
-}
-
-function notFound(_req: http.IncomingMessage, res: http.ServerResponse): void {
-  res.writeHead(404, { 'content-type': 'application/json' });
-  res.end(JSON.stringify({ error: 'not_found' }));
-}
-
-function removeStaleSocket(socket: string): void {
-  let st: fs.Stats;
-  try {
-    st = fs.lstatSync(socket);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
-    throw e;
-  }
-  if (!st.isSocket()) throw new Error(`${socket} exists and is not a socket; not removing it`);
-  fs.unlinkSync(socket);
-}
+/** No git tree exists before step 2: every path is absent, so a citation cannot validate. */
+const NO_TREE: TreeView = { rev: '', lineCount: () => null, blob: () => null, blobAt: () => null };
 
 async function main(): Promise<number> {
   const args = parseArgs(process.argv.slice(2), { home: os.homedir() });
@@ -100,6 +48,11 @@ async function main(): Promise<number> {
     return EXIT_USAGE;
   }
   const p = paths(args);
+  // A Unix socket path is limited to 107 bytes (sun_path); past that, bind fails with an unclear error.
+  if (Buffer.byteLength(p.socket) > 107) {
+    process.stderr.write(`fleetd: socket path is longer than 107 bytes: ${p.socket}\n`);
+    return EXIT_USAGE;
+  }
 
   fs.mkdirSync(p.stateDir, { recursive: true, mode: 0o750 });
   fs.chmodSync(p.stateDir, 0o750);
@@ -113,14 +66,96 @@ async function main(): Promise<number> {
   delete process.env.ESA_ROUTER_API_KEY;
   if (args.dev) log('debug', `env-keys: ${Object.keys(process.env).sort().join(',')}`);
 
+  // Components through Lifecycle, in STEP-1-PLAN §1's startup order; stop() runs them in reverse.
+  // Each start assigns its binding, which only later starts read. Config reloads: components read
+  // source.current() at use, nothing restarts; the ESA engine alone is built once from the config
+  // at start (its router URL and profiles change only on a restart).
   const lc = new Lifecycle();
-  // Later items register here, in this order (STEP-1-PLAN §1 "Startup order"):
-  //   item 2:  config (load and watch p.configDir; invalid files reported, never fatal)
-  //   item 3:  store (open and migrate p.db)
-  //   item 7a: ESA engine (config built from the loaded config, state p.esaState)
-  //   item 7b: monitors (router monitor, sweepers)
-  //   item 6b: the socket server's handler (replaces notFound below)
-  lc.register(socketComponent(p));
+  const clock = realClock;
+  const fleetUid = process.getuid!();
+  let source!: ConfigSource;
+  let store!: Store;
+  let esa!: Engine;
+  let esaLive = false;
+  let monitor!: RouterMonitor;
+  let engine!: TemplateEngine;
+  let gate!: PolicyGate;
+  let sweeper: TimerHandle | undefined;
+  let server: SocketServer | undefined;
+  const config = () => source.current();
+
+  lc.register({
+    name: 'config',
+    start: () => {
+      source = watchConfig(p.configDir, { users: getentResolver(), fleetUid, dev: args.dev, validateTemplates, clock });
+      const errors = source.current().errors;
+      if (errors.length > 0) log('warn', 'config errors', { count: errors.length, files: errors.map((e) => e.file) });
+    },
+    stop: () => { source.close(); },
+  });
+  lc.register({
+    name: 'store',
+    start: () => { store = Store.open(p.db, clock); },
+    stop: () => { store.close(); },
+  });
+  lc.register({
+    name: 'esa',
+    start: () => {
+      esa = makeEngine(config(), p);
+      // Built once: an edit to what it (or the monitor's cadences) reads applies only on a restart.
+      // ConfigSource has no off(), so a flag silences the listener after stop.
+      esaLive = true;
+      source.on('change', (_cfg, files) => {
+        const needRestart = files.filter((f) => RESTART_FILES.has(f));
+        if (esaLive && needRestart.length > 0) log('warn', `restart fleetd to apply ${needRestart.join(', ')}`);
+      });
+    },
+    stop: () => { esaLive = false; return esa.shutdown(); },
+  });
+  lc.register({
+    name: 'monitor',
+    start: () => {
+      monitor = new RouterMonitor({ reads: esa.router, keyFile: p.routerKey, config, store, clock });
+      monitor.start();
+    },
+    stop: () => monitor.stop(),
+  });
+  lc.register({
+    name: 'engine',
+    start: () => {
+      // TODO(4d): pass onAttemptEnded: (a) => gate.attemptEnded(a) once EngineDeps has it.
+      engine = new TemplateEngine({ store, config, ports: new StepOnePorts({ store }), clock, steering: () => false });
+    },
+    stop: () => {},
+  });
+  lc.register({
+    name: 'gate',
+    start: () => {
+      gate = new PolicyGate({ store, config, clock, engine, citations: createCitationValidator(), tree: () => NO_TREE });
+      sweeper = clock.setInterval(() => {
+        try {
+          gate.sweep(clock.now());
+        } catch (error) {
+          log('error', 'gate sweep failed', { error });
+        }
+      }, SWEEP_MS);
+    },
+    stop: () => {
+      if (sweeper !== undefined) clock.clearInterval(sweeper);
+      sweeper = undefined;
+    },
+  });
+  lc.register({
+    name: 'socket',
+    start: async () => {
+      const calls = buildCalls({
+        engine, gate, monitor, keyStatus: () => readRouterKey(p.routerKey), store, config, dev: args.dev,
+      });
+      server = new SocketServer({ store, config: source, clock, peerCred, fleetUid, dev: args.dev, calls });
+      await server.listen(p.socket);
+    },
+    stop: async () => { await server?.close(); },
+  });
 
   let shutdown: Promise<number> | undefined;
   let starting: Promise<void> = Promise.resolve();

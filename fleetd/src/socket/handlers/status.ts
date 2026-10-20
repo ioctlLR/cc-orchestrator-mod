@@ -4,10 +4,13 @@
 // pipelines included, as they carry the account) plus tasks finished in the last 24 h, and never a
 // '@root' container (which sits in running while open); running / queued mirror counts; asks_pending is the account's pending
 // asks; endpoint is the llama-router health exactly as `endpoints` gives this peer; dev is
-// deps.dev. Rules: describe('status (status.ts)') in test/socket/handlers.test.ts.
+// deps.dev; config_errors is the current config's errors (G3), shown only to an allowlisted peer
+// (ctx.actingAccount set), like the router key status (G10): a fleet-uid peer's answer has no such
+// key. Rules: describe('status (status.ts)') in test/socket/handlers.test.ts and test/daemon/e2e.test.ts.
 
 import { z } from 'zod';
 
+import type { ConfigError } from '../../config/types.ts';
 import { TASK_STATES, type AccountName, type TaskState } from '../../domain.ts';
 import type { CallSpec } from '../protocol.ts';
 import { attachmentAccount, strict, visibleHealth, type VisibleHealth } from './common.ts';
@@ -28,6 +31,8 @@ export interface StatusRes {
   queued: number;
   asks_pending: number;
   endpoint: VisibleHealth;
+  /** Allowlisted peers only. */
+  config_errors?: ConfigError[];
 }
 
 export function statusCall(deps: HandlerDeps): CallSpec<Req, StatusRes> {
@@ -44,6 +49,7 @@ export function statusCall(deps: HandlerDeps): CallSpec<Req, StatusRes> {
       Object.assign(counts, deps.store.tasks.countByState(account, deps.store.clock.now() - FINISHED_WINDOW_MS));
 
       const view = deps.monitor.view();
+      const allowlisted = ctx.actingAccount !== undefined;
       return {
         account,
         dev: deps.dev,
@@ -51,7 +57,8 @@ export function statusCall(deps: HandlerDeps): CallSpec<Req, StatusRes> {
         running: counts.running,
         queued: counts.queued,
         asks_pending: deps.store.asks.pending(account).length,
-        endpoint: visibleHealth(view.health, ctx.actingAccount !== undefined),
+        endpoint: visibleHealth(view.health, allowlisted),
+        ...(allowlisted ? { config_errors: deps.config().errors.map((e) => ({ file: e.file, kind: e.kind, message: e.message })) } : {}),
       };
     },
   };
