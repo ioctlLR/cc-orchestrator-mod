@@ -305,3 +305,45 @@ describe('fleet router-key set', { timeout: 30_000 }, () => {
       assertKeyFile(s.keyFile, KEY);
     });
 });
+
+describe('fleet router-key set: input limits and shape', { timeout: 30_000 }, () => {
+  it('endless input → exit 1 within a bounded time, no file written', async () => {
+    const s = setup();
+    const c = spawn('/bin/sh', ['-c', 'yes sk-endless-input | exec "$0" "$@"',
+      process.execPath, '--import', 'tsx', FLEET, 'router-key', 'set', '--config-dir', s.configDir], {
+      cwd: REPO, env: cleanEnv(s.home), stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    children.add(c);
+    let stderr = '';
+    c.stderr!.on('data', (d) => (stderr += d));
+    const killer = setTimeout(() => c.kill('SIGKILL'), 10_000);
+    const code = await new Promise<number | null>((resolve) => c.on('close', (cd) => resolve(cd)));
+    clearTimeout(killer);
+    children.delete(c);
+    assert.equal(code, 1, `exit ${code} (null: killed after the timeout); stderr: ${stderr}`);
+    assert.ok(stderr.trim().length > 0, 'an error message on stderr');
+    assert.deepEqual(fs.readdirSync(s.configDir), []);
+  });
+
+  for (const [name, input] of [
+    ['an inner newline', `${KEY}\nsk-second-line-9d1\n`],
+    ['an inner space', `${KEY} sk-after-space-4e7\n`],
+    ['a control character', `${KEY}\u0001sk-after-ctl-8b2\n`],
+    ['a non-ASCII character', `${KEY}é\n`],
+  ] as const) {
+    it(`${name} → exit 1, the existing key file unchanged, no key in the output`, async () => {
+      const s = setup();
+      const old = 'sk-old-key-0c5d';
+      fs.writeFileSync(s.keyFile, old + '\n', { mode: 0o600 });
+      fs.chmodSync(s.keyFile, 0o600);
+      const before = fs.statSync(s.keyFile);
+      const r = await runSet({ home: s.home, args: ['--config-dir', s.configDir], input });
+      assertExit(r, 1);
+      assert.ok(r.stderr.trim().length > 0, 'an error message on stderr');
+      assert.equal(fs.readFileSync(s.keyFile, 'utf8'), old + '\n');
+      assert.equal(fs.statSync(s.keyFile).ino, before.ino);
+      assert.deepEqual(fs.readdirSync(s.configDir), ['router.key']);
+      assertNoKey(r, old, 'sk-second-line-9d1', 'sk-after-space-4e7', 'sk-after-ctl-8b2');
+    });
+  }
+});

@@ -23,6 +23,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { readRouterKey } from '../../src/router/router-key.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 
@@ -125,5 +126,27 @@ describe('readRouterKey', () => {
     assert.deepEqual(readRouterKey(file), { ok: true, key: KEY });
     fs.writeFileSync(file, 'sk-rotated\n');
     assert.deepEqual(readRouterKey(file), { ok: true, key: 'sk-rotated' });
+  });
+});
+
+describe('readRouterKey: a malformed key', () => {
+  for (const [name, body] of [
+    ['an inner newline', `${KEY}\nsecond-line`],
+    ['an inner space', `${KEY} tail`],
+    ['a control character', `${KEY}\u0001tail`],
+    ['a non-ASCII character', `${KEY}é`],
+  ] as const) {
+    it(`${name} → key_missing "malformed", without the key in the message`, () => {
+      const file = keyFile(body + '\n');
+      const r = readRouterKey(file);
+      assertFailure(r, 'key_missing', file);
+      if (!r.ok) assert.match(r.message, /malformed/);
+    });
+  }
+
+  it('a FIFO at the path → key_missing without blocking', () => {
+    const file = keyFile(null);
+    execFileSync('mkfifo', ['-m', '600', file]);
+    assertFailure(readRouterKey(file), 'key_missing', file);
   });
 });
