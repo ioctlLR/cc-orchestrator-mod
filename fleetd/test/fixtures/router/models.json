@@ -1,0 +1,36 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "Qwen3.8-Flash-Next",
+      "object": "model",
+      "created": 1760860800,
+      "owned_by": "llama-router",
+      "context_length": 131072,
+      "architecture": {
+        "modality": "text",
+        "input_modalities": ["text", "image"],
+        "output_modalities": ["text"]
+      }
+    },
+    {
+      "id": "Qwen3.8-27B",
+      "object": "model",
+      "created": 1760860800,
+      "owned_by": "llama-router",
+      "max_model_len": 65536,
+      "architecture": {
+        "modality": "text",
+        "input_modalities": ["text"],
+        "output_modalities": ["text"]
+      }
+    },
+    {
+      "id": "tiny",
+      "object": "model",
+      "created": 1760860800,
+      "owned_by": "llama-router",
+      "meta": { "n_ctx": 8192 }
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "status": "ok",
+  "lifecycle": "running",
+  "gpu_status": { "0": "loading" },
+  "num_gpus": 1,
+  "queue": { "depth": 1 },
+  "models": {
+    "Qwen3.8-Flash-Next": {
+      "state": "unloaded",
+      "engine": "llama-server",
+      "gpus": [],
+      "ports": [],
+      "inflight": 0,
+      "slots": 4,
+      "queued": 0,
+      "idle_s": 212,
+      "leases": [],
+      "recent": null,
+      "footprint": { "slots_total": 0, "kv_bytes": 0 }
+    },
+    "Qwen3.8-27B": {
+      "state": "loading",
+      "engine": "llama-server",
+      "gpus": [0],
+      "ports": [],
+      "inflight": 0,
+      "slots": 2,
+      "queued": 1,
+      "idle_s": 0,
+      "leases": [{ "holder": "esa", "id": "l-2" }],
+      "recent": null,
+      "footprint": { "slots_total": 0, "kv_bytes": 0 }
+    }
+  },
+  "lease_queue": [{ "holder": "esa", "id": "l-2", "model": "Qwen3.8-27B" }],
+  "footprint": { "gpu_total_bytes": 25165824000, "gpu_used_bytes": 1073741824 },
+  "replicas": [
+    {
+      "port": 8102,
+      "model": "Qwen3.8-27B",
+      "engine": "llama-server",
+      "gpus": [0],
+      "inflight": 0,
+      "ok": true,
+      "stats": null
+    }
+  ],
+  "time": "2026-10-19T09:20:05Z"
+}
