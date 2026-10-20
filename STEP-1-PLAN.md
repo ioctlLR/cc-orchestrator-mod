@@ -568,7 +568,7 @@ Tests:
 
 ### Item 6: socket API
 
-**6a. Native addon and the step 0 check.** Files: `binding.gyp`, `native/fleet_native.c`, `src/socket/peer.ts` (loads `build/Release/fleet_native.node` through `createRequire`; exports `peerCred(socket): PeerCred`), `test/socket/peer.test.ts`. Depends on 1a only. Details and the check in §6 below.
+**6a. Native addon and the step 0 check.** Files: `binding.gyp`, `native/fleet_native.c`, `src/socket/peer.ts` (loads `build/Release/fleet_native.node` through `createRequire`; exports `peerCred(socket): PeerCred` and `peerCredFd(fd): PeerCred`, the raw addon call), `test/socket/peer.test.ts`. Depends on 1a only. Details and the check in §6 below.
 Tests: a self-connection over a Unix socket in a temp dir reports `uid = process.getuid()`, `gid = process.getgid()`, `pid` = the connecting child's pid (spawn a child client so the pid differs); a socket whose `_handle.fd` is missing throws a clear error instead of returning garbage; a non-socket fd (a file) throws `ENOTSOCK`; **second uid** (skipped with a reason unless `canMapSecondUid()`): a client run by `runAsSecondUid` reports a uid that is not `process.getuid()` and equals the outer uid computed from `/proc/<client pid>/uid_map`.
 
 **6b. Server framework, protocol, attachments, peer allowlist.** Files: `src/socket/{server,protocol}.ts`, `src/socket/handlers/{attach,detach,poll}.ts`, `test/socket/{server,protocol,attach,allowlist}.test.ts`. Depends on 6a, 3b, 2b.

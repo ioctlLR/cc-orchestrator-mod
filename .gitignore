@@ -3,3 +3,5 @@ node_modules/
 *.sqlite-journal
 *.log
 .DS_Store
+.esa/
+fleetd/build/
