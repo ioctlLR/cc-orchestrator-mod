@@ -7,7 +7,8 @@
 //     double quotes with `\"` `\\` `\$` `` \` `` escapes, `$'...'` with C escapes
 //     (`\n`, `\'`, `\xHH`), backslash escapes outside quotes, backslash-newline joined.
 //   - Separators: `;` `&&` `||` `|` `|&` `&` and newlines. `#` starts a comment only at
-//     the start of a word.
+//     the start of a word. A NUL, raw or from `$'\0'`, `$'\x00'` or `$'\c@'` (bash ends the
+//     word there), and `$'\U...'` beyond U+10FFFF are unparsable.
 //   - Leading `NAME=value` assignments are stripped; a segment of assignments only yields
 //     an empty argv `[]` (kept, so a type with bash_prefixes can deny it). Wrappers are stripped to find the program, repeatedly: `env` (with
 //     `-i`, `-u NAME`, `--`, its own assignments, and `-S <string>` whose string is split
@@ -21,19 +22,26 @@
 //     `N>&M` `<<<word`. A here-doc body is data: `<<'EOF'` / `<<"EOF"` bodies are inert,
 //     an unquoted `<<EOF` body is scanned for `$(...)` and backticks; `<<-` strips
 //     leading tabs; the delimiter must be the whole line; the command line goes on after
-//     the `<<EOF` word; an unterminated here-doc is unparsable.
+//     the `<<EOF` word; an unterminated here-doc is unparsable, and so is an unquoted
+//     here-doc line ending in an odd run of backslashes (bash joins it to the next line
+//     before comparing the delimiter).
 //   - `(...)`, `{ ...; }`, `$(...)`, backticks (nested with `` \` ``), `<(...)`, `>(...)`
 //     and `$(...)` inside `${...}` or double quotes: their contents are further segments.
-//     The reserved words `!` `{` `if` `then` `elif` `else` `do` `while` `until` at a
-//     segment's start are stripped; segments that are only `}` `fi` `done` `esac` vanish.
+//     The reserved words `!` `{` `if` `then` `elif` `else` `do` `while` `until`, and the
+//     `time` keyword with its `-p` and `--` (unquoted), at a segment's start are stripped,
+//     repeatedly, then the assignments; segments that are only `}` `fi` `done` `esac` vanish.
 //     A function definition's body is scanned the same way (`f() { git push; }`).
 //     Arithmetic (`$((...))`, `$[...]`, the `((...))` command) is not a segment of its own,
 //     but a `$(...)` or backtick inside it is (bash runs it): `$(( $(cmd) ))` yields cmd.
 //     Words holding an unexpanded parameter or arithmetic expansion keep its source text
 //     (`$HOME`, `$((1+2))`). A parameter expansion with the `@P` transformation
 //     (`${x@P}`) expands prompt escapes, which run command substitutions held in the
-//     variable, so a command holding one is unparsable.
-//   - `sh`, `bash`, `dash`, `zsh` (by basename, `-c` alone or in a cluster such as `-lc`)
+//     variable, so a command holding one is unparsable. A word whose written characters
+//     (quote removal done, expansions not counted) hold `[` and later `$(` or a backtick
+//     is unparsable: `test -v`, `[ -v`, `printf -v`, `read`, `let`, `declare`, `[[ -eq ]]`
+//     and an assignment to RANDOM evaluate a subscript in it, which runs the substitution.
+//   - `sh`, `bash`, `dash`, `zsh`, `ksh`, `mksh`, `ash` (by basename, also as `busybox sh`;
+//     `-c` alone or in a cluster such as `-lc`)
 //     and `eval` with a literal script are parsed recursively; their segments are added.
 //     A script that is not literal (holds `$`, `$(...)` or backticks after quote rules) →
 //     unparsable. Unbalanced quotes, parens or substitutions → unparsable.
@@ -112,7 +120,7 @@ describe('splitBash: assignments and wrappers are stripped to find the program',
     ['GIT_DIR=/x GIT_WORK_TREE=. git commit -m x', [['git', 'commit', '-m', 'x']]],
     ['FOO=1', [[]]],
     ['FOO=1; ls', [[], ['ls']]],
-    ["x='a[$(rm -rf y)]'; ls", [[], ['ls']]],
+    ["x='a b'; ls", [[], ['ls']]],
     ['env git push', [['git', 'push']]],
     ['env -i FOO=1 git push', [['git', 'push']]],
     ['env -u FOO git push', [['git', 'push']]],
@@ -144,6 +152,11 @@ describe('splitBash: assignments and wrappers are stripped to find the program',
     ['g""it push', [['git', 'push']]],
     ['"g"it push', [['git', 'push']]],
     ["g''it push", [['git', 'push']]],
+    ['time A=1 git push', [['git', 'push']]],
+    ['time ! git push', [['git', 'push']]],
+    ['time -p -- git push', [['git', 'push']]],
+    ['time { git push; }', [['git', 'push']]],
+    ['! time FOO=1 nohup git push', [['git', 'push']]],
     ['/usr/bin/git push', [['/usr/bin/git', 'push']]],
   ];
   for (const [cmd, expected] of rows) {
@@ -181,6 +194,9 @@ describe('splitBash: here-docs', () => {
     ['cat <<A <<B\na\nA\nb\nB\nls', [['cat'], ['ls']]],
     ['cat <<EOF\nEOFX\nls\nEOF', [['cat']]],
     ['cat <<EOF | wc -l\nx\nEOF', [['cat'], ['wc', '-l']]],
+    // an even run of backslashes is no continuation; a quoted here-doc never joins lines
+    ['cat <<E\nx\\\\\nE\nls', [['cat'], ['ls']]],
+    ["cat <<'E'\nx\\\nE\nls", [['cat'], ['ls']]],
   ];
   for (const [cmd, expected] of rows) {
     it(show(cmd), () => assert.deepEqual(sorted(segmentsOf(cmd)), sorted(expected)));
@@ -268,6 +284,9 @@ describe('splitBash: sh -c, bash -c and eval with a literal script are parsed re
     ["echo $(sh -c 'git push')", [['git', 'push']]],
     ["sh -c 'echo $(git push)'", [['git', 'push']]],
     ["env FOO=1 bash -c 'git push'", [['git', 'push']]],
+    ["ksh -c 'git push'", [['git', 'push']]],
+    ["mksh -c 'git push'", [['git', 'push']]],
+    ["busybox sh -c 'git push'", [['git', 'push']]],
   ];
   for (const [cmd, expected] of rows) {
     it(show(cmd), () => {
@@ -301,6 +320,17 @@ describe('splitBash: unparsable', () => {
     'echo ${x@P}',
     'echo "${PS1@P}"',
     'npm test ${x@P}',
+    // bash joins `x\` to `E` and ends the here-doc at the second E, running git push
+    "cat <<E\nx\\\nE\necho '\nE\ngit push --force\n#'",
+    "cat <<-E\n\tx\\\n\tE\nls",
+    // a NUL ends the word in bash
+    "git $'push\\0x'", "git $'push\\x00'", "git $'push\\c@'", "git $'push\\000'", 'git push\0x',
+    "echo $'\\U00110000'",
+    // a subscript evaluated by a builtin runs the substitution in it
+    "test -v 'a[$(git push)]'", "[ -v 'a[$(git push)]' ]", "printf -v 'a[$(git push)]' x",
+    "read 'a[$(git push)]'", "let 'a[$(git push)]'", "declare 'a[$(git push)]'",
+    "[[ 1 -eq 'a[$(git push)]' ]]", "test -v 'a[`git push`]'", 'test -v a\\[\\$\\(git\\ push\\)\\]',
+    "RANDOM='a[$(git push)]'", "x='a[$(rm -rf y)]'; ls", "test -v \"a[\\$(git push)]\"",
   ];
   for (const cmd of rows) {
     it(show(cmd), () => {
@@ -308,6 +338,32 @@ describe('splitBash: unparsable', () => {
       assert.ok('unparsable' in r, `expected unparsable, got ${JSON.stringify(r)}`);
       assert.equal(typeof r.unparsable, 'string');
       assert.ok(r.unparsable.length > 0, 'unparsable carries a reason');
+    });
+  }
+  it('deep ${ nesting is unparsable with a reason, not a stack overflow', () => {
+    const r = splitBash(`echo ${'${x:-'.repeat(5000)}y${'}'.repeat(5000)}`);
+    assert.deepEqual(r, { unparsable: 'nested too deeply' });
+  });
+  it('deep $( nesting likewise', () => {
+    const r = splitBash(`echo ${'$('.repeat(5000)}ls${')'.repeat(5000)}`);
+    assert.deepEqual(r, { unparsable: 'nested too deeply' });
+  });
+  it('a code point beyond U+10FFFF names itself', () => {
+    const r = splitBash("echo $'\\U00110000'");
+    assert.ok('unparsable' in r && r.unparsable.includes('U+10FFFF'), JSON.stringify(r));
+  });
+});
+
+describe('splitBash: a subscript built from expansions is not refused', () => {
+  const rows: [string, string[][]][] = [
+    ['echo "a[$(git push)]"', [['git', 'push']]],
+    ['echo $[ $(git push) ]', [['git', 'push']]],
+    ['echo "${a[1]}" "$(ls)"', [['ls']]],
+  ];
+  for (const [cmd, expected] of rows) {
+    it(show(cmd), () => {
+      const got = sorted(segmentsOf(cmd));
+      for (const seg of expected) assert.ok(got.includes(JSON.stringify(seg)), `${JSON.stringify(seg)} not in ${got.join(' ')}`);
     });
   }
 });

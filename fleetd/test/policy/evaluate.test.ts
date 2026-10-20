@@ -33,10 +33,16 @@
 // command runners (`xargs`, `sudo`, `find -exec`, `trap`, `coproc`, `parallel`); git
 // configuration from the environment or a file (`GIT_CONFIG_KEY_n`/`GIT_CONFIG_COUNT`,
 // `--config-env`, `GIT_CONFIG_GLOBAL`, `include.path`) defining an alias; an arithmetic
-// expansion of a variable whose value holds `a[$(cmd)]`. A type WITH bash_prefixes has none
-// of these: an unparsable command, an unmatched program and an assignment-only segment are
-// all denied; its residual is what its own prefixes run (a test runner runs the tree's
-// code), which the sandbox confines.
+// expansion of a variable whose value holds `a[$(cmd)]`, or such a subscript reaching a
+// builtin through a value rather than as written (`x=$(cat f); test -v "$x"`). For a type
+// WITH bash_prefixes, an unparsable command, an unmatched program and an assignment-only
+// segment are all denied, and a word written with `a[$(cmd)]` in it is unparsable
+// (bash.test.ts). It still shares the data-flow gaps, a value re-evaluated by a builtin or
+// by arithmetic running a command held in a file the worker wrote: `test -v "$(cat f)"`,
+// `printf -v "$(cat f)" x`, `echo $(( $(cat f) ))`, `echo ${x:$(cat f)}`,
+// `read x <f; echo $((x))`. bash_prefixes narrows, it does not confine (DESIGN §6: "A
+// command-prefix allowlist cannot confine a worker that can write files"); bubblewrap does,
+// as it does for what the prefixes themselves run (a test runner runs the tree's code).
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -142,7 +148,8 @@ describe('Bash without bash_prefixes: allowed except the git deny list (§6, G13
     // in any segment, nested, or through a shell
     'ls && git push', 'ls; git push', 'ls | git push', 'ls || git commit -m x', 'echo $(git push)', 'echo `git commit -m x`',
     'echo "$(git push)"', 'diff <(git push) x', "sh -c 'git push'", 'bash -c "cd x && git push"', "bash -lc 'git push'",
-    "eval 'git push'", 'nohup git push &', 'time git commit -m x', 'exec git push', 'command git push', "env -S 'git push'",
+    "eval 'git push'", 'nohup git push &', 'time git commit -m x', 'time A=1 git push', 'time ! git push',
+    'time { git push; }', "busybox sh -c 'git push'", "ksh -c 'git push'", 'exec git push', 'command git push', "env -S 'git push'",
     '(git push)', '{ git push; }', 'f() { git push; }; f', 'cat <<EOF\n$(git push)\nEOF', 'if true; then git push; fi',
     'echo $(( $(git push) ))', 'echo $[ $(git push) ]', '(( $(git push) ))',
     '\\git push', "'git' push", 'g""it push', 'nice git push', 'timeout 5 git push', 'setsid git push', 'stdbuf -oL git push',
@@ -185,6 +192,7 @@ describe('Bash with bash_prefixes (reviewer: npm test, node --test)', () => {
     'npm test', 'npm test -- --x', 'node --test', 'node --test test/a.test.ts', 'cd sub && npm test', 'cd /etc && npm test',
     'cd', 'FOO=1 npm test', 'env CI=1 npm test', 'npm test > out.txt 2>&1', 'npm test; node --test', '(cd sub && npm test)',
     'npm test &', 'npm test -- --shard=$((1+1))', "npm test $'\\x3b' git push", 'npm test "a; git push"',
+    'time A=1 npm test', 'time -p npm test',
   ];
   for (const command of allowed) it(`allow ${JSON.stringify(command)}`, () => void expectBash(reviewer, command, 'allow'));
 
@@ -214,6 +222,9 @@ describe('Bash with bash_prefixes (reviewer: npm test, node --test)', () => {
     ["x='a[$(rm -rf y)]'; npm test ${a[x]}", null],
     ['FOO=1; npm test', null],
     ['npm test; BAR=$((1+1))', null],
+    // bash joins `x\` to `E`, ends the here-doc at the second E and runs rm
+    ["npm test <<E\nx\\\nE\nnpm test '\nE\nrm -rf y\n#'", null],
+    ["npm test $'\\0'", null],
   ];
   for (const [command, named] of denied) {
     it(`deny ${JSON.stringify(command)}${named ? ` naming ${JSON.stringify(named)}` : ''}`, () => {
@@ -221,6 +232,20 @@ describe('Bash with bash_prefixes (reviewer: npm test, node --test)', () => {
       if (named) assert.ok(reasonOf(r).includes(named), JSON.stringify(r));
     });
   }
+
+  describe('prefixes naming builtins that evaluate a subscript', () => {
+    const builtins: AgentType = { ...reviewer, name: 'builtin-reviewer', bash_prefixes: ['npm test', 'test -v', 'printf -v', 'read', 'let'] };
+    for (const command of ['test -v HOME', 'printf -v x %s y', 'let x=1+1']) {
+      it(`builtin-reviewer allow ${JSON.stringify(command)}`, () => void expectBash(builtins, command, 'allow'));
+    }
+    const denied = [
+      "test -v 'a[$(rm -rf y)]'", "printf -v 'a[$(rm -rf y)]' x", "read 'a[$(rm -rf y)]' < /dev/null",
+      "let 'a[`rm -rf y`]'", 'test -v a\\[\\$\\(rm\\ -rf\\ y\\)\\]', "npm test; RANDOM='a[$(rm -rf y)]'",
+    ];
+    for (const command of denied) {
+      it(`builtin-reviewer deny ${JSON.stringify(command)}`, () => void expectBash(builtins, command, 'deny'));
+    }
+  });
 
   describe('a diagnostics prefix only for a type with diagnostics: true', () => {
     const diagReviewer: AgentType = { ...reviewer, name: 'diag-reviewer', diagnostics: true };
