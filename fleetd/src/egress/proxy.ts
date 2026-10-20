@@ -48,7 +48,7 @@ export interface Refusal {
 }
 
 export interface EgressDeps {
-  /** paths.run (`<state>/run`); sockets go in <runDir>/egress/. */
+  /** paths.egressRun (`<state>/proxy`, outside every sandbox mask); sockets go in <runDir>/egress/. */
   runDir: string;
   /** Default: dns.lookup(host, { all: true }). */
   resolve?: (host: string) => Promise<string[]>;

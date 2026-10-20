@@ -24,6 +24,10 @@ export interface Paths {
   parcels: string;
   pkg: string;
   routerKey: string;
+  /** The egress proxy's runDir (its sockets are <egressRun>/egress/<id>.sock): under the state dir and outside the
+   * socket dir and the config dir, which sandboxes mask (a bind inside a mask fails closed). It is also kept apart
+   * from <state>/egress, G75's refused-log dir, by that ruling (not a mask). */
+  egressRun: string;
 }
 
 export function paths(args: PathArgs): Paths {
@@ -45,5 +49,6 @@ export function paths(args: PathArgs): Paths {
     parcels: path.join(state, 'parcels'),
     pkg: path.join(state, 'pkg'),
     routerKey: path.join(config, 'router.key'),
+    egressRun: path.join(state, 'proxy'),
   };
 }

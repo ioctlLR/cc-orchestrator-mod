@@ -23,6 +23,8 @@
 //     close()'s list and in the proxy's log; a direct connect (the host's loopback port, 192.0.2.1) fails the
 //     same as in scriptLine: the proxy is the only route.
 //   - Both lines exit with the command's status (netLine through the forwarder).
+//   - Both lines start a new session (`--new-session`, no TIOCSTI): the command's session id, read from
+//     /proc/self/stat inside the pid namespace, is not 0 (0 = a session begun outside it).
 //   - A node under HOME (process.execPath, when it is there, e.g. nvm) runs the forwarder: netLine binds it.
 //   The probes run /usr/bin/node (outside HOME); those tests skip when it is absent.
 
@@ -102,6 +104,8 @@ const net = require('node:net'), fs = require('node:fs');
 const e = process.env, out = {};
 out.env = Object.keys(e).sort();
 out.pwd = e.PWD;
+const stat = fs.readFileSync('/proc/self/stat', 'utf8');
+out.sid = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[3];
 out.home = fs.readdirSync(e.HOME);
 out.secret = fs.readdirSync(e.T_SECRET);
 fs.writeFileSync(e.T_WT + '/written', 'ok');
@@ -129,6 +133,7 @@ describe('scriptLine under bwrap', { skip: SKIP }, () => {
     const out = JSON.parse(r.stdout) as Record<string, unknown>;
     assert.deepEqual(out.env, [...Object.keys(s.env), 'PWD'].sort(), 'exactly the given env, plus the PWD bwrap sets');
     assert.equal(out.pwd, f.wt);
+    assert.notEqual(out.sid, '0', 'a session of its own (--new-session)');
     // With os.tmpdir() under HOME, the fixture's binds make mount points there, so HOME is not empty.
     if (!within(os.tmpdir(), HOME)) assert.deepEqual(out.home, [], 'the real home is an empty tmpfs');
     assert.deepEqual(out.secret, [], 'the masked dir is empty inside');
@@ -160,6 +165,8 @@ const CLIENT = `
 const net = require('node:net');
 const e = process.env;
 const u = new URL(e.HTTPS_PROXY);
+const stat = require('node:fs').readFileSync('/proc/self/stat', 'utf8');
+const sid = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[3];
 function via(target, payload) {
   return new Promise((resolve) => {
     const s = net.connect(Number(u.port), u.hostname);
@@ -193,7 +200,7 @@ const tryConnect = (host, port) => new Promise((r) => {
   const external = await tryConnect('192.0.2.1', 443);
   const allowed = await via('files.example.test:443', '\\x16\\x03\\x01ping-3b');
   const refused = await via('evil.example.test:443', 'x');
-  console.log(JSON.stringify({ proxy: e.HTTPS_PROXY, http: e.HTTP_PROXY, httpsLower: e.https_proxy, httpLower: e.http_proxy, noProxy: e.NO_PROXY ?? e.no_proxy ?? null, loopback, external, allowed, refused }));
+  console.log(JSON.stringify({ proxy: e.HTTPS_PROXY, http: e.HTTP_PROXY, httpsLower: e.https_proxy, httpLower: e.http_proxy, noProxy: e.NO_PROXY ?? e.no_proxy ?? null, sid, loopback, external, allowed, refused }));
 })();`;
 
 describe('netLine under bwrap, through the forwarder and 3a\'s proxy', { skip: SKIP }, () => {
@@ -228,13 +235,14 @@ describe('netLine under bwrap, through the forwarder and 3a\'s proxy', { skip: S
     const s = spec(f, [NODE, '-e', CLIENT], { T_PORT: String(port) });
     const r = await run(netLine({ ...s, proxySocket: box.socket, port: 18_080, node: NODE }));
     assert.equal(r.code, 0, r.stderr);
-    const out = JSON.parse(r.stdout) as { proxy: string; http: string; httpsLower: string; httpLower: string; noProxy: string | null; loopback: string; external: string;
+    const out = JSON.parse(r.stdout) as { proxy: string; http: string; httpsLower: string; httpLower: string; noProxy: string | null; sid: string; loopback: string; external: string;
       allowed: { status: number; echo: string }; refused: { status: number; echo: string } };
     assert.equal(out.proxy, 'http://127.0.0.1:18080');
     assert.equal(out.http, out.proxy);
     assert.equal(out.httpsLower, out.proxy);
     assert.equal(out.httpLower, out.proxy);
     assert.equal(out.noProxy, null);
+    assert.notEqual(out.sid, '0', 'a session of its own (--new-session), inherited through the forwarder');
     assert.equal(out.loopback, 'ECONNREFUSED', 'the host\'s loopback is not reachable directly');
     assert.equal(out.external, 'ENETUNREACH', 'nor any address: the proxy is the only route');
     assert.deepEqual(out.allowed, { status: 200, echo: '\x16\x03\x01ping-3b' }, 'tunnelled and echoed unchanged');

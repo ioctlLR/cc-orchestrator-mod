@@ -22,7 +22,7 @@
 // Both return bwrap's arguments without the bwrap binary (argv[0] is the caller's), as ESA's bwrapArgs does.
 //
 // Pins (G38: "a test pins fleetd's argv against ESA's for the same spec, so a divergence shows"):
-//   - Mounts are ESA's, exactly: everything before `--chdir` equals what the vendored `bwrapArgs`
+//   - Mounts are ESA's, exactly: everything before `--new-session --chdir` equals what the vendored `bwrapArgs`
 //     (external-subagents/core) gives for roBinds = [...ro, ...ro homeBinds], rwBinds = [...rw, ...rw homeBinds],
 //     the same home and masked. So: the fixed prefix, then binds deduped by destination (a path in both lists is
 //     bound writable), nonexistent sources dropped, stable-sorted by destination depth; then the masks, last: a
@@ -30,6 +30,14 @@
 //     (home, /tmp, /run) hides it. netLine's mounts are ESA's with the forwarder file added to roBinds and the
 //     proxy socket as `binds: [{ src: proxySocket, dest: SANDBOX_PROXY_SOCKET }]` (so `--ro-bind`; a connect
 //     over a read-only bound socket works, probed with bwrap 0.11.1).
+//   - Then `--new-session` (no TIOCSTI into the caller's terminal; orchestrator review of 3b), and only it, between
+//     ESA's mounts and `--chdir`.
+//   - The part of ESA's argv cut off at `--chdir` must be exactly ESA's known tail, `--chdir <cwd> --clearenv
+//     (--setenv k v)* -- <node> <forwarder> <port> <socket> -- <command...>`, or the line throws (export
+//     esaMounts(argv, want), tested with doctored argv): a flag ESA adds after `--chdir` is never dropped silently.
+//   - Every ro, rw and home bind source and the cwd are resolved (realpath) before they are checked and bound
+//     (orchestrator review of 3b): a home bind whose target is not strictly under home throws (`~/x -> /` would
+//     show the host root); one whose target is under home binds the target; a bind resolving into a mask throws.
 //   - Then `--chdir <cwd> --clearenv`, then `--setenv k v` for the given env only (ESA adds PATH, HOME, LANG and
 //     TERM from its own process; fleetd adds nothing), then `--` and the command. netLine adds HTTPS_PROXY,
 //     https_proxy, HTTP_PROXY and http_proxy, all = http://127.0.0.1:<port> (tools differ in which case they
@@ -53,7 +61,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { bwrapArgs, type SandboxSpec } from 'external-subagents/core';
-import { FORWARDER, SANDBOX_PROXY_SOCKET, netLine, scriptLine, type LineSpec } from '../../src/sandbox/bwrap.ts';
+import { FORWARDER, SANDBOX_PROXY_SOCKET, esaMounts, netLine, scriptLine, type LineSpec } from '../../src/sandbox/bwrap.ts';
 import { removeTree } from '../helpers/tmp.ts';
 
 const VENDORED_FORWARDER = path.resolve(import.meta.dirname, '..', '..', '..', 'node_modules', 'external-subagents', 'assets', 'forwarder.mjs');
@@ -95,6 +103,13 @@ function esa(s: LineSpec, extra: Partial<SandboxSpec> = {}): string[] {
 }
 
 const mounts = (a: string[]) => a.slice(0, a.indexOf('--chdir'));
+/** A fleetd line's mounts: before `--chdir`, less the `--new-session` that must sit just before it. */
+function ours(a: string[]): string[] {
+  const m = mounts(a);
+  assert.equal(m.at(-1), '--new-session', '--new-session just before --chdir');
+  assert.equal(a.filter((v) => v === '--new-session').length, 1);
+  return m.slice(0, -1);
+}
 function envOf(a: string[]): Record<string, string> {
   const env: Record<string, string> = {};
   const end = a.indexOf('--');
@@ -142,7 +157,7 @@ describe('scriptLine', () => {
     const t = tree();
     const s = spec(t);
     const a = scriptLine(s);
-    assert.deepEqual(mounts(a), mounts(esa(s)));
+    assert.deepEqual(ours(a), mounts(esa(s)));
     // Spot checks of what that parity means, so a failure reads plainly.
     assert.ok(hasTriple(a, '--bind', t.both, t.both), 'a path in both lists is bound writable');
     assert.ok(!hasTriple(a, '--ro-bind', t.both, t.both));
@@ -168,7 +183,7 @@ describe('scriptLine', () => {
     const t = tree();
     const s = spec(t, { masked: [dir] });
     const a = scriptLine(s);
-    assert.deepEqual(mounts(a), mounts(esa(s)));
+    assert.deepEqual(ours(a), mounts(esa(s)));
     assert.ok(hasTriple(a, '--tmpfs', dir, '--remount-ro'));
   });
 
@@ -214,6 +229,92 @@ describe('scriptLine', () => {
     assert.throws(() => scriptLine(spec(t, { homeBinds: [{ path: t.fleetcfg, rw: false }] })), (e: Error) => e.message.includes(t.fleetcfg));
     assert.throws(() => scriptLine(spec(t, { masked: [t.afile] })), (e: Error) => e.message.includes(t.afile));
   });
+
+  it('resolves symlinked binds: a home bind out of home throws, one inside binds its target, one into a mask throws', () => {
+    const t = tree();
+    const out = path.join(t.home, '.probe-hb');
+    fs.symlinkSync('/', out);
+    for (const rw of [true, false]) {
+      assert.throws(() => scriptLine(spec(t, { homeBinds: [{ path: out, rw }] })), (e: Error) => e.message.includes(out) && e.message.includes('resolves to /'));
+    }
+    const toHomeItself = path.join(t.home, '.probe-self');
+    fs.symlinkSync(t.home, toHomeItself);
+    assert.throws(() => scriptLine(spec(t, { homeBinds: [{ path: toHomeItself, rw: true }] })), (e: Error) => e.message.includes(toHomeItself));
+    const toProj = path.join(t.home, '.probe-proj');
+    fs.symlinkSync(t.proj, toProj);
+    assert.throws(() => scriptLine(spec(t, { homeBinds: [{ path: toProj, rw: false }] })), (e: Error) => e.message.includes(toProj));
+
+    const link = path.join(t.home, '.uv-link');
+    fs.symlinkSync(t.uv, link);
+    const a = scriptLine(spec(t, { homeBinds: [{ path: link, rw: true }] }));
+    assert.ok(hasTriple(a, '--bind', t.uv, t.uv), 'the target is bound at its own path');
+    assert.ok(!a.includes(link), 'the link itself is never a source or destination');
+
+    const wtLink = path.join(t.root, 'wt-link');
+    fs.symlinkSync(t.wt, wtLink);
+    const b = scriptLine(spec(t, { cwd: wtLink, rw: [wtLink] }));
+    assert.ok(hasTriple(b, '--bind', t.wt, t.wt) && !b.includes(wtLink), 'a rw source and the cwd are resolved');
+    assert.equal(b[b.indexOf('--chdir') + 1], t.wt);
+
+    const intoMask = path.join(t.root, 'into-mask');
+    fs.symlinkSync(t.inner, intoMask);
+    assert.throws(() => scriptLine(spec(t, { ro: [intoMask] })), (e: Error) => e.message.includes(t.cfg));
+  });
+
+  it('a ro or rw source that resolves to /, home or a parent of home throws (it would cover the home tmpfs)', () => {
+    const t = tree();
+    const toRoot = path.join(t.root, 'to-root');
+    fs.symlinkSync('/', toRoot);
+    const toHome = path.join(t.root, 'to-home');
+    fs.symlinkSync(t.home, toHome);
+    for (const src of [toRoot, toHome, '/', t.home, path.dirname(t.home)]) {
+      for (const k of ['ro', 'rw'] as const) {
+        assert.throws(() => scriptLine(spec(t, { [k]: [src] })), (e: Error) => e.message.includes(src) && e.message.includes('covers home'), `${k} ${src}`);
+      }
+    }
+  });
+
+  it('starts a new session (no TIOCSTI into the caller\'s terminal)', () => {
+    const t = tree();
+    const a = scriptLine(spec(t));
+    ours(a);
+    assert.equal(a[a.indexOf('--chdir') - 1], '--new-session');
+  });
+});
+
+describe('esaMounts: the cut tail must be exactly ESA\'s known one', () => {
+  const want = { cwd: '/w', command: ['/bin/x', 'y'], node: '/n', forwarder: '/f.mjs', port: 1, socket: '/s' };
+  const good = ['--ro-bind', '/', '/', '--chdir', '/w', '--clearenv', '--setenv', 'PATH', '/bin', '--setenv', 'TERM', 'dumb',
+    '--', '/n', '/f.mjs', '1', '/s', '--', '/bin/x', 'y'];
+
+  it('returns the mounts for the known shape, with or without env', () => {
+    assert.deepEqual(esaMounts(good, want), ['--ro-bind', '/', '/']);
+    const noEnv = good.filter((_, i) => i < 6 || i > 11);
+    assert.deepEqual(esaMounts(noEnv, want), ['--ro-bind', '/', '/']);
+  });
+
+  it('throws on any other tail', () => {
+    const at = (i: number, ...ins: string[]) => [...good.slice(0, i), ...ins, ...good.slice(i)];
+    const doctored: Array<[string, string[]]> = [
+      ['no --chdir', good.filter((v) => v !== '--chdir')],
+      ['a flag after --chdir <cwd>', at(5, '--new-flag')],
+      ['a flag after --clearenv', at(6, '--unsetenv', 'X')],
+      ['a flag between the env and --', at(12, '--seccomp', '9')],
+      ['a flag after the command separator', at(13, '--cap-add', 'ALL')],
+      ['another cwd', good.map((v) => (v === '/w' ? '/other' : v))],
+      ['another node', good.map((v) => (v === '/n' ? '/m' : v))],
+      ['another forwarder', good.map((v) => (v === '/f.mjs' ? '/g.mjs' : v))],
+      ['an extra forwarder argument', at(17, '--verbose')],
+      ['a different command', [...good, 'z']],
+      ['a cut --setenv', [...good.slice(0, 8)]],
+    ];
+    for (const [why, argv] of doctored) assert.throws(() => esaMounts(argv, want), /unexpected tail/, why);
+  });
+
+  it('holds for what the vendored bwrapArgs gives today', () => {
+    const t = tree();
+    assert.doesNotThrow(() => scriptLine(spec(t)));
+  });
 });
 
 describe('netLine', () => {
@@ -230,7 +331,7 @@ describe('netLine', () => {
       roBinds: [...s.ro, ...s.homeBinds.filter((b) => !b.rw).map((b) => b.path), FORWARDER],
       binds: [{ src: s.proxySocket, dest: SANDBOX_PROXY_SOCKET }],
     });
-    assert.deepEqual(mounts(a), mounts(e));
+    assert.deepEqual(ours(a), mounts(e));
     assert.ok(hasTriple(a, '--ro-bind', FORWARDER, FORWARDER), 'the forwarder is visible though HOME is a tmpfs');
     assert.ok(hasTriple(a, '--ro-bind', s.proxySocket, SANDBOX_PROXY_SOCKET));
     assert.ok(!a.includes('--share-net'));

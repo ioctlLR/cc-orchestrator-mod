@@ -1,0 +1,181 @@
+// fleetd's own bubblewrap lines (STEP-2-PLAN §2.5, §3 "3b", G38; DESIGN §6 Sandboxes, §4 Bootstrap "Egress").
+//
+// scriptLine: a script run with no network at all. netLine: the same, plus the egress proxy's socket bound at
+// SANDBOX_PROXY_SOCKET and the forwarder bridging 127.0.0.1:<port> to it, HTTPS_PROXY/HTTP_PROXY pointing there.
+//
+// The mounts are ESA's by construction: core's bwrapArgs builds them and its argv is cut at `--chdir`; the part
+// cut off must be exactly ESA's known tail (esaMounts), so a flag ESA adds after `--chdir` is never dropped
+// silently. fleetd then writes its own tail: `--new-session` (no TIOCSTI into the caller's terminal), `--chdir`,
+// `--clearenv`, the given env only, the command. ESA's tail always runs the forwarder and adds PATH, HOME, LANG and
+// TERM from this process, which a script run must not get.
+// Every bind source and the cwd are resolved (realpath) before anything is checked or bound: bwrap follows a
+// symlinked source, so a home bind `~/x -> /` would otherwise show the host root, writable if asked.
+// Both return bwrap's arguments without the binary, as bwrapArgs does.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { bwrapArgs } from 'external-subagents/core';
+
+/** fleetd's committed copy of ESA's assets/forwarder.mjs (G38), byte-identical; bound read-only by netLine. */
+export const FORWARDER = path.resolve(import.meta.dirname, '..', '..', 'assets', 'forwarder.mjs');
+
+/** Where netLine binds the egress proxy's socket inside the sandbox: under the private /run tmpfs. */
+export const SANDBOX_PROXY_SOCKET = '/run/fleet/egress.sock';
+
+/** ESA's own forwarder, which its bwrapArgs names in the tail esaMounts cuts off (core does not export it, R18). */
+const ESA_FORWARDER = fileURLToPath(new URL('../assets/forwarder.mjs', import.meta.resolve('external-subagents/core')));
+/** Placeholders for the parts of ESA's tail fleetd discards; esaMounts expects them back exactly. */
+const CUT = { node: '/fleetd-cut/node', port: 1, socket: '/fleetd-cut/socket' } as const;
+
+export interface LineSpec {
+  cwd: string;
+  ro: string[];
+  rw: string[];
+  /** Paths under `home` to show (the home itself is an empty tmpfs). */
+  homeBinds: { path: string; rw: boolean }[];
+  /** Dirs shown empty wherever the sandbox would show them. */
+  masked: string[];
+  /** The whole environment inside: nothing is added. */
+  env: Record<string, string>;
+  command: string[];
+  /** The HOME made an empty tmpfs. */
+  home: string;
+}
+
+export interface NetSpec extends LineSpec {
+  /** EgressProxy.open(...).socket, a host path. */
+  proxySocket: string;
+  /** The in-sandbox loopback port the forwarder listens on. */
+  port: number;
+  /** The node that runs the forwarder; default process.execPath. */
+  node?: string;
+}
+
+const PROXY_VAR = /^(no|https?)_proxy$/i;
+
+function within(p: string, root: string): boolean {
+  return p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+}
+
+/** The path with every symlink resolved; as given (normalized) when it does not exist, so mountOrder drops it. */
+function real(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+function absolute(what: string, p: string): void {
+  if (!path.isAbsolute(p)) throw new Error(`sandbox ${what} ${JSON.stringify(p)} is not an absolute path`);
+}
+
+/** Checks the spec and returns it with the cwd and every bind source resolved. */
+function validate(s: LineSpec): LineSpec {
+  absolute('cwd', s.cwd);
+  absolute('home', s.home);
+  for (const p of s.ro) absolute('ro bind', p);
+  for (const p of s.rw) absolute('rw bind', p);
+  const home = path.resolve(s.home);
+  const homes = [home, real(home)];
+  // A ro/rw source that resolves to `/`, home or a parent of home would cover the home tmpfs (and the host).
+  const source = (what: string, p: string): string => {
+    const r = real(p);
+    if (homes.some((h) => r === h || within(h, r))) throw new Error(`sandbox ${what} ${p} resolves to ${r}, which covers home ${s.home}`);
+    return r;
+  };
+  const homeBinds = s.homeBinds.map((b) => {
+    absolute('home bind', b.path);
+    const p = path.resolve(b.path);
+    if (p === home || !within(p, home)) throw new Error(`sandbox home bind ${b.path} is not strictly under home ${s.home}`);
+    const r = real(p);
+    if (!homes.some((h) => r !== h && within(r, h))) {
+      throw new Error(`sandbox home bind ${b.path} resolves to ${r}, which is not strictly under home ${s.home}`);
+    }
+    return { path: r, rw: b.rw };
+  });
+  for (const m of s.masked) {
+    absolute('masked path', m);
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(m);
+    } catch {
+      continue; // nothing there, nothing to hide
+    }
+    // fleetd's masks are dirs; its line has no empty file to bind over a masked file.
+    if (!st.isDirectory()) throw new Error(`sandbox masked path ${m} is not a directory`);
+  }
+  if (s.command.length === 0) throw new Error('sandbox command is empty');
+  // A resolved bind inside a mask is refused by ESA's maskMounts (it resolves the masks too).
+  return { ...s, cwd: real(s.cwd), ro: s.ro.map((p) => source('ro bind', p)), rw: s.rw.map((p) => source('rw bind', p)), homeBinds };
+}
+
+/**
+ * The mounts in an argv from core's bwrapArgs: everything before `--chdir`. Throws unless what follows is exactly
+ * `--chdir <cwd> --clearenv (--setenv k v)* -- <node> <ESA forwarder> <port> <socket> -- <command...>` for the
+ * given values, so nothing ESA adds after `--chdir` is lost unseen. Exported for its test.
+ */
+export function esaMounts(argv: string[], want: { cwd: string; command: string[]; node: string; forwarder: string;
+  port: number; socket: string }): string[] {
+  const i = argv.indexOf('--chdir');
+  const bad = (why: string) => new Error(`bwrapArgs gave an unexpected tail (${why}): ${JSON.stringify(argv.slice(Math.max(i, 0)))}`);
+  if (i < 0) throw bad('no --chdir');
+  if (argv[i + 1] !== want.cwd || argv[i + 2] !== '--clearenv') throw bad('not `--chdir <cwd> --clearenv`');
+  let j = i + 3;
+  while (argv[j] === '--setenv') {
+    if (j + 2 >= argv.length) throw bad('a cut --setenv');
+    j += 3;
+  }
+  const rest = argv.slice(j);
+  const expect = ['--', want.node, want.forwarder, String(want.port), want.socket, '--', ...want.command];
+  if (rest.length !== expect.length || rest.some((v, k) => v !== expect[k])) throw bad('not `-- <node> <forwarder> <port> <socket> -- <command>`');
+  return argv.slice(0, i);
+}
+
+/** ESA's mounts for this (validated) spec. Throws (from ESA's maskMounts) on a bind that is a masked path or
+ * inside one. */
+function mounts(s: LineSpec, extraRo: string[], binds: { src: string; dest: string }[]): string[] {
+  const argv = bwrapArgs({
+    bwrap: 'bwrap', cwd: s.cwd, env: {}, port: CUT.port, socket: CUT.socket, command: s.command, home: s.home, node: CUT.node,
+    roBinds: [...s.ro, ...s.homeBinds.filter((b) => !b.rw).map((b) => b.path), ...extraRo],
+    rwBinds: [...s.rw, ...s.homeBinds.filter((b) => b.rw).map((b) => b.path)],
+    binds, masked: s.masked,
+  });
+  return esaMounts(argv, { cwd: s.cwd, command: s.command, forwarder: ESA_FORWARDER, ...CUT });
+}
+
+function envArgs(env: Record<string, string>): string[] {
+  return Object.entries(env).flatMap(([k, v]) => ['--setenv', k, v]);
+}
+
+/** A script run: no network (not even the proxy), the given env only. */
+export function scriptLine(spec: LineSpec): string[] {
+  const s = validate(spec);
+  return [...mounts(s, [], []), '--new-session', '--chdir', s.cwd, '--clearenv', ...envArgs(s.env), '--', ...s.command];
+}
+
+/** A run whose only route out is the egress proxy, through the forwarder on 127.0.0.1:<port>. */
+export function netLine(spec: NetSpec): string[] {
+  for (const k of Object.keys(spec.env)) {
+    if (PROXY_VAR.test(k)) throw new Error(`sandbox env must not set ${k}: netLine sets the proxy itself`);
+  }
+  if (!Number.isInteger(spec.port) || spec.port < 1 || spec.port > 65535) {
+    throw new Error(`sandbox forwarder port ${String(spec.port)} is not in 1..65535`);
+  }
+  absolute('proxy socket', spec.proxySocket);
+  // mountOrder drops a missing source silently: the line would have no route and no error.
+  if (!fs.existsSync(spec.proxySocket)) throw new Error(`sandbox proxy socket ${spec.proxySocket} does not exist`);
+  const s = validate(spec);
+  const node = spec.node ?? process.execPath;
+  absolute('node', node);
+  // HOME is an empty tmpfs: a node under it (nvm) must be bound to run at all.
+  const extraRo = [FORWARDER, ...(within(path.resolve(node), path.resolve(s.home)) ? [node] : [])];
+  const url = `http://127.0.0.1:${spec.port}`;
+  const env = { ...s.env, HTTPS_PROXY: url, https_proxy: url, HTTP_PROXY: url, http_proxy: url };
+  return [
+    ...mounts(s, extraRo, [{ src: spec.proxySocket, dest: SANDBOX_PROXY_SOCKET }]),
+    '--new-session', '--chdir', s.cwd, '--clearenv', ...envArgs(env),
+    '--', node, FORWARDER, String(spec.port), SANDBOX_PROXY_SOCKET, '--', ...s.command,
+  ];
+}
