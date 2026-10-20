@@ -266,4 +266,10 @@ From step 2's test reviews (2026-10-20; numbered after STEP-4-PLAN's G72):
 - For the owner (F3 review, beside G104): nothing caps a bundle's inflated size (a zlib or delta bomb within the file cap); only the 60 s timeout bounds it. **Owner 2026-10-20 18:15: add a disk cap**: fetch into a staging dir and abort past a fixed limit (proposed: 10× the parcel file cap; G31 holds the config default), then clean up the staging dir.
 - For 2a (F3 review): a git runner writing to a child's stdin needs a `'error'` listener (EPIPE when git exits first).
 - Open for 4b's tests: register.test.ts answers no `http.fetch`; once 4b attaches, its tests must answer a minimal attach reply.
+- G110 (4d, accepted by review): `/fleet on` stores `true`, `/fleet off` deletes the key or writes false; `$.state` `fleet.mode` is a mirror written at every start.
+- G111 (4d, accepted): mode.ts owns the single `fleet` command until step 6, which extends that one registration; other arguments change nothing.
+- G112 (4d): WebFetch, WebSearch and SendMessage are deferred on this build, and ToolSearch is not on DESIGN §10's allowlist, so in orchestrator mode they are unreachable. Proposed: while the mode is on, `tool.describe` answers `isDeferred: false` for the allowed built-ins (keeps DESIGN's list exact).
+- G113 (4d): a `$.store` read failure. Proposed: the mode comes from the last good read (start or toggle); a failed read at start means off with a `$.ui.status` line; the guard's `.catch` covers only a guard that throws.
+- G126 (4d review, for the owner later): Grep and Glob are not tools on engine 2.1.304, so with Bash denied an orchestrator-mode chat searches with Read only. The test keeps the names (harmless); whether to allow something else (e.g. read-only Bash) is a design question.
+- 4d denies both `esa-mcp` (DESIGN's name) and `external-subagents` (the installed server name) tools.
 - Ruling (4a): node:test files never live under `mod/` (`claude plugin test mod` loads every `*.test.ts` there); L1's tests are at the repo root under `test/mod-lib/`.
