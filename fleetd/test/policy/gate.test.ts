@@ -737,3 +737,131 @@ describe('replacement: a recorded approval allows one matching call (§6 Replace
     await hold(other);
   });
 });
+
+// ---------------------------------------------------------------------------------------
+// Added at the 5c implementation review (try 1): failure handling, attempt-bound replacements,
+// streak pruning, nested and cyclic pipelines.
+//
+// Pinned:
+// - check never throws or rejects: an internal failure (here a failing tool_calls write) is
+//   { allow: false } with a generic reason.
+// - Settling a held call is one store.tx (the ask's state, any approval or grant, the
+//   tool_calls row). If it throws, the call still settles as a deny, unparked is emitted, the
+//   ask is withdrawn and nothing else of the answer is left (no grant); approve and deny rethrow,
+//   an abort never throws.
+// - A replacement approval is the attempt's (§6 Replacement is the replacement session of the
+//   same attempt): an n+1 retry of the task does not inherit it. Only scope 'once' records one;
+//   task and type scopes already cover the replacement session, and a revoke stops it.
+// - attemptEnded(attempt) drops the attempt's streak.
+// - sweep's issue root is the top-level pipeline's root, following pipelines.parent_task; a
+//   cycle stops the walk.
+
+describe('failures settle the call (review try 1)', () => {
+  const failRecording = (): void => {
+    h.store.attempts.recordToolCall = () => { throw new Error('disk full'); };
+  };
+
+  it('a failing tool_calls write on an allowed call is a deny, not a rejection', async () => {
+    const ref = seedAttempt(h);
+    failRecording();
+    const r = await check(ref, call('read', { path: 'src/a.ts' }));
+    assert.equal(r.allow, false);
+  });
+
+  it('approve whose tx fails: the call settles as a deny, unparks, the ask is withdrawn, no grant is left, approve throws', async () => {
+    const ref = seedAttempt(h);
+    const { p, ask } = await hold(ref);
+    failRecording();
+    assert.throws(() => h.gate.approve(ask, 'type', 'owner'), /disk full/);
+    const r = await p;
+    assert.equal(r.allow, false);
+    assert.equal(h.store.asks.get(ask)!.state, 'withdrawn');
+    assert.deepEqual(h.store.grants.active('implementer'), [], 'the grant rolled back with the answer');
+    assert.deepEqual(h.engine.events, [{ kind: 'parked', task: ref.task, ask }, { kind: 'unparked', task: ref.task, ask }]);
+  });
+
+  it('an abort whose tx fails still settles the call and does not throw', async () => {
+    const ref = seedAttempt(h);
+    const ac = new AbortController();
+    const { p, ask } = await hold(ref, publish(), ac.signal);
+    failRecording();
+    assert.doesNotThrow(() => ac.abort());
+    assert.equal((await p).allow, false);
+    assert.equal(h.store.asks.get(ask)!.state, 'withdrawn');
+    assert.equal(h.engine.of('unparked').length, 1);
+  });
+});
+
+describe('replacement approvals are the attempt\'s, scope once only (review try 1)', () => {
+  it('an n+1 retry of the task does not inherit a replacement approval', async () => {
+    const ref = seedAttempt(h);
+    const first = await hold(ref);
+    const restarted = newGate(h);
+    h.gate = restarted;
+    restarted.approve(first.ask, 'once', 'owner');
+    h.store.attempts.end(ref.attempt, { state: 'failed' });
+    const next = h.store.attempts.start({
+      task: ref.task, endpoint: 'llama-router', model: 'flash-next', account: 'owner', agent_type_def: implementer, template_def: {},
+    });
+    const retry: AttemptRef = { task: ref.task, attempt: next, ctx: makeCtx(implementer, { taskId: ref.task }) };
+    await hold(retry);
+  });
+
+  it('a type-scope approval after a restart records no replacement: once revoked, the call asks', async () => {
+    const ref = seedAttempt(h);
+    const first = await hold(ref);
+    const restarted = newGate(h);
+    h.gate = restarted;
+    restarted.approve(first.ask, 'type', 'owner');
+    const grant = h.store.grants.active('implementer')[0]!;
+    h.store.grants.revoke(grant.id, 'owner');
+    const replacement: AttemptRef = { task: ref.task, attempt: ref.attempt, ctx: makeCtx(implementer, { taskId: ref.task }) };
+    await hold(replacement);
+  });
+
+  it('a task-scope approval after a restart records no replacement row', async () => {
+    const ref = seedAttempt(h);
+    const first = await hold(ref);
+    const restarted = newGate(h);
+    h.gate = restarted;
+    restarted.approve(first.ask, 'task', 'owner');
+    const n = h.store.db.prepare("SELECT COUNT(*) AS c FROM approvals WHERE kind = 'replacement'").get() as { c: number };
+    assert.equal(n.c, 0);
+    const replacement: AttemptRef = { task: ref.task, attempt: ref.attempt, ctx: makeCtx(implementer, { taskId: ref.task }) };
+    assert.deepEqual(await check(replacement, publish()), { allow: true }, 'the task scope covers it');
+  });
+});
+
+describe('streak pruning and pipeline roots (review try 1)', () => {
+  const err = { tool: 'bash', isError: true, denied: false };
+
+  it('attemptEnded drops the attempt\'s streak', async () => {
+    const ref = seedAttempt(h);
+    for (let i = 0; i < 3; i++) h.gate.recordResult(ref, err);
+    h.gate.attemptEnded(ref.attempt);
+    h.gate.recordResult(ref, err);
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(h.engine.events, []);
+  });
+
+  it('a nested pipeline\'s aged ask raises on the top-level pipeline\'s issue', async () => {
+    const top = seedAttempt(h);
+    const childRoot = seedPipeline(h.store, { account: 'owner', template: 'software-like', parent_task: top.task });
+    const child = seedAttempt(h, { root: childRoot });
+    await hold(child);
+    h.clock.advance(HOUR_MS);
+    h.gate.sweep(h.clock.now());
+    assert.deepEqual(h.store.issues.open().map((i) => i.root), [rootOf(top)]);
+  });
+
+  it('a parent_task cycle does not hang the walk', async () => {
+    const a = seedAttempt(h);
+    const bRoot = seedPipeline(h.store, { account: 'owner', template: 'software-like', parent_task: a.task });
+    const b = seedAttempt(h, { root: bRoot });
+    h.store.db.prepare('UPDATE pipelines SET parent_task = ? WHERE root = ?').run(b.task, rootOf(a));
+    await hold(b);
+    h.clock.advance(HOUR_MS);
+    h.gate.sweep(h.clock.now());
+    assert.equal(h.store.issues.open().length, 1);
+  });
+});

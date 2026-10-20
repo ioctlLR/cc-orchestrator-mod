@@ -19,6 +19,7 @@ import { TaskRepo } from './tasks.ts';
 import { PipelineRepo } from './pipelines.ts';
 import { AttemptRepo } from './attempts.ts';
 import { AskRepo } from './asks.ts';
+import { ApprovalRepo } from './approvals.ts';
 import { QuestionRepo } from './questions.ts';
 import { GrantRepo } from './grants.ts';
 import { EscalationRepo } from './escalations.ts';
@@ -35,6 +36,7 @@ export class Store {
   readonly pipelines: PipelineRepo;
   readonly attempts: AttemptRepo;
   readonly asks: AskRepo;
+  readonly approvals: ApprovalRepo;
   readonly questions: QuestionRepo;
   readonly grants: GrantRepo;
   readonly escalations: EscalationRepo;
@@ -52,6 +54,7 @@ export class Store {
     this.pipelines = new PipelineRepo(this);
     this.attempts = new AttemptRepo(this);
     this.asks = new AskRepo(this);
+    this.approvals = new ApprovalRepo(this);
     this.questions = new QuestionRepo(this);
     this.grants = new GrantRepo(this);
     this.escalations = new EscalationRepo(this);

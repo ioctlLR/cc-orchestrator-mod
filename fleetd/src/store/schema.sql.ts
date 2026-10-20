@@ -1,6 +1,7 @@
 // SCHEMA_V1: the DDL for every table and index of STEP-1-PLAN.md §2.3 (sub-item 3a).
-// Columns and CHECKs follow §2.3 verbatim, plus one addition: tasks.state is
-// CHECKed against domain.ts's TASK_STATES (§2.3 lists no CHECK there). Times are INTEGER ms since epoch;
+// Columns and CHECKs follow §2.3 verbatim, plus two additions: tasks.state is
+// CHECKed against domain.ts's TASK_STATES (§2.3 lists no CHECK there), and approvals.attempt
+// (5c review: a replacement approval is the attempt's, so an n+1 retry does not inherit it). Times are INTEGER ms since epoch;
 // JSON columns are TEXT; `id PK` becomes `id INTEGER PRIMARY KEY` (attachments.id TEXT).
 
 import { TASK_STATES } from '../domain.ts';
@@ -194,6 +195,7 @@ CREATE TABLE approvals (
   id INTEGER PRIMARY KEY,
   ask INTEGER,
   task INTEGER,
+  attempt INTEGER,
   kind TEXT CHECK(kind IN ('once', 'task', 'replacement')),
   tool TEXT,
   scope_key TEXT,

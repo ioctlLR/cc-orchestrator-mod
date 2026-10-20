@@ -1,0 +1,334 @@
+// The policy gate: the stateful layer over the pure evaluator (STEP-1-PLAN §2.5 PolicyGate, §3
+// 5c; DESIGN §6 Grey zone, Approval scope, Who answers, Replacement, §3 Accounts, §4a Out, §4 Loop
+// detection, §9; G11, G14, G19, G26, G29; ESA R12). The rules are pinned in the header of
+// test/policy/gate.test.ts.
+//
+// check() is the one entry both backends call. It evaluates the call (stopping forced once the
+// attempt's error streak tripped), validates the citations of the fleet result tools, and on a
+// needs-human verdict creates one ask, emits `parked`, and holds the call until approve, deny or
+// the call's AbortSignal settles it. Every check writes one tool_calls row when it settles.
+//
+// Failure rules: check never throws or rejects (an internal failure is a deny). Settling a held
+// call is one store.tx (the ask's state, any approval or grant, the tool_calls row); only after it
+// commits is the call forgotten, unparked and resolved. If the tx throws, the call still settles,
+// as a deny, and its ask is withdrawn; approve and deny then rethrow, the abort listener never does.
+//
+// The streak lives in memory per attempts row; whoever ends an attempt calls attemptEnded(attempt)
+// to drop it. The gate starts no timers (sweep is driven by the daemon) and never writes tasks.state.
+
+import type { FleetConfig } from '../config/types.ts';
+import type { AccountName, AttemptFailure, CitationGroup, TaskId } from '../domain.ts';
+import type { AskRow, AskScope } from '../store/asks.ts';
+import type { Store } from '../store/store.ts';
+import type { TaskRow } from '../store/tasks.ts';
+import type { Clock } from '../util/clock.ts';
+import { log } from '../util/log.ts';
+import type { CitationValidator, TreeView } from './citations.ts';
+import { evaluate, type Approvals, type CallContext, type ToolCall } from './evaluate.ts';
+
+export interface AttemptRef {
+  task: TaskId;
+  /** The attempts row id (what tool_calls.attempt and asks.attempt hold), not n. */
+  attempt: number;
+  ctx: CallContext;
+}
+
+/**
+ * The engine events the gate emits, a subset of the engine's EngineEvent. The dep is typed by
+ * this subset rather than Pick<TemplateEngine, 'handle'> so 5c does not import 4c's engine;
+ * TemplateEngine satisfies it.
+ */
+export type GateEvent =
+  | { kind: 'parked'; task: TaskId; ask: number }
+  | { kind: 'unparked'; task: TaskId; ask: number }
+  | { kind: 'attempt-failed'; task: TaskId; failure: AttemptFailure };
+
+export interface GateDeps {
+  store: Store;
+  config: () => FleetConfig;
+  clock: Clock;
+  engine: { handle(ev: GateEvent): Promise<void> };
+  citations: CitationValidator;
+  /** The tree fleetd snapshots at the call (§4a Out). */
+  tree: (ref: AttemptRef) => TreeView;
+}
+
+export type CheckResult = { allow: true; pinned?: CitationGroup[] } | { allow: false; reason: string };
+
+export interface CallResult { tool: string; isError: boolean; denied: boolean }
+
+export type GateErrorCode = 'not_found' | 'conflict' | 'forbidden';
+
+export class GateError extends Error {
+  readonly code: GateErrorCode;
+  constructor(code: GateErrorCode, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** The tools whose citations are validated at the check (§4a Out). */
+const RESULT_TOOLS = new Set(['fleet_handoff', 'fleet_ask', 'fleet_verdict', 'fleet_answer', 'fleet_escalate', 'ask_parent']);
+/** Result tools only a check node (a gate or a ladder rung) may call (G19). */
+const CHECK_ONLY = new Set(['fleet_verdict', 'fleet_answer']);
+
+const ABORTED = 'the call was aborted; its ask is withdrawn';
+const ABORTED_BEFORE = 'the call was aborted before it could be asked';
+const INTERNAL = 'fleetd could not decide or record this call; it is denied';
+
+/** A call waiting on a person. */
+interface HeldCall {
+  ref: AttemptRef;
+  call: ToolCall;
+  signal: AbortSignal;
+  onAbort: () => void;
+  resolve: (r: CheckResult) => void;
+}
+
+interface Streak { count: number; tripped: boolean }
+
+export class PolicyGate {
+  readonly #deps: GateDeps;
+  /** Held calls by ask id. */
+  readonly #held = new Map<number, HeldCall>();
+  /** Error streaks by attempts row id. */
+  readonly #streaks = new Map<number, Streak>();
+
+  constructor(deps: GateDeps) {
+    this.#deps = deps;
+  }
+
+  check(ref: AttemptRef, call: ToolCall, opts: { signal: AbortSignal }): Promise<CheckResult> {
+    try {
+      return this.#check(ref, call, opts.signal);
+    } catch (err) {
+      log('error', 'policy gate: check failed; denying', { task: ref.task, attempt: ref.attempt, tool: call.tool, err });
+      return Promise.resolve({ allow: false, reason: INTERNAL });
+    }
+  }
+
+  /** The error streak (§6, §4 Loop detection): counted per attempt from reported results only. */
+  recordResult(ref: AttemptRef, r: CallResult): void {
+    const s = this.#streaks.get(ref.attempt) ?? { count: 0, tripped: false };
+    this.#streaks.set(ref.attempt, s);
+    s.count = r.isError || r.denied ? s.count + 1 : 0;
+    if (s.tripped || s.count < this.#deps.config().loops.error_streak) return;
+    s.tripped = true;
+    this.#emit({ kind: 'attempt-failed', task: ref.task, failure: 'loop' });
+  }
+
+  /** The attempt ended: drop its streak. A replacement session of the same attempt keeps it. */
+  attemptEnded(attempt: number): void {
+    this.#streaks.delete(attempt);
+  }
+
+  approve(askId: number, scope: AskScope, by: AccountName): void {
+    const ask = this.#answerable(askId, by);
+    const held = this.#held.get(askId);
+    const { store } = this.#deps;
+    const write = (): void => {
+      store.asks.answer(askId, { state: 'approved', scope, by });
+      const a = { ask: askId, task: ask.task, attempt: ask.attempt, tool: ask.tool, scope_key: ask.scope_key, input_key: ask.input_key };
+      if (scope === 'task') store.approvals.addTask(a);
+      if (scope === 'type') {
+        store.grants.add({ agent_type: this.#agentType(ask, held), tool: ask.tool, scope_key: ask.scope_key, ask: askId, by });
+      }
+      // No live check waits (fleetd restarted): the attempt's replacement session may make this
+      // call once (G29). A task or type scope already covers it, and a revoke must stop it.
+      if (held === undefined && scope === 'once' && ask.attempt !== null) {
+        store.approvals.addReplacement({ ...a, attempt: ask.attempt });
+      }
+    };
+    if (held === undefined) store.tx(write);
+    else this.#release(askId, held, { allow: true }, 'allow', write);
+  }
+
+  deny(askId: number, reason: string, by: AccountName): void {
+    this.#answerable(askId, by);
+    const write = (): void => this.#deps.store.asks.answer(askId, { state: 'denied', by, deny_reason: reason });
+    const held = this.#held.get(askId);
+    if (held === undefined) this.#deps.store.tx(write);
+    else this.#release(askId, held, { allow: false, reason }, 'deny', write);
+  }
+
+  /** Aged pending asks raise an event on their pipeline's issue for routed_to, once per ask (§6, §9). */
+  sweep(now: number): void {
+    const { store } = this.#deps;
+    for (const ask of store.asks.agedWithoutIssue(now, this.#deps.config().policy.ask_issue_after_ms)) {
+      const task = store.tasks.get(ask.task);
+      if (task === undefined) continue;
+      store.tx(() => {
+        store.issues.raise({
+          account: ask.routed_to ?? this.#routeOf(task),
+          kind: 'ask',
+          root: this.#topRoot(task),
+          title: `Approval waiting: ${ask.tool} ${ask.scope_key}`,
+          text: `ask ${ask.id} (${task.node}): ${ask.tool} ${ask.scope_key}${ask.reason !== null ? `: ${ask.reason}` : ''}`,
+        });
+        store.asks.markIssueRaised(ask.id, now);
+      });
+    }
+  }
+
+  // -------------------------------------------------------------------------------------
+  // check's parts.
+
+  #check(ref: AttemptRef, call: ToolCall, signal: AbortSignal): Promise<CheckResult> {
+    const ctx: CallContext = { ...ref.ctx, stopping: ref.ctx.stopping || this.#tripped(ref.attempt) };
+    const v = evaluate(call, ctx, this.#approvals(ref));
+    if (v.v === 'deny') return Promise.resolve(this.#record(ref, call, { allow: false, reason: v.reason }));
+    if (v.v === 'allow') return Promise.resolve(this.#record(ref, call, this.#resultTool(ref, call)));
+    if (signal.aborted) return Promise.resolve(this.#record(ref, call, { allow: false, reason: ABORTED_BEFORE }, 'withdrawn'));
+    return this.#hold(ref, call, v, signal);
+  }
+
+  /** Type grants (read per call, so a revoke is at once) and this task's and attempt's approvals; ref is the one source of ids. */
+  #approvals(ref: AttemptRef): Approvals {
+    const { store } = this.#deps;
+    return {
+      granted: (type, tool, scopeKey) =>
+        store.grants.active(type).some((g) => g.tool === tool && g.scope_key === scopeKey)
+        || store.approvals.hasTask(ref.task, tool, scopeKey),
+      takeReplacement: (_task, tool, inputKey) => store.approvals.takeReplacement(ref.task, ref.attempt, tool, inputKey),
+    };
+  }
+
+  /** An allowed call: a result tool's citations are validated here (§4a Out, G19, G26). */
+  #resultTool(ref: AttemptRef, call: ToolCall): CheckResult {
+    if (!RESULT_TOOLS.has(call.tool)) return { allow: true };
+    const task = this.#task(ref.task);
+    if (CHECK_ONLY.has(call.tool) && task.fn !== 'check') {
+      return { allow: false, reason: `${call.tool} is for a check node only; this task's function is ${task.fn ?? 'none'}` };
+    }
+    const groups = (call.input.citations ?? []) as CitationGroup[];
+    const r = this.#deps.citations.validate(groups, {
+      tree: this.#deps.tree(ref),
+      artifactDir: ref.ctx.task.artifactDir,
+      headerWords: this.#deps.config().policy.citation_header_words,
+      required: task.out_artifacts.length > 0,
+    });
+    return r.ok ? { allow: true, pinned: r.pinned } : { allow: false, reason: r.reason };
+  }
+
+  #hold(ref: AttemptRef, call: ToolCall, v: { reason: string; scopeKey: string; inputKey: string }, signal: AbortSignal):
+    Promise<CheckResult> {
+    const ask = this.#deps.store.asks.create({
+      task: ref.task, attempt: ref.attempt, tool: call.tool, input: call.input, input_key: v.inputKey,
+      scope_key: v.scopeKey, reason: v.reason, routed_to: this.#routeOf(this.#task(ref.task)),
+    });
+    let resolve!: (r: CheckResult) => void;
+    const p = new Promise<CheckResult>((r) => { resolve = r; });
+    const onAbort = (): void => this.#withdraw(ask);
+    this.#held.set(ask, { ref, call, signal, onAbort, resolve });
+    signal.addEventListener('abort', onAbort, { once: true });
+    this.#emit({ kind: 'parked', task: ref.task, ask });
+    return p;
+  }
+
+  /** The abort listener: never throws. */
+  #withdraw(askId: number): void {
+    const held = this.#held.get(askId);
+    if (held === undefined) return;
+    try {
+      this.#release(askId, held, { allow: false, reason: ABORTED }, 'withdrawn', () => this.#deps.store.asks.withdraw(askId));
+    } catch { /* logged by #release; the call has settled */ }
+  }
+
+  /**
+   * Settle a held call: one tx (write, then the tool_calls row); after it commits, forget the
+   * call, drop its abort listener, unpark and resolve. If the tx throws, the call settles as a
+   * deny, its ask is withdrawn if it can be, and the error is rethrown once the call has settled.
+   */
+  #release(askId: number, held: HeldCall, r: CheckResult, verdict: string, write: () => void): void {
+    let out = r;
+    let failure: unknown;
+    try {
+      this.#deps.store.tx(() => {
+        write();
+        this.#record(held.ref, held.call, r, verdict);
+      });
+    } catch (err) {
+      failure = err;
+      out = { allow: false, reason: INTERNAL };
+      log('error', 'policy gate: settling a held call failed; denying', { ask: askId, task: held.ref.task, err });
+      try { this.#deps.store.asks.withdraw(askId); } catch { /* the ask stays as it was */ }
+    }
+    this.#held.delete(askId);
+    held.signal.removeEventListener('abort', held.onAbort);
+    this.#emit({ kind: 'unparked', task: held.ref.task, ask: askId });
+    held.resolve(out);
+    if (failure !== undefined) throw failure;
+  }
+
+  /** The check's tool_calls row (one per check, written when the call settles). */
+  #record(ref: AttemptRef, call: ToolCall, r: CheckResult, verdict: string = r.allow ? 'allow' : 'deny'): CheckResult {
+    this.#deps.store.attempts.recordToolCall({
+      attempt: ref.attempt, tool: call.tool, input: call.input, verdict,
+      ...(r.allow ? {} : { reason: r.reason }),
+    });
+    return r;
+  }
+
+  // -------------------------------------------------------------------------------------
+  // Helpers.
+
+  /** The ask, if `by` may answer it now; else a GateError. */
+  #answerable(askId: number, by: AccountName): AskRow {
+    const ask = this.#deps.store.asks.get(askId);
+    if (ask === undefined) throw new GateError('not_found', `no ask ${askId}`);
+    if (ask.routed_to !== by) throw new GateError('forbidden', `ask ${askId} is routed to ${ask.routed_to ?? 'nobody'}, not ${by}`);
+    if (ask.state !== 'pending') throw new GateError('conflict', `ask ${askId} is ${ask.state}, not pending`);
+    return ask;
+  }
+
+  /** §3 Accounts: the pipeline's account when it is the engineer, else the engineer. */
+  #routeOf(task: TaskRow): AccountName {
+    const account = this.#deps.store.pipelines.get(this.#topRoot(task))?.account;
+    const accounts = this.#deps.config().accounts;
+    if (account !== undefined && accounts.get(account)?.engineer === true) return account;
+    const engineer = [...accounts.values()].find((a) => a.engineer === true);
+    if (engineer === undefined) throw new Error('no engineer account is configured');
+    return engineer.name;
+  }
+
+  /** The root of the task's top-level pipeline (§9: one issue per top-level pipeline); stops on a cycle. */
+  #topRoot(task: TaskRow): TaskId {
+    const { store } = this.#deps;
+    const seen = new Set<TaskId>();
+    let root = task.root;
+    while (!seen.has(root)) {
+      seen.add(root);
+      const parent = store.pipelines.get(root)?.parent_task;
+      const up = parent == null ? undefined : store.tasks.get(parent);
+      if (up === undefined || seen.has(up.root)) break;
+      root = up.root;
+    }
+    return root;
+  }
+
+  /** The type a type-scope grant is for: the held call's, else the task's. */
+  #agentType(ask: AskRow, held: HeldCall | undefined): string {
+    const type = held?.ref.ctx.type.name ?? this.#deps.store.tasks.get(ask.task)?.agent_type;
+    if (type == null) throw new Error(`ask ${ask.id}: its task has no agent type`);
+    return type;
+  }
+
+  #task(id: TaskId): TaskRow {
+    const task = this.#deps.store.tasks.get(id);
+    if (task === undefined) throw new Error(`no task ${id}`);
+    return task;
+  }
+
+  #tripped(attempt: number): boolean {
+    return this.#streaks.get(attempt)?.tripped === true;
+  }
+
+  /** Fire and forget; a failing or throwing handler is logged, never thrown into the gate. */
+  #emit(ev: GateEvent): void {
+    try {
+      this.#deps.engine.handle(ev).catch((err: unknown) => log('error', 'policy gate: engine event failed', { ev, err }));
+    } catch (err) {
+      log('error', 'policy gate: engine event failed', { ev, err });
+    }
+  }
+}
