@@ -26,14 +26,14 @@ export const PROTOCOL_MESSAGE = 'fleetd speaks protocol 2, this client 1: update
 // Keep in sync with fleetd: LATER_CALLS and STATUS with src/socket/protocol.ts; BUILT_CALLS with
 // server.ts's built-ins (attach, detach, and poll_wakes from handlers/wakes.ts) then
 // handlers/index.ts's buildCalls, in that order. test/mod-lib/fake-fleetd-sync.test.ts checks all
-// three. Checked 2026-10-20: F1 and F4 are built; F2's and F3's calls are still LATER_CALLS.
+// three. Checked 2026-10-20: F1, F2 and F4 are built; F3's calls are still LATER_CALLS.
 export const BUILT_CALLS = [
   'attach', 'detach', 'poll_wakes',
-  'status', 'endpoints', 'create_task', 'cancel', 'retry', 'answer', 'approve', 'deny', 'grants', 'revoke',
+  'status', 'endpoints', 'create_task', 'cancel', 'retry', 'answer', 'approve', 'deny', 'grants', 'revoke', 'unseen',
 ] as const
 export const LATER_CALLS: Readonly<Record<string, number>> = {
   result: 2, guide: 2, gc: 2, pause: 2, resume: 2, stop: 2, token: 2,
-  unseen: 4, parcel_send: 4, parcel_list: 4, parcel_read: 4, parcel_import: 4,
+  parcel_send: 4, parcel_list: 4, parcel_read: 4, parcel_import: 4,
 }
 
 export type Answer =

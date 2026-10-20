@@ -454,3 +454,13 @@ CREATE TABLE wake_floor (
 );
 INSERT INTO wake_floor (id, event) SELECT 1, COALESCE(MAX(id), 0) FROM task_events;
 `;
+
+// SCHEMA_V4 (STEP-4-PLAN.md §3 F2): the per-account seen cursor for `unseen`.
+export const SCHEMA_V4: string = `
+CREATE TABLE seen_cursors (
+  account TEXT PRIMARY KEY,
+  issue_event INTEGER NOT NULL DEFAULT 0,
+  parcel INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER
+);
+`;

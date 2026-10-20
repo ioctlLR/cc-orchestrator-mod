@@ -169,7 +169,7 @@ describe('status codes', () => {
 });
 
 describe('calls registered for a later step', () => {
-  const listed = ['result', 'guide', 'gc', 'pause', 'resume', 'stop', 'token', 'unseen',
+  const listed = ['result', 'guide', 'gc', 'pause', 'resume', 'stop', 'token',
     'parcel_send', 'parcel_list', 'parcel_read', 'parcel_import'];
 
   it('LATER_CALLS is §2.6\'s list, each with a step after 1', () => {

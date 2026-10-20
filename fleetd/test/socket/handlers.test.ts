@@ -1177,14 +1177,14 @@ describe('the call table (index.ts)', () => {
 
   const EXPECTED: Record<string, boolean> = {
     status: false, endpoints: false, create_task: false, cancel: false, retry: false, answer: false,
-    approve: true, deny: true, grants: true, revoke: true,
+    approve: true, deny: true, grants: true, revoke: true, unseen: false,
   };
 
-  it('holds exactly the ten step-1 calls, acting exactly for approve, deny, grants and revoke', async () => {
+  it('holds exactly the ten step-1 calls plus unseen (F2), acting exactly for approve, deny, grants and revoke', async () => {
     const h = await startHandlerServer({ calls: (d) => table(d) });   // the server accepted the table
     const calls = table(h.deps);
     assert.deepEqual(Object.fromEntries(calls.map((c) => [c.name, c.acting])), EXPECTED);
-    assert.equal(calls.length, 10, 'no call twice');
+    assert.equal(calls.length, 11, 'no call twice');
     for (const c of calls) {
       if ((ACTING_CALLS as readonly string[]).includes(c.name)) assert.equal(c.acting, true, c.name);
       assert.ok(!Object.hasOwn(LATER_CALLS, c.name), `${c.name} is a later step's (the server answers it 501)`);

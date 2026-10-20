@@ -102,7 +102,7 @@ export type ActingCall = typeof ACTING_CALLS[number];
  * files are step 2; unseen and the parcel calls come with the client mod, step 4). */
 export const LATER_CALLS: Readonly<Record<string, number>> = Object.freeze({
   result: 2, guide: 2, gc: 2, pause: 2, resume: 2, stop: 2, token: 2,
-  unseen: 4, parcel_send: 4, parcel_list: 4, parcel_read: 4, parcel_import: 4,
+  parcel_send: 4, parcel_list: 4, parcel_read: 4, parcel_import: 4,
 });
 
 export function isActingCall(name: string): boolean {
