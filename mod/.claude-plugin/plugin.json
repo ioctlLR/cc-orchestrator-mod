@@ -1,14 +1,52 @@
 {
   "name": "fleet",
   "version": "0.1.0",
-  "description": "Fleet orchestrator: delegating chat session, hub session, local-model workers.",
+  "author": { "name": "Andrew Ward" },
+  "description": "Fleet orchestrator: a chat session or issue chat that delegates to fleetd (client), or an Anthropic agent fleetd launched (agent).",
+  "types": "./types/index.d.ts",
   "userConfig": {
     "role": {
       "type": "string",
       "title": "Role",
-      "description": "Which role this session plays: client (a chat session) or hub (hosts the Anthropic agents).",
+      "description": "client: a terminal chat or an issue chat. agent: an Anthropic agent fleetd launched.",
       "default": "client",
-      "options": ["client", "hub"]
+      "options": ["client", "agent"]
+    },
+    "socket": {
+      "type": "string",
+      "title": "fleetd socket",
+      "description": "Path to fleetd's socket. Empty means unconfigured.",
+      "default": ""
+    },
+    "account": {
+      "type": "string",
+      "title": "Account",
+      "description": "The fleet account this session acts for. Empty lets fleetd resolve it.",
+      "default": ""
+    },
+    "issue": {
+      "type": "string",
+      "title": "Issue",
+      "description": "The issue this issue chat is about. Set only by fleetd's issue-chat launch.",
+      "default": ""
+    },
+    "task": {
+      "type": "string",
+      "title": "Task",
+      "description": "Agent role: the task fleetd launched this agent for.",
+      "default": ""
+    },
+    "attempt": {
+      "type": "number",
+      "title": "Attempt",
+      "description": "Agent role: the attempt number. 0 means not an attempt (a Haiku call or a judgement).",
+      "default": 0
+    },
+    "git": {
+      "type": "boolean",
+      "title": "Git tools",
+      "description": "Agent role: whether this agent gets the fleet_git_* tools.",
+      "default": false
     }
   }
 }

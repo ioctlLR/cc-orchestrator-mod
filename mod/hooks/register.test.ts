@@ -107,7 +107,7 @@ describe('userConfig (plugin.json)', () => {
 })
 
 describe('role switch (register.ts)', () => {
-  test('an unknown role is refused at load, with a message naming the role', () => {
+  test('readOptions refuses an unknown role (direct call; the engine coerces one to the default)', () => {
     const { on } = recordingOn()
     expect(() => register(on, { role: 'hub' })).toThrow(/role/)
     expect(() => register(on, { role: 'worker' })).toThrow(/role/)

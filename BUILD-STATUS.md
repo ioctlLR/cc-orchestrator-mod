@@ -139,15 +139,16 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 6a | **done** (e749d3c; final review: no changes) | impl 2 | addon truncated non-integer fds, fixed |
 | 7b | fixtures committed (22cdb24) | — | scaffold |
 | **Step 2** | | | |
-| 0a | tests: fix after review 1 | tests 1 | atomic swap untested; EXDEV across mounts; ruling: VENDORED `dirty` = the copy, plus `source_dirty` |
-| 0b | tests: fix after review 1 | tests 1 | store.test.ts pinned v1; settle/follow-up tx; ruling: `tries` = times issued; raiseIssue dedupe on `key` joins after 0b (needs v2's column) |
-| 0c/0d | tests: fix after review 1 | tests 1 | ruling: a failed load ends its row (model_loaded null), never deleted (overturns 7b); adopted rows give no EWMA sample; a kept-only delta after QA keeps the QA pipeline |
-| 0e | tests passed (8fb45e3, tightened c773ef2); implementing (Claude: FleetPorts; local: artifact stubs) | tests 1 | ruling: artifact files 0640, dirs 0750 (DESIGN §2b: only secrets 0600) |
-| 2a | tests: fix after review 1 | tests 1 | `~/.netrc` and `~/.config/git/ignore` leaked via inherited HOME; repo `credential.helper`; ruling: no-flag default is `fleet`'s home, refuse without a `fleet` user |
-| 3a | tests passed (de31f0b); tightening the [should] items | tests 1 | ruling: also block NAT64, 6to4, 198.18/15, 192.0.0/24, fec0::/10 |
-| 8a | tests: fix after review 1 | tests 1 | current model = in-flight, else resident with ready work; loadMs tie-break; split by rule |
+| 0a | tests passed (d6cbdbd); implementing; tightening [should] items | tests 1 | atomic swap untested; EXDEV across mounts; ruling: VENDORED `dirty` = the copy, plus `source_dirty` |
+| 0b | tests: fix after review 2 | tests 2 | store.test.ts pinned v1; settle/follow-up tx; ruling: `tries` = times issued; raiseIssue dedupe on `key` joins after 0b (needs v2's column) |
+| 0c/0d | tests passed (c208479); 0c with local job j-8f5d19; 0d waits for 0b (both edit src/templates) | tests 1 | ruling: a failed load ends its row (model_loaded null), never deleted (overturns 7b); adopted rows give no EWMA sample; a kept-only delta after QA keeps the QA pipeline |
+| 0e | tests passed (8fb45e3, c773ef2); implemented (Claude FleetPorts + local j-0db8ab artifacts, 38/38); in review | tests 1, impl 0 | ruling: artifact files 0640, dirs 0750 (DESIGN §2b: only secrets 0600) |
+| 2a | tests: re-review after fix 1 | tests 1 | `~/.netrc` and `~/.config/git/ignore` leaked via inherited HOME; repo `credential.helper`; ruling: no-flag default is `fleet`'s home, refuse without a `fleet` user |
+| 3a | tests passed (de31f0b, tightened 9537416); implementing | tests 1 | ruling: also block NAT64, 6to4, 198.18/15, 192.0.0/24, fec0::/10 |
+| 8a | tests: re-review after fix 1 | tests 1 | current model = in-flight, else resident with ready work; loadMs tie-break; split by rule |
 | 9a | **done** (data passed re-review; two test nits by the orchestrator) | data 1 | spec routing didn't fit planJoinRelease; qa ran build and ci; fact-gatherer lacked Write |
-| 4a, L1 | test-writers running | — | step 4 P0 |
+| 4a | **done** (tests 4201f6f; impl passed review; final review: attempt validated, author, test name) | tests 0, impl 0 | |
+| L1 | tests: fix after review 1 | tests 1 | digest dropped the oldest wakes; porcelain fixtures not real; `-z`; tag named main |
 
 ### Local-model log (the owner wants an assessment at the end: output quality given the brief, MCP tool-design suggestions)
 
@@ -192,4 +193,12 @@ From step 2's test reviews (2026-10-20; numbered after STEP-4-PLAN's G72):
 - G82 (9a, records a forced ruling): triage lives in the `qa` template, not back in the spec (DESIGN §4 and STEP-2-PLAN say the spec); routing forces it. "Flaky → one QA re-run" is not expressible yet; the merge report reads `triage-summary` from the qa child pipelines.
 - G83 (9a, for 6d): on a `land: build` project, `external:ci` answers ok citing `build-ref`; land writes a one-item `qa-runs[]`.
 - G84 (4a): the agent role's `attempt` userConfig is a number (DESIGN §11a's launch line), not STEP-4-PLAN §2.1's string.
+- G85 (4a): `register.ts` owns the module graph's only `on('session.start')` (validate refuses two even on exclusive branches) and calls the role's start function; `client/index.ts` fans out to 4b–4g. STEP-4-PLAN §1 should say so.
+- G86 (4a): `attempt` 0 means "not an attempt" (haiku and judge launches).
+- G87 (L1): a digest over the 8 KiB cap defers its newest wakes, unacked, to the next turn ("and N more to follow"); refines G67.
+- G88 (L1, for F1): STEP-4-PLAN §2.2's `ff` wake kind conflicts with DESIGN §0 (a wake is one digest turn); rename it in the `poll_wakes` reply (e.g. `ff_requests`).
+- STEP-4-PLAN §1/L1/4h say `test/lib/`; the tests are at `test/mod-lib/` (ruling above). 4c maps `fleet_cancel`/`fleet_retry {id}` onto fleetd's `{task}`.
+- G89 (4a): the engine reads a stored role outside `userConfig.role`'s options as the default (client), so a misspelled role on fleetd's agent launch line runs as a client. STEP-4-PLAN's "refused at load" holds only for direct calls; fleetd's launcher must build the line from a constant.
+- G90 (0a): `npm test`'s glob also runs `test/integration/*.int.test.ts` (real pi); exclude it and add `test:int`.
+- Open for 4b's tests: register.test.ts answers no `http.fetch`; once 4b attaches, its tests must answer a minimal attach reply.
 - Ruling (4a): node:test files never live under `mod/` (`claude plugin test mod` loads every `*.test.ts` there); L1's tests are at the repo root under `test/mod-lib/`.
