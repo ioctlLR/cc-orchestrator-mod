@@ -41,6 +41,7 @@ STEP-2-PLAN.md §3 0f has the detail. Building uses the stopgaps the plan names.
 | R17 | The fake router's `/status` in the real router's shape, with per-model `slots` settable to null | fleetd's own `RouterFake` wrapper |
 | R18 | Export the forwarder, the mount ordering and masks, and a session-file handoff for a job that has ended | fleetd copies the forwarder and imports `dist/handoff.js` by file URL |
 | R19 | `ask_parent` takes fleetd's citation groups (or a caller-supplied schema), and its 500-character cap is stated | fleetd maps the flat citations into one group |
+| R20 | `LeaseKeeper.renewOnce` emits `wanted` only when `wanted_by` is non-empty (confirmed, src/lease.ts:216), so a want that goes away is never cleared; emit `wanted` with `[]` when the list empties | at most one needless yield per departed waiter (cleared on `released`); 8b may refresh wants from `/status` leases |
 
 ### Your queue (from BUILD-PLAN.md, not on the build path until you act)
 
@@ -141,7 +142,7 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | **Step 2** | | | |
 | 0a | **done** (vendored 0475dfa; final review: stale-sibling recovery, GIT_* env, no dead signal handlers). Open: the reviewer's 4 [should] test items (node_modules fixture, fresh TMPDIR per run, smoke first-tools request, mode-000 contract) | tests 1, impl 0 | atomic swap untested; EXDEV across mounts; ruling: VENDORED `dirty` = the copy, plus `source_dirty` |
 | 0b | tests: fix after review 2 | tests 2 | store.test.ts pinned v1; settle/follow-up tx; ruling: `tries` = times issued; raiseIssue dedupe on `key` joins after 0b (needs v2's column) |
-| 0c/0d | tests passed (c208479); 0c with local job j-8f5d19; 0d waits for 0b (both edit src/templates) | tests 1 | ruling: a failed load ends its row (model_loaded null), never deleted (overturns 7b); adopted rows give no EWMA sample; a kept-only delta after QA keeps the QA pipeline |
+| 0c/0d | 0c **done** (impl 3 tries: midSwap, restart adoption, tx; outage = a missed /status poll via `missedPoll()`, not stored state); 0d waits for 0b (both edit src/templates) | tests 1 | ruling: a failed load ends its row (model_loaded null), never deleted (overturns 7b); adopted rows give no EWMA sample; a kept-only delta after QA keeps the QA pipeline |
 | 0e | **done** (final review: write-side size cap, tasks dir 0750 whatever the umask) | tests 1, impl 1 | FIFO artifact could hang fleetd (O_NONBLOCK); no size cap; join with 0b: `store.artifacts`, `key?` on Ports, StoreIssues dedupe on key | ruling: artifact files 0640, dirs 0750 (DESIGN §2b: only secrets 0600) |
 | 2a | tests: re-review after fix 1 | tests 1 | `~/.netrc` and `~/.config/git/ignore` leaked via inherited HOME; repo `credential.helper`; ruling: no-flag default is `fleet`'s home, refuse without a `fleet` user |
 | 3a | tests passed (de31f0b, tightened 9537416); implementing | tests 1 | ruling: also block NAT64, 6to4, 198.18/15, 192.0.0/24, fec0::/10 |
@@ -200,5 +201,8 @@ From step 2's test reviews (2026-10-20; numbered after STEP-4-PLAN's G72):
 - STEP-4-PLAN §1/L1/4h say `test/lib/`; the tests are at `test/mod-lib/` (ruling above). 4c maps `fleet_cancel`/`fleet_retry {id}` onto fleetd's `{task}`.
 - G89 (4a): the engine reads a stored role outside `userConfig.role`'s options as the default (client), so a misspelled role on fleetd's agent launch line runs as a client. STEP-4-PLAN's "refused at load" holds only for direct calls; fleetd's launcher must build the line from a constant.
 - G90 (0a): `npm test`'s glob also runs `test/integration/*.int.test.ts` (real pi); exclude it and add `test:int`.
+- Ruling (L1 review, for 4f): push with the full refspec `refs/heads/<t>:refs/heads/<t>` (a tag named like the branch makes `git push fleet <t>` ambiguous); the fast-forward uses `refs/remotes/fleet/<t>` in `merge --ff-only`, `update-ref` and `merge-base` (a local branch `fleet/<t>` would shadow it), and runs status and merge with `-C <worktreeFor path>`.
+- G94 (1d): fleetd requires a router with leases; in advisory mode no `granted` is emitted, so `leaseHeldSince` stays null and P8's quantum never accrues.
+- Plan amendment (1d review): 1c's `test/integration/esa-backend.int.test.ts` covers the real lease chain with the vendored ESA fake router (`queueLeaseFor`, `revokeLease`; call `keeper.renewOnce()` directly), including the holder label `fleetd/shared:<model>` that P10 relies on.
 - Open for 4b's tests: register.test.ts answers no `http.fetch`; once 4b attaches, its tests must answer a minimal attach reply.
 - Ruling (4a): node:test files never live under `mod/` (`claude plugin test mod` loads every `*.test.ts` there); L1's tests are at the repo root under `test/mod-lib/`.

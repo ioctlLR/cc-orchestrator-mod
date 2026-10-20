@@ -73,6 +73,21 @@
 //     sample moves it strictly between the old value and the sample (α not pinned). A start = end swap
 //     (no loading seen, duration unknown), a failed load, an adopted row and a row opened after a mid-swap
 //     first snapshot do not update it.
+//
+// Rules pinned at the 0c implementation review (2026-10-20):
+//   - A mid-swap first snapshot applies only until g is next seen not loading: after that, a loading
+//     snapshot of g is an ordinary swap start (pre-swap set from the previous snapshot, sampled).
+//   - Restart with several open rows for (E, g): the latest (by started_at, then id) is adopted; each earlier
+//     one ends at once, in the constructor, as a failed load (model_loaded null, no sample) with ended_at the
+//     started_at of the row that superseded it.
+//   - An adopted row whose GPU is in neither snapshot still ends at the first snapshot after the restart, as a
+//     failed load (nothing on g is new).
+//   - Missed /status polls (0c re-review): SwapTracker.missedPoll() is the monitor's signal that a /status poll
+//     yielded no snapshot (key gate failed, read failed, body rejected; monitor.test.ts). A row pending at a
+//     missed poll takes no load_ms_ewma sample when it ends, nor does a row opened at the first snapshot after
+//     a missed poll (its load may have begun unseen). The flag is cleared by that snapshot: a swap opened
+//     after it is sampled as usual. The endpoint's stored health is not consulted (it reflects the /router and
+//     /v1/models reads too, and can turn 'up' before the next /status snapshot).
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -529,5 +544,91 @@ describe('SwapTracker: a mid-swap first snapshot (0c)', () => {
     assert.equal(row.model_loaded, B);
     assert.equal(swaps().length, 1);
     noSample(B);
+  });
+});
+
+describe('SwapTracker: 0c implementation review regressions', () => {
+  it('a mid-swap first snapshot then a ready one: a later swap is ordinary (model_left set, sampled)', () => {
+    snap(0, LOADING, on0(A));                 // fleetd started mid-swap
+    snap(5_000, READY, on0(A));               // the load finished with nothing new: mid-swap no longer applies
+    assert.equal(swaps().length, 0);
+    snap(10_000, LOADING, {});
+    const [open] = store.endpoints.openSwaps(E);
+    assert.equal(open?.model_left, A, 'the pre-swap set is the previous snapshot');
+    const row = one(snap(16_000, READY, on0(B)));
+    assert.equal(row.model_left, A);
+    assert.equal(row.model_loaded, B);
+    assert.equal(store.endpoints.modelStats(B)?.load_ms_ewma, 6_000);
+  });
+
+  it('restart with two open rows on one GPU: the earlier ends as a failed load, the later is adopted', () => {
+    const early = store.endpoints.swapStart({ endpoint: E, gpu: '0', model_left: A, model_loaded: null, at: T0 + 1_000 });
+    const late = store.endpoints.swapStart({ endpoint: E, gpu: '0', model_left: C, model_loaded: null, at: T0 + 3_000 });
+    tracker = new SwapTracker(store.endpoints, E);
+    const e = store.endpoints.swap(early)!;
+    assert.equal(e.ended_at, T0 + 3_000, 'ended at the superseding row\'s start');
+    assert.equal(e.model_loaded, null);
+    assert.deepEqual(store.endpoints.openSwaps(E).map((s) => s.id), [late]);
+    const row = one(snap(8_000, READY, on0(B)));
+    assert.equal(row.id, late);
+    assert.equal(row.model_left, C);
+    assert.equal(row.model_loaded, B);
+    assert.equal(store.endpoints.openSwaps(E).length, 0);
+    noSample(B);
+  });
+
+  it('restart with an open row whose GPU is in no snapshot: it ends at the first snapshot as a failed load', () => {
+    const id = store.endpoints.swapStart({ endpoint: E, gpu: '1', model_left: I, model_loaded: null, at: T0 + 1_000 });
+    tracker = new SwapTracker(store.endpoints, E);
+    assert.deepEqual(snap(5_000, READY, on0(A)), []);
+    const r = store.endpoints.swap(id)!;
+    assert.equal(r.ended_at, T0 + 5_000);
+    assert.equal(r.model_loaded, null);
+    assert.equal(store.endpoints.openSwaps(E).length, 0);
+    assert.equal(swaps().length, 1, 'GPU 0\'s initial residency records nothing');
+  });
+
+  it('a pending row spanning a missed /status poll ends with no sample', () => {
+    snap(0, READY, on0(A));
+    snap(5_000, LOADING, {});
+    tracker.missedPoll();                                         // the polls in between yielded nothing
+    tracker.missedPoll();
+    const row = one(snap(30_000, READY, on0(B)));
+    assert.equal(row.model_loaded, B);
+    assert.equal(row.ended_at, T0 + 30_000);
+    noSample(B);
+  });
+
+  it('a row opened at the first snapshot after a missed poll takes no sample; a later swap does', () => {
+    snap(0, READY, on0(A));
+    tracker.missedPoll();
+    snap(5_000, LOADING, {});                 // the load may have begun during the missed poll
+    one(snap(10_000, READY, on0(B)));
+    noSample(B);
+    snap(20_000, LOADING, {});
+    one(snap(27_000, READY, on0(C)));
+    assert.equal(store.endpoints.modelStats(C)?.load_ms_ewma, 7_000, 'the flag does not stick');
+  });
+
+  it('the stored endpoint health is not consulted: a swap seen whole while \'down\' is stored is sampled', () => {
+    store.endpoints.setState(E, 'down', 'unreachable', 'models reads failing');
+    snap(0, READY, on0(A));
+    snap(5_000, LOADING, {});
+    one(snap(9_000, READY, on0(B)));
+    assert.equal(store.endpoints.modelStats(B)?.load_ms_ewma, 4_000);
+  });
+
+  it('a failed end write leaves the row pending, and the next snapshot ends it', () => {
+    snap(0, READY, on0(A));
+    snap(5_000, LOADING, {});
+    const repo = store.endpoints;
+    const real = repo.swapEnd.bind(repo);
+    repo.swapEnd = () => { throw new Error('disk full'); };
+    assert.throws(() => snap(9_000, READY, on0(B)), /disk full/);
+    repo.swapEnd = real;
+    assert.equal(repo.openSwaps(E).length, 1, 'the row is still open');
+    const row = one(snap(12_000, READY, on0(B)));
+    assert.equal(row.model_loaded, B);
+    assert.equal(row.ended_at, T0 + 12_000);
   });
 });

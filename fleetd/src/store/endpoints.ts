@@ -17,12 +17,12 @@ export interface Observation { at: number; kind: string; body: unknown }
 
 /** held and waiting default to [] (attempts fill them from step 2); both are stored as JSON. */
 export interface NewSwap {
-  endpoint: string; gpu: string; model_left: string | null; model_loaded: string; at: number;
+  endpoint: string; gpu: string; model_left: string | null; model_loaded: string | null; at: number;
   held?: unknown[]; waiting?: unknown[];
 }
 
 export interface SwapRow {
-  id: number; endpoint: string; gpu: string; model_left: string | null; model_loaded: string;
+  id: number; endpoint: string; gpu: string; model_left: string | null; model_loaded: string | null;
   started_at: number; ended_at: number | null; held: unknown; waiting: unknown;
 }
 
@@ -97,9 +97,13 @@ export class EndpointRepo {
     return Number(res.lastInsertRowid);
   }
 
-  /** ended_at = at; throws on an unknown swap and on one already ended (a swap ends once). */
-  swapEnd(id: number, at: number): void {
-    const r = this.store.db.prepare('UPDATE swaps SET ended_at = ? WHERE id = ? AND ended_at IS NULL').run(at, id);
+  /** ended_at = at; fill, when given, also sets model_left and model_loaded (a null fill value nulls the column); without a fill they are left as they are; throws on an unknown swap and on one already ended (a swap ends once). */
+  swapEnd(id: number, at: number, fill?: { model_left: string | null; model_loaded: string | null }): void {
+    const r = fill
+      ? this.store.db.prepare(
+          'UPDATE swaps SET ended_at = ?, model_left = ?, model_loaded = ? WHERE id = ? AND ended_at IS NULL',
+        ).run(at, fill.model_left, fill.model_loaded, id)
+      : this.store.db.prepare('UPDATE swaps SET ended_at = ? WHERE id = ? AND ended_at IS NULL').run(at, id);
     if (Number(r.changes) === 0) {
       const cur = row(this.store.db, 'SELECT id FROM swaps WHERE id = ?', id);
       if (!cur) throw new Error(`swapEnd: unknown swap ${id}`);
@@ -107,20 +111,36 @@ export class EndpointRepo {
     }
   }
 
+  /** Replace the row's held and waiting JSON lists (not a merge); open or ended; throws on an unknown swap. */
+  setSwapAttempts(id: number, held: unknown[], waiting: unknown[]): void {
+    const r = this.store.db.prepare('UPDATE swaps SET held = ?, waiting = ? WHERE id = ?').run(toJson(held), toJson(waiting), id);
+    if (Number(r.changes) === 0) throw new Error(`setSwapAttempts: unknown swap ${id}`);
+  }
+
+  /** The swap with this id (open or ended), or undefined. */
+  swap(id: number): SwapRow | undefined {
+    const r = row(this.store.db, 'SELECT * FROM swaps WHERE id = ?', id);
+    return r ? this.#mapSwap(r) : undefined;
+  }
+
   /** The endpoint's swaps with ended_at null, by started_at then id. */
   openSwaps(e: string): SwapRow[] {
     return rows(this.store.db, 'SELECT * FROM swaps WHERE endpoint = ? AND ended_at IS NULL ORDER BY started_at, id', e)
-      .map((r) => ({
-        id: r.id as number,
-        endpoint: r.endpoint as string,
-        gpu: r.gpu as string,
-        model_left: orNull<string>(r.model_left),
-        model_loaded: r.model_loaded as string,
-        started_at: r.started_at as number,
-        ended_at: orNull<number>(r.ended_at),
-        held: fromJson(r.held),
-        waiting: fromJson(r.waiting),
-      }));
+      .map((r) => this.#mapSwap(r));
+  }
+
+  #mapSwap(r: Raw): SwapRow {
+    return {
+      id: r.id as number,
+      endpoint: r.endpoint as string,
+      gpu: r.gpu as string,
+      model_left: orNull<string>(r.model_left),
+      model_loaded: orNull<string>(r.model_loaded),
+      started_at: r.started_at as number,
+      ended_at: orNull<number>(r.ended_at),
+      held: fromJson(r.held),
+      waiting: fromJson(r.waiting),
+    };
   }
 
   /** Merge the given fields into the model's row (creating it); updated_at = now. */

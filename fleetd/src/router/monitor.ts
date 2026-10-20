@@ -190,6 +190,9 @@ export class RouterMonitor extends EventEmitter<{ change: [EndpointView]; health
   }
 
   #pollStatus(): Promise<void> {
+    // A /status poll that yields no snapshot (key gate failed, read failed, body rejected) is a missed poll:
+    // the tracker is told, so a swap that spanned it takes no load-time sample.
+    let snapshot = false;
     this.#inflight.status ??= this.#guarded('status', async (key) => {
       const [st] = await Promise.allSettled([this.#reads.serverStatus()]);
       this.#observedAt = this.#clock.now();
@@ -204,12 +207,14 @@ export class RouterMonitor extends EventEmitter<{ change: [EndpointView]; health
         this.#gpus = { ...s.gpu_status };
         const resident = Object.fromEntries(Object.entries(s.models).filter(([, m]) => m.state === 'ready').map(([id, m]) => [id, [...m.gpus]]));
         swaps = this.#swaps.observe({ at: this.#clock.now(), gpus: s.gpu_status, resident });
+        snapshot = true;
       });
       for (const row of swaps) {
         log('info', 'router swap', { endpoint: ENDPOINT, gpu: row.gpu, model_left: row.model_left, model_loaded: row.model_loaded, ms: (row.ended_at ?? row.started_at) - row.started_at });
         this.#safely('swap listener', () => this.emit('swap', row));
       }
     }).finally(() => {
+      if (!snapshot) this.#safely('swap tracker', () => this.#swaps.missedPoll());
       this.#inflight.status = null;
     });
     return this.#inflight.status;

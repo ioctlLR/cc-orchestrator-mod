@@ -680,6 +680,62 @@ describe('swaps through the monitor', () => {
   });
 });
 
+describe('swaps through the monitor: missed /status polls (0c re-review)', () => {
+  // A /status poll that yields no snapshot (key gate, read or body failure) is reported to the tracker
+  // (SwapTracker.missedPoll); a swap that spanned one takes no load_ms_ewma sample (swaps.test.ts header).
+  // The other read kinds failing does not cost a sample: the tracker saw the whole swap.
+  it('key missing for 60 s mid-swap, then restored: the swap ends but takes no sample', async () => {
+    const r = rig();
+    r.monitor.start();
+    await r.clock.advanceAsync(0);                     // t0: Flash-Next resident
+    r.stub.statusBody = fixture('status-loading.json');
+    await r.clock.advanceAsync(5_000);                 // t5: the row opens
+    fs.rmSync(r.keyFile);
+    await r.clock.advanceAsync(60_000);                // t10..t65: the gate stops every read
+    assert.equal(r.monitor.view().health.state, 'config_error');
+    writeKey(r.keyFile, KEY);
+    r.stub.statusBody = status27Ready();
+    r.stub.routerBody = routerBody({ '8102': Q27 });
+    await r.clock.advanceAsync(10_000);                // t75: /router and /status due on the same tick
+    assert.equal(r.monitor.view().health.state, 'up');
+    assert.equal(r.swaps.length, 1);
+    assert.equal(r.swaps[0].model_loaded, Q27);
+    const st = r.store.endpoints.modelStats(Q27);
+    assert.ok(st === undefined || st.load_ms_ewma === null, `load_ms_ewma ${st?.load_ms_ewma}`);
+  });
+
+  it('a /status read failing mid-swap: the swap ends but takes no sample', async () => {
+    const r = rig();
+    r.monitor.start();
+    await r.clock.advanceAsync(0);
+    r.stub.statusBody = fixture('status-loading.json');
+    await r.clock.advanceAsync(5_000);
+    r.stub.statusError = new RouterError('router unreachable at http://127.0.0.1:1: fetch failed');
+    await r.clock.advanceAsync(5_000);                 // t10: missed
+    r.stub.statusError = null;
+    r.stub.statusBody = status27Ready();
+    await r.clock.advanceAsync(5_000);                 // t15: ends
+    assert.equal(r.swaps.length, 1);
+    const st = r.store.endpoints.modelStats(Q27);
+    assert.ok(st === undefined || st.load_ms_ewma === null, `load_ms_ewma ${st?.load_ms_ewma}`);
+  });
+
+  it('only /v1/models failing (health down): a swap seen whole by /status keeps its sample', async () => {
+    const r = rig();
+    r.stub.modelsError = new RouterError('router unreachable at http://127.0.0.1:1: fetch failed');
+    r.monitor.start();
+    await r.clock.advanceAsync(15_000);                // models failed at t0 and t15: down
+    assert.equal(r.monitor.view().health.state, 'down');
+    r.stub.statusBody = fixture('status-loading.json');
+    await r.clock.advanceAsync(5_000);                 // t20: the row opens
+    r.stub.statusBody = status27Ready();
+    await r.clock.advanceAsync(5_000);                 // t25: ends
+    assert.equal(r.monitor.view().health.state, 'down');
+    assert.equal(r.swaps.length, 1);
+    assert.equal(r.store.endpoints.modelStats(Q27)?.load_ms_ewma, 5_000);
+  });
+});
+
 describe('7b implementation review', () => {
   function deep(n: number): unknown {
     let d: unknown = { leaf: 1 };
