@@ -64,10 +64,10 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | 2b | **done** (663579e) | tests 1, impl 2 | symlink leak; last-good templates not re-validated; both fixed |
 | 4a | **done** (6caa136; final review: real order regression test) | tests 1, impl 1 | order-dependent cascade; a test contradicted its header (ruled for the header) |
 | 5a | **done** (34bc1ed) | tests 1; bash impl 2 (+ a data-flow ruling); evaluator impl 1 | tests: arithmetic bypass, grey key laundering, open `fleet_*`; bash: here-doc continuation, `time`, NUL, quoted subscripts; evaluator: `@`/`~`/`file://` paths, malformed search paths, glued git options, unparsable skipping grey |
-| 4c | tests passed (e62d30d, try 2); implementing | tests 1 | G22 ruled: an external failure with no send_back escalates |
-| 6b | tests passed (209fbe7, try 2); implementing | tests 1 | non-account attach; dev fleetd-uid rule |
-| 7b | tests passed (ba49fca, try 2); implementing | tests 1 | phantom swaps; per-GPU rows; per-kind failure counts |
-| 5c | tests writing | 0 | |
+| 4c | tests passed (e62d30d, try 2); impl try 2 | tests 1, impl 1 | card cancel left its spec running; async effect seam for 4d |
+| 6b | **done** (a8c89dc) | tests 1, impl 1 | 404 drain, idle connections; ruling: attachment bound to its uid (G9) |
+| 7b | **done** (1be38a7; final review: auth cleared only by the read kind that raised it) | tests 1, impl 1 | prototype keys, hostile body, stale config error |
+| 5c | tests passed (d89f88a, try 2); impl try 2 | tests 1, impl 1 | non-atomic settle; approvals repo untested; ruling: replacements keyed by attempt |
 | 5b | **done** (013e892; final review: missing artifact dir, trailing slash) | tests 1, impl 0 | |
 | 3a | **done** (3dc08ef; final review: no changes) | tests 1, impl 1 | `asks.scope` missed `type`, fixed |
 | 6a | **done** (e749d3c; final review: no changes) | impl 2 | addon truncated non-integer fds, fixed |
