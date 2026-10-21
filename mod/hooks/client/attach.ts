@@ -13,6 +13,7 @@ import {
   setConnection, UNCONFIGURED_MESSAGE,
 } from './socket.ts'
 import { wakesBody, wakesOnReply } from './wakes.ts'
+import { ffBody, ffOnReply } from './git.ts'
 
 /** The retry while no attachment was ever made: fleetd down at start (D1: 1 s ≤ it ≤ 30 s). */
 const RETRY_DOWN_MS = 5_000
@@ -79,8 +80,9 @@ function showRefusal($: EngineInterface, options: FleetOptions, message: string,
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 /**
- * One poll: poll_wakes carries the attachment and each part's body (wakes.ts's `ack`; G115), and a
- * good reply goes to each part; call() re-attaches on a 410 (R1) and retries with the same body.
+ * One poll: poll_wakes carries the attachment and each part's body (wakes.ts's `ack`, git.ts's
+ * `ff_done`; G115), and a good reply goes to each part; call() re-attaches on a 410 (R1) and
+ * retries with the same body.
  */
 async function pollTick($: EngineInterface, options: FleetOptions): Promise<void> {
   if (polling) return
@@ -88,11 +90,14 @@ async function pollTick($: EngineInterface, options: FleetOptions): Promise<void
   const gen = generation
   try {
     const sessionId = await $.session.id()
-    const r = await call($, options, 'poll_wakes', { ...wakesBody($) })
+    const r = await call($, options, 'poll_wakes', { ...wakesBody($), ...ffBody($) })
     if (gen !== generation) return
     if (r.ok && isRecord(r.data)) {
       try {
         await wakesOnReply($, options, r.data)
+      } catch { /* a part's failure never stops the poll */ }
+      try {
+        await ffOnReply($, options, r.data)
       } catch { /* a part's failure never stops the poll */ }
     }
     if (!r.ok && r.code === 'protocol') { stopAll(); return }
