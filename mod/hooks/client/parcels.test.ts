@@ -169,6 +169,11 @@ function world($: Engine, on: On, reply: Parameters<typeof fakeFleetd>[1] = { pr
   }
   on('process.run', ($, e) => {
     const r = e as unknown as Run
+    // 4d's startMode probes the git root at every session start (mode.test.ts K1): answered "not a
+    // repo" and recorded nowhere, so the run assertions count only the parcel tools' own commands.
+    if (r.argv[0] === 'git' && r.argv.at(-2) === 'rev-parse' && r.argv.at(-1) === '--show-toplevel'
+      && (r.argv.length === 3 || (r.argv.length === 5 && r.argv[1] === '-C')))
+      return { value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } } as never
     runs.push({ argv: [...r.argv], init: r.init })
     log.push(`run:${r.argv[0]}`)
     const a = w.onRun(r.argv)
