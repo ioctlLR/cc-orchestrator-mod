@@ -45,8 +45,8 @@ Human section checked: 2026-10-20 18:15 -05:00
 |---|---|
 | 1, fleetd core | built, except 7c (needs the router key) |
 | 0, checks needing nothing | the `SO_PEERCRED` check is done (SPIKE.md §8); the others are next |
-| 2 | on `build/step-2`: 0a–0e, 1a, 1b, 1d, 3a, 3b, 8a, 9a done; 2a ruled, resuming; the rest waits on 2a or on item 4's setup-token |
-| 4 | on `build/step-2`: 4a, 4b, L1, F1–F4 done; 4c–4g next (4f's end-to-end test waits on 2a) |
+| 2 | on `build/step-2`: 0a–0e, 1a, 1b, 1d, 3a, 3b, 8a, 9a done; 2a's tests committed, its implementation **blocked on your G133 answer** (uncommitted in the tree, all tests green); the rest waits on 2a or on item 4's setup-token |
+| 4 | on `build/step-2`: 4a–4g, L1, F1–F4 done (the mod suite 359/359); next: 4f's end-to-end test (waits on 2a), then 4h, the exit |
 
 ### Asks for ESA (raise them when convenient; nothing here blocks the build)
 
