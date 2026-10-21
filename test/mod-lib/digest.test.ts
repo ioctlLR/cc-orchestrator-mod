@@ -4,15 +4,23 @@
 // Seams, mod/hooks/lib/digest.ts (pure: no `$`, no Node APIs; count bytes with
 // `new TextEncoder().encode(s).length`, which the engine types declare, never Buffer, which
 // `tsc -p mod` cannot see):
-//   export type Wake =                                     // poll_wakes' reply items (STEP-4-PLAN §2.2)
-//     | { id: number; kind: 'digest'; text: string; roots: number[] }
-//     | { id: number; kind: 'ff'; project: string; target: string; head: string; checkout: string };
+//   export type Wake = { id: number; kind: 'digest'; text: string; roots: number[] };
+//                          // poll_wakes' `wakes` items, the digest shape only (G88; F1's DigestWake,
+//                          // fleetd/src/wakes/queue.ts). A fast-forward request is not a wake: it
+//                          // rides beside them as `ff_requests` (4f's), never reaching this function.
 //   export const DIGEST_CAP_BYTES = 8192;
 //   export function formatDigestTurn(wakes: readonly Wake[], capBytes?: number /* default DIGEST_CAP_BYTES */):
 //     { text: string; delivered: number[]; overflow: number[] } | null
 //
+// Retyped for G88 by 4e's test-writer (2026-10-20, the "For 4e/4f (F1 review)" bullet): `Wake` lost
+// its `kind: 'ff'` variant. The change is type-only, so under tsx nothing here fails at runtime
+// before or after digest.ts is retyped (tsx does not type-check); it shows in `tsc -p mod`, where
+// mod/hooks/client/wakes.test.ts asserts `Wake` is exactly the digest shape and fails to compile
+// until digest.ts drops the variant. The skip of a non-digest item stays as a guard (an item of
+// another kind, never sent by F1, is cast in below).
+//
 // Behaviour:
-//   - only `digest` wakes are rendered; `ff` wakes are 4f's and never appear (nor their ids, in
+//   - only `digest` items are rendered; an item of another kind never appears (nor its id, in
 //     either list); no digest wakes → null (the caller submits nothing).
 //   - each wake is one entry `fleetd: <text>` starting a line, prefixed once; entries in ascending id
 //     order (newest last), whatever the input order.
@@ -38,9 +46,10 @@ import assert from 'node:assert/strict';
 import { DIGEST_CAP_BYTES, formatDigestTurn, type Wake } from '../../mod/hooks/lib/digest.ts';
 
 const digest = (id: number, text: string): Wake => ({ id, kind: 'digest', text, roots: [id * 10] });
-const ff = (id: number): Wake => ({
+/** An item of a kind F1 never sends in `wakes` (the old ff shape): not a Wake, cast in as a guard. */
+const otherKind = (id: number): Wake => ({
   id, kind: 'ff', project: 'proj-ff', target: 'main', head: 'deadbeefcafe', checkout: '/home/a/proj-ff',
-});
+}) as unknown as Wake;
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const entry = (text: string) => new RegExp(`(^|\\n)fleetd:\\s*${esc(text)}`);
 const bytes = (s: string) => new TextEncoder().encode(s).length;
@@ -64,7 +73,7 @@ function assertCleanCut(text: string, original: string) {
 
 test('no digest wakes → null', () => {
   assert.equal(formatDigestTurn([]), null);
-  assert.equal(formatDigestTurn([ff(1), ff(2)]), null);
+  assert.equal(formatDigestTurn([otherKind(1), otherKind(2)]), null);
 });
 
 test('one digest wake → one fleetd: entry, delivered, no overflow', () => {
@@ -86,8 +95,8 @@ test('entries are in ascending id order (newest last) whatever the input order',
   assert.deepEqual(out.delivered, [3, 5, 7]);
 });
 
-test('ff wakes are skipped in a mixed batch', () => {
-  const out = formatDigestTurn([ff(2), digest(1, 'card 3 integrated'), ff(5), digest(6, 'task 40 needs input')]);
+test('an item of another kind is skipped in a mixed batch (guard; F1 sends digests only)', () => {
+  const out = formatDigestTurn([otherKind(2), digest(1, 'card 3 integrated'), otherKind(5), digest(6, 'task 40 needs input')]);
   assert.ok(out);
   assert.deepEqual(out.delivered, [1, 6]);
   assert.deepEqual(out.overflow, []);
@@ -146,7 +155,7 @@ test('every cap from 150 to 300: within the cap, delivered a prefix, the rest ov
   // (ASCII and multibyte) overflow one by one as the cap grows.
   const wakes = [
     digest(9, 'f'.repeat(30)), digest(2, 'pipeline 2: ' + 'ü'.repeat(95)), digest(5, 'g'.repeat(10)),
-    digest(4, 'card 4 → done ' + 'h'.repeat(20)), ff(3), digest(7, '✓'.repeat(12)),
+    digest(4, 'card 4 → done ' + 'h'.repeat(20)), otherKind(3), digest(7, '✓'.repeat(12)),
   ];
   const ids = [2, 4, 5, 7, 9];
   const oldest = 'pipeline 2: ' + 'ü'.repeat(95);
@@ -162,7 +171,7 @@ test('every cap from 150 to 300: within the cap, delivered a prefix, the rest ov
     else assert.doesNotMatch(out.text, /more to follow/, `cap ${cap}: no more line`);
     assert.ok(out.text.isWellFormed() && !out.text.includes('�'), `cap ${cap}: clean cut`);
     assert.ok(out.text.startsWith('fleetd:'), `cap ${cap}: starts with the oldest entry`);
-    const later = wakes.filter((w): w is Extract<Wake, { kind: 'digest' }> => w.kind === 'digest' && w.id !== 2);
+    const later = wakes.filter((w) => w.kind === 'digest' && w.id !== 2);
     for (const w of later) {
       if (out.delivered.includes(w.id)) assert.match(out.text, entry(w.text), `cap ${cap}: ${w.id} whole`);
     }

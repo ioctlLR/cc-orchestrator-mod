@@ -8,6 +8,16 @@
 // live, detach ends it); a LATER_CALLS call 501; else a default answer. A `down` answer is the `{ deny }` that makes the plugin's `$.http.fetch` reject, as a
 // refused or missing socket does in a session.
 //
+// poll_wakes' default answer is F1's (fleetd/src/socket/handlers/wakes.ts, src/wakes/queue.ts):
+// the body, envelope aside, is checked against a copy of the handler's strict schema
+// (pollWakesBodyError; a refused body is 400 bad_request and acks nothing); then `ack` (by id,
+// idempotent, unknown ids ignored) and `ff_done` are applied; then the reply is every wake still
+// unacked, ascending id (an unacked wake is resent unchanged, poll after poll), and `ff_requests`,
+// every request no ff_done has reported, the key absent when there are none (G88: a fast-forward
+// request is not a wake). Tests add wakes and requests with pushWake/pushFf. Routing is not
+// modelled: whichever live attachment polls gets them (fleetd routes per account and project). A
+// queued or standing answer bypasses all of this (nothing is checked or acked), as for any call.
+//
 // Not a test file: `claude plugin test` loads only `*.test.ts`, and nothing the mod's hooks.json
 // names imports this.
 import type { On } from 'claude-code'
@@ -37,6 +47,49 @@ export const LATER_CALLS: Readonly<Record<string, number>> = {
   result: 2, guide: 2, gc: 2, pause: 2, resume: 2, stop: 2, token: 2,
 }
 
+/** fleetd's ff_done outcomes (src/store/wakes.ts FF_OUTCOMES; the sync test checks the copy). */
+export const FF_OUTCOMES = ['ff', 'dirty', 'not-checked-out-moved', 'diverged'] as const
+export type FfOutcome = (typeof FF_OUTCOMES)[number]
+
+const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
+/** zod's `z.number().int().positive()`: a safe integer above 0. */
+const isId = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
+
+/**
+ * A copy of poll_wakes' strict schema (fleetd/src/socket/handlers/wakes.ts pollWakesSchema), on
+ * the body without its `attachment` envelope: `ack?` an array of positive integers; `ff_done?` an
+ * array of strict `{ id: positive integer, outcome: one of FF_OUTCOMES, head?: string }`; no other
+ * key. Returns null when the body passes, else a one-line reason (fleetd's wording is not copied).
+ * test/mod-lib/fake-fleetd-sync.test.ts checks it accepts and refuses what fleetd's does.
+ */
+export function pollWakesBodyError(body: Record<string, unknown>): string | null {
+  for (const k of Object.keys(body)) if (k !== 'ack' && k !== 'ff_done') return `body: unrecognized key ${JSON.stringify(k)}`
+  if (Object.hasOwn(body, 'ack')) {
+    const ack = body.ack
+    if (!Array.isArray(ack)) return 'ack: expected an array'
+    for (let i = 0; i < ack.length; i++) if (!isId(ack[i])) return `ack.${i}: expected a positive integer`
+  }
+  if (Object.hasOwn(body, 'ff_done')) {
+    const done = body.ff_done
+    if (!Array.isArray(done)) return 'ff_done: expected an array'
+    for (let i = 0; i < done.length; i++) {
+      const d: unknown = done[i]
+      if (!isRecord(d)) return `ff_done.${i}: expected an object`
+      for (const k of Object.keys(d)) if (k !== 'id' && k !== 'outcome' && k !== 'head') return `ff_done.${i}: unrecognized key ${JSON.stringify(k)}`
+      if (!isId(d.id)) return `ff_done.${i}.id: expected a positive integer`
+      if (typeof d.outcome !== 'string' || !(FF_OUTCOMES as readonly string[]).includes(d.outcome)) return `ff_done.${i}.outcome: expected one of ${FF_OUTCOMES.join(', ')}`
+      if (Object.hasOwn(d, 'head') && typeof d.head !== 'string') return `ff_done.${i}.head: expected a string`
+    }
+  }
+  return null
+}
+
+/** A digest wake as poll_wakes answers it (src/wakes/queue.ts DigestWake). */
+export type DigestWake = { id: number; kind: 'digest'; text: string; roots: number[] }
+/** A fast-forward request as poll_wakes answers it (queue.ts FfRequest; G88). */
+export type FfRequest = { id: number; project: string; target: string; head: string; checkout: string }
+export type FfDone = { id: number; outcome: FfOutcome; head?: string }
+
 export type Answer =
   | { kind: 'ok'; data: unknown }
   | { kind: 'err'; code: ErrCode; message: string; extra?: Record<string, unknown> }
@@ -60,6 +113,8 @@ export type Request = {
   socketPath: string | undefined
   /** The parsed JSON body; undefined when it did not parse. */
   body: Record<string, unknown> | undefined
+  /** The HTTP status the fake answered; 0 for a `down` answer (the fetch was refused). */
+  status: number
 }
 
 export type AttachReply = {
@@ -84,13 +139,28 @@ export type FakeFleetd = {
   attachments: string[]
   /** The ids fleetd holds live now (attach adds, detach removes). */
   live: Set<string>
+  /**
+   * Queues a digest wake; it is in every default poll_wakes reply until acked. The id defaults to
+   * one above every wake id so far; give one to stand for a wake fleetd made earlier (a lower id
+   * rerouted here, F1 rule 2). Returns the id.
+   */
+  pushWake: (text: string, opts?: { id?: number; roots?: number[] }) => number
+  /** Queues a fast-forward request; it is in every default reply until an ff_done reports it. */
+  pushFf: (r: Omit<FfRequest, 'id'> & { id?: number }) => number
+  /** Wake ids acked, each once, in the order the acks landed. */
+  acked: number[]
+  /** The ids of the wakes still unacked, ascending. */
+  unacked: () => number[]
+  /** ff_done entries applied, in order (a repeat for a reported id is ignored). */
+  ffDone: FfDone[]
 }
 
 const POLL_INTERVAL_MS = 5_000
 
 /**
  * Registers the fake. By default: attach hands out `att-1`, `att-2`, ... with `reply`'s other
- * fields; poll_wakes answers `{ wakes: [] }`; detach `{}`; any other built call `{}`. Ids in
+ * fields; poll_wakes answers as F1 does (above), `{ wakes: [] }` while nothing is pushed; detach
+ * `{}`; any other built call `{}`. Ids in
  * `live` at the start stand for attachments fleetd already holds (a reload's).
  */
 export function fakeFleetd(on: On, reply: Partial<Omit<AttachReply, 'attachment'>> = {}, live: Iterable<string> = []): FakeFleetd {
@@ -100,6 +170,30 @@ export function fakeFleetd(on: On, reply: Partial<Omit<AttachReply, 'attachment'
   const queued = new Map<string, Answer[]>()
   const attachments: string[] = []
   let isDown = false
+  const wakes = new Map<number, DigestWake>()      // unacked
+  const ffs = new Map<number, FfRequest>()         // not yet reported
+  const acked: number[] = []
+  const ackedSet = new Set<number>()
+  const ffDone: FfDone[] = []
+  let wakeSeq = 0
+  let ffSeq = 0
+
+  /** F1's poll: a strict body, then ack and ff_done, then the unacked wakes and pending requests. */
+  const pollAnswer = (rest: Record<string, unknown>): Answer => {
+    const why = pollWakesBodyError(rest)
+    if (why !== null) return err('bad_request', why)
+    for (const id of (rest.ack as number[] | undefined) ?? []) {
+      if (wakes.delete(id) && !ackedSet.has(id)) { ackedSet.add(id); acked.push(id) }
+    }
+    for (const d of (rest.ff_done as FfDone[] | undefined) ?? []) {
+      if (ffs.delete(d.id)) ffDone.push({ ...d })
+    }
+    const data: { wakes: DigestWake[]; ff_requests?: FfRequest[] } = {
+      wakes: [...wakes.values()].sort((a, b) => a.id - b.id).map(w => ({ ...w, roots: [...w.roots] })),
+    }
+    if (ffs.size > 0) data.ff_requests = [...ffs.values()].sort((a, b) => a.id - b.id).map(f => ({ ...f }))
+    return ok(data)
+  }
 
   const attachAnswer = (): Answer => {
     const id = `att-${attachments.length + 1}`
@@ -119,7 +213,8 @@ export function fakeFleetd(on: On, reply: Partial<Omit<AttachReply, 'attachment'
       const parsed: unknown = JSON.parse(e.init?.body ?? '')
       if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed as Record<string, unknown>
     } catch { /* not JSON */ }
-    requests.push({ call, url: e.url, method: e.init?.method, socketPath: e.init?.socketPath, body })
+    const request: Request = { call, url: e.url, method: e.init?.method, socketPath: e.init?.socketPath, body, status: 0 }
+    requests.push(request)
 
     let a: Answer | undefined
     if (isDown) a = down()
@@ -135,8 +230,10 @@ export function fakeFleetd(on: On, reply: Partial<Omit<AttachReply, 'attachment'
         else if (Object.hasOwn(LATER_CALLS, call)) a = err('not_implemented', `${call} is not implemented yet (build step ${LATER_CALLS[call]})`)
         else if (call === 'attach') a = attachAnswer()
         else if (call === 'detach') { liveIds.delete(envelope as string); a = ok({}) }
-        else if (call === 'poll_wakes') a = ok({ wakes: [] })
-        else a = ok({})
+        else if (call === 'poll_wakes') {
+          const { attachment: _envelope, ...rest } = body ?? {}
+          a = pollAnswer(rest)
+        } else a = ok({})
       } else if (call === 'attach' && a.kind === 'ok') {
         const d = a.data as { attachment?: unknown }
         if (typeof d?.attachment === 'string') { attachments.push(d.attachment); liveIds.add(d.attachment) }
@@ -146,8 +243,10 @@ export function fakeFleetd(on: On, reply: Partial<Omit<AttachReply, 'attachment'
     }
 
     const json: Record<string, string> = { 'content-type': 'application/json' }
-    const http = (status: number, text: string, headers: Record<string, string> = {}) =>
-      ({ value: { status, ok: status >= 200 && status < 300, headers, text } })
+    const http = (status: number, text: string, headers: Record<string, string> = {}) => {
+      request.status = status
+      return { value: { status, ok: status >= 200 && status < 300, headers, text } }
+    }
     switch (a.kind) {
       case 'down':
         return { deny: a.reason ?? 'connect ECONNREFUSED' }
@@ -168,6 +267,21 @@ export function fakeFleetd(on: On, reply: Partial<Omit<AttachReply, 'attachment'
     setDown: v => { isDown = v },
     attachments,
     live: liveIds,
+    pushWake: (text, opts = {}) => {
+      const id = opts.id ?? wakeSeq + 1
+      wakeSeq = Math.max(wakeSeq, id)
+      wakes.set(id, { id, kind: 'digest', text, roots: [...(opts.roots ?? [id * 10])] })
+      return id
+    },
+    pushFf: r => {
+      const id = r.id ?? ffSeq + 1
+      ffSeq = Math.max(ffSeq, id)
+      ffs.set(id, { id, project: r.project, target: r.target, head: r.head, checkout: r.checkout })
+      return id
+    },
+    acked,
+    unacked: () => [...wakes.keys()].sort((a, b) => a - b),
+    ffDone,
   }
 }
 
