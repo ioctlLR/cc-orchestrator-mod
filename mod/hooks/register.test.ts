@@ -212,7 +212,7 @@ export const stateContract: {
   ],
   attachment: [null, { id: 'att-1', sessionId: 'sess-1', project: null, target: null, pollIntervalMs: 5000 }, { id: 'att-2', sessionId: 'sess-2', project: 'proj', target: 'main', pollIntervalMs: 5000 }],
   mode: [true, false],
-  wakes: { lastDelivered: 0, deferred: 0 },
+  wakes: { submitted: [], deferred: 0 },
   status: [null, { running: 1, queued: 2, asks: 0, unseen: 3 }],
 }
 

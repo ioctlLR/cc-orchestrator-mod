@@ -3,7 +3,7 @@
 // Pure: no `$`, no imports, no Node APIs. Count bytes with `new TextEncoder().encode(s).length`
 // (the engine declares TextEncoder; Buffer does not exist there).
 // Rules (test/mod-lib/digest.test.ts):
-//  1. Keep only `kind: 'digest'` wakes; `ff` wakes (4f's) never appear, nor their ids. None left → null.
+//  1. Keep only `kind: 'digest'` items (a guard: F1 sends no other kind); none left → null.
 //  2. Sort them by ascending id (newest last), whatever the input order.
 //  3. Each wake is one entry `fleetd: <text>` starting a line, the prefix written once per wake
 //     (multi-line text stays inside its entry). Entries are joined by a plain separator (a newline).
@@ -18,9 +18,9 @@
 //     overflow = the rest, ascending. The field is `overflow`, not `deferred` (G66's name in $.state).
 //  8. No output without the oldest entry first: the text starts with `fleetd:`.
 
-export type Wake =
-  | { id: number; kind: 'digest'; text: string; roots: number[] }
-  | { id: number; kind: 'ff'; project: string; target: string; head: string; checkout: string }
+/** A poll_wakes `wakes` item: the digest shape only (G88; F1's DigestWake). A fast-forward request
+ * is not a wake: it rides beside them as `ff_requests` (4f's). */
+export type Wake = { id: number; kind: 'digest'; text: string; roots: number[] }
 
 export const DIGEST_CAP_BYTES = 8192
 
@@ -30,7 +30,7 @@ export function formatDigestTurn(wakes: readonly Wake[], capBytes: number = DIGE
   const enc = new TextEncoder()
   const b = (s: string) => enc.encode(s).length
   const digests = wakes
-    .filter((w): w is Extract<Wake, { kind: 'digest' }> => w.kind === 'digest')
+    .filter((w) => w.kind === 'digest') // a guard: F1 sends digests only
     .sort((a, c) => a.id - c.id)
   if (digests.length === 0) return null
   const entries = digests.map((w) => `fleetd: ${w.text}`)

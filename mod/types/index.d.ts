@@ -15,7 +15,12 @@ export type FleetAttachment = {
   pollIntervalMs: number
 } | null
 
-export type FleetWakes = { lastDelivered: number; deferred: number }
+/**
+ * submitted: ids whose digest turn entered (the submit resolved) and whose ack fleetd has not yet
+ * answered 200; a set, not a high-water mark (G114). deferred: how many digest wakes a draft holds
+ * back now (G66).
+ */
+export type FleetWakes = { submitted: number[]; deferred: number }
 
 export type FleetStatus = { running: number; queued: number; asks: number; unseen: number } | null
 
