@@ -145,6 +145,12 @@ function world($: Engine, on: On): World {
     return { value: { tool: full(t.name) } } as never
   })
   on('process.run', ($, e) => {
+    // 4d's startMode probes the git root at every session start (mode.test.ts K1): answered "not a
+    // repo" and recorded nowhere, so T13 counts only the tools' own commands.
+    const argv = (e as { argv: string[] }).argv
+    if (argv[0] === 'git' && argv.at(-2) === 'rev-parse' && argv.at(-1) === '--show-toplevel'
+      && (argv.length === 3 || (argv.length === 5 && argv[1] === '-C')))
+      return { value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } } as never
     ran.push(e)
     return { value: { exitCode: 1, stdout: '', stderr: 'test: no host command expected', isStdoutTruncated: false, isStderrTruncated: false } } as never
   })
