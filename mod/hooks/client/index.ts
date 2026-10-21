@@ -7,14 +7,24 @@
 import type { EngineInterface, On, SessionStartInput } from 'claude-code'
 import type { FleetOptions } from '../options.ts'
 import { registerAttach, startAttachment } from './attach.ts'
+import { registerWakes } from './wakes.ts'
+import { registerParcels, startParcels } from './parcels.ts'
+import { registerMode, startMode } from './mode.ts'
 
 /** Adds the client parts' hooks. */
 export function registerClient(on: On, options: FleetOptions): void {
+  registerMode(on, options)   // first: the guard sits above every other part's tool.call hook
   registerAttach(on, options)
+  registerWakes(on, options)
+  registerParcels(on, options)
 }
 
 /** The client's session-start work, called after the engine's own start; never throws. */
 export async function startClient($: EngineInterface, _e: SessionStartInput, options: FleetOptions): Promise<void> {
+  try {
+    await startMode($, options)   // first: needs no fleetd, and closes the guard before anything waits on it
+  } catch { /* startMode never throws; a backstop */ }
+  await startParcels($, options)   // before the attach; never throws
   try {
     await startAttachment($, options)
   } catch {
