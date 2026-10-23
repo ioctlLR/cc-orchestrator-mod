@@ -25,7 +25,7 @@
 import type { EngineInterface, ProcessRunResult } from 'claude-code'
 import type { FleetOptions } from '../options.ts'
 import { isClean, parsePush, worktreeFor } from '../lib/porcelain.ts'
-import { readFleetState } from './socket.ts'
+import { liveAttachment } from './socket.ts'
 
 /** A push or fetch reaches fleet's clone on this host; ten minutes is the engine's ceiling. */
 const NETWORK_TIMEOUT_MS = 120_000
@@ -158,7 +158,7 @@ async function fastForwardNow($: EngineInterface, dir: string, target: string): 
  */
 export async function pushBeforeAssign($: EngineInterface, _options: FleetOptions): Promise<{ ok: true } | { ok: false; message: string }> {
   try {
-    const { attachment } = await readFleetState($)
+    const attachment = await liveAttachment($)
     if (attachment === null || !attachment.project || !attachment.target) return { ok: true }
     const target = attachment.target
     if (!isBranchName(target)) {

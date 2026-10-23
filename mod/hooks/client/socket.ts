@@ -182,6 +182,17 @@ export async function readFleetState($: EngineInterface): Promise<{ connection: 
 }
 
 /**
+ * The attachment call() would send for this session: the newest this module made for its id, else
+ * $.state's when it is this session's. A re-attach made by another dispatch shows here, not in
+ * this dispatch's $.state (G139).
+ */
+export async function liveAttachment($: EngineInterface): Promise<Attachment | null> {
+  const sessionId = await $.session.id()
+  const { attachment } = await readFleetState($)
+  return newest.get(sessionId) ?? (attachment?.sessionId === sessionId ? attachment : null)
+}
+
+/**
  * Attaches this session (session start, a new session id at turn.start, the retry while down):
  * one attach, shared with a re-attach in flight; the attachment and the connection written.
  */

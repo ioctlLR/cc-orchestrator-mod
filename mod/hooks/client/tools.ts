@@ -110,14 +110,13 @@ async function runTool($: EngineInterface, options: FleetOptions, name: FleetToo
 
 async function assign($: EngineInterface, options: FleetOptions, args: Args): Promise<Answer> {
   if (options.socket === '') return { result: UNCONFIGURED_MESSAGE }   // before any push
-  const { connection, attachment } = await readFleetState($)
+  const { connection } = await readFleetState($)
   // fleetd down (as the poll last found it) or a 426 stop: answered before any push (seam 2).
   if (connection?.state === 'down') return { result: connection.message ?? `fleet: fleetd is not reachable at ${options.socket}` }
   if (connection?.state === 'protocol') return { result: connection.message ?? 'fleetd refused this client: update the fleet mod or fleetd' }
-  if (attachment !== null) {
-    const pushed = await pushBeforeAssign($, options)
-    if (!pushed.ok) return { result: pushed.message }
-  }
+  // With no live attachment it runs nothing; it reads the attachment as call() does (G139).
+  const pushed = await pushBeforeAssign($, options)
+  if (!pushed.ok) return { result: pushed.message }
   const r = await call<unknown>($, options, 'create_task', args)
   if (!r.ok) return refused(r)
   const root = isObject(r.data) ? r.data.root : undefined
