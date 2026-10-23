@@ -2,11 +2,12 @@
 
 ## For humans
 
-What changed: 2026-10-20 20:05 -05:00. Step 4's client mod is built through 4g (359/359 tests); 2a's tests are committed; its implementation is parked while you rule on the G133 redesign (REMOTE-HELPER-2026-10-20.md).
-Human section checked: 2026-10-20 20:05 -05:00
+What changed: 2026-10-23 12:30 -05:00. Step 4 is done except 4f's end-to-end test (waits on 2a): 4h's live run passed. Step 0's checks that need nothing from you are done; the bootstrap ones contradict DESIGN §4 in places (G143–G146). 2a is still parked on your G133 ruling.
+Human section checked: 2026-10-23 12:30 -05:00
 
 **Read this first**
 
+- New 2026-10-23: step 4's exit (4h) passed live against a dev fleetd. The mod attached, `/fleet on` denied Bash with the delegation reason, `fleet_assign` created a task, a digest arrived as one turn, `/clear` re-attached, and a digest waited behind a typed draft (SPIKE.md §10). G139 is fixed. Step 0: `$.prompt.submit` never clobbers a draft (SPIKE §9); the bootstrap checks found pnpm's repo file beating fleetd's environment, uv's offline sdist route not working as written, and read-only caches breaking uv and pnpm (SPIKE §11). **For you:** G142 (deliver digests over a draft?) and G143–G146 (DESIGN §4 Bootstrap changes).
 - Done today: step 2's 0a–0e, 1a, 1b, 1d, 3a, 3b, 8a, 9a and 2a's tests; step 4's 4a–4g, L1, F1–F4 (the chat's fleet tools, orchestrator mode, digests, push and fast-forward, parcels). Every one went through test review, implementation review and a final review.
 - **Needs you: 2a is blocked** (the git runner and `fleet project add`). Its tests are committed; its implementation passes every test but failed its last allowed review. Every failure has been one kind: `fleet project add` runs git as you inside `fleet`'s own folder, which `fleet` can rig; code can check for that, never fully prevent it (G133). You rejected the three options offered; a redesign is proposed in REMOTE-HELPER-2026-10-20.md (a `git-remote-fleet` helper: fleetd runs upload-pack/receive-pack as `fleet`, so your git never acts in `fleet`'s folder) and awaits your ruling. 2a stays parked until then. Detail under "2a block". Also for you: G106 (fleet tools' failures as plain results), G124, G127, G129, G134. Most of step 2's remaining work (2b, 2c, 1c, 5a, 5b, 6a–6d, 7a–7c, 8b, 9b) waits on it.
 - Security fixes found in review worth knowing: a FIFO artifact could hang fleetd; the egress proxy's refused log was unbounded; a symlinked sandbox bind could expose the host root (fixed in fleetd; ESA has the same gap, ask R21 below); repo git config could run code (G98).
@@ -44,9 +45,9 @@ Human section checked: 2026-10-20 20:05 -05:00
 | Step | State |
 |---|---|
 | 1, fleetd core | built, except 7c (needs the router key) |
-| 0, checks needing nothing | the `SO_PEERCRED` check is done (SPIKE.md §8); the others are next |
+| 0, checks needing nothing | done: `SO_PEERCRED` (SPIKE §8), `$.prompt.submit` (§9), bootstrap (§11; cargo not checked, not installed); the rest need you (queue below) |
 | 2 | on `build/step-2`: 0a–0e, 1a, 1b, 1d, 3a, 3b, 8a, 9a done; 2a's tests committed, its implementation **blocked on your G133 answer** (uncommitted in the tree, all tests green); the rest waits on 2a or on item 4's setup-token |
-| 4 | on `build/step-2`: 4a–4g, L1, F1–F4 done (the mod suite 359/359); next: 4f's end-to-end test (waits on 2a), then 4h, the exit |
+| 4 | on `build/step-2`: done (4a–4h, L1, F1–F4; the mod suite 362/362; 4h's live run in SPIKE §10) except 4f's end-to-end test, which waits on 2a |
 
 ### Asks for ESA (raise them when convenient; nothing here blocks the build)
 
@@ -93,7 +94,8 @@ The process allowed one fix and one review after the Fable ruling; that review f
   - Done (committed): see Try counters. Step 4's 4a–4g are done; the mod suite is 359/359.
   - **2a blocked for the owner** (see "2a block", G133). Its implementation is uncommitted in the tree and snapshotted at branch `wip/2a` (a24d109; tests green). Until it lands, the committed fleetd suite fails on the 2a test files (missing `src/git/*`). Don't touch it without the owner's G133 answer.
   - F3's four parcel calls answer 404 until main.ts wires them with 2a's git runner.
-  - Next, needing nothing from the owner: 4h (step 4's exit: the live run under spike rules) and the step-0 checks. 4f's end-to-end test waits on 2a.
+  - 2026-10-23: 4h and the step-0 checks needing nothing are done (SPIKE §9–§11, G139 fixed in d271e52). Nothing on the build path needs nothing from the owner now: 4f's e2e and most of step 2 wait on 2a (G133); the Anthropic half waits on `setup-token`.
+  - Live-run harness, reusable: `~/.cache/fleet/spike/4h-2026-10-23/` (`devfleet.mts`: a dev fleetd on a RouterFake; `launch.sh <run.sh> <tag>`: PTY via `script`, FIFO stdin; `inject.py`; `show.py <transcript>`). Type into the PTY with the text and `\r` in separate writes; socket-injected peer messages won't get Haiku to try a denied tool.
   - Blocked on 2a: 2b (start branches from local refs or `--no-track`) → 2c → 7a, 6a, 1c, then 5a/5b, 6b–6d, 7b/7c, 8b, 8c, 9b.
 - ESA's repo has someone else's uncommitted work: never edit it. The vendored copy is 0475dfa (0a).
 
@@ -180,6 +182,7 @@ As built: STEP-1-PLAN.md §1 ("As built" bullet). Install from the repo root: `n
 | F3 | **done** (tests 2 fixes; send/list/read local j-9cd604, import Claude; impl 2 fixes: writes inside the rollback, 255-byte names, head-name and non-commit refusals, ParcelRepo methods, the test port's EPIPE) | tests 2, impl 2 | the four calls answer 404 until main.ts wires them after 2a |
 | F2 | **done** (tests 2 fixes; local j-66a1af, impl 0) | tests 2, impl 0 | open: each pull scans issue_events past the events cursor, which moves only when an item is returned (fine at household scale; move it to MAX(id) when `more` is false if it matters) |
 | F1 | **done** (impl 0; final send-back: PK-range poll query, IssueRepo.appendEvent, one-row wake_floor) | tests 0, impl 1 | |
+| 4h | **done** (G139: d271e52, `liveAttachment` in socket.ts, push-attachment.test.ts; live run SPIKE §10) | tests 0, impl 0 | findings: mode.ts's message doubles the engine's `fleet:` prefix (step 6); between `/clear` and the next turn nothing is attached, so wakes wait for that turn |
 | L1 | **done** (local j-8e556c, j-9a68c7; impl 1 fix: schemas matched to fleetd's zod, safe integers) | tests 1, impl 1 | the mod refuses `rounds.__proto__`, which zod strips (harmless) | digest dropped the oldest wakes; porcelain fixtures not real; `-z`; tag named main |
 
 ### Local-model log (the owner wants an assessment at the end: output quality given the brief, MCP tool-design suggestions)
@@ -306,4 +309,9 @@ From step 2's test reviews (2026-10-20; numbered after STEP-4-PLAN's G72):
 - G113 (4d): a `$.store` read failure. Proposed: the mode comes from the last good read (start or toggle); a failed read at start means off with a `$.ui.status` line; the guard's `.catch` covers only a guard that throws.
 - G126 (4d review, for the owner later): Grep and Glob are not tools on engine 2.1.304, so with Bash denied an orchestrator-mode chat searches with Read only. The test keeps the names (harmless); whether to allow something else (e.g. read-only Bash) is a design question.
 - 4d denies both `esa-mcp` (DESIGN's name) and `external-subagents` (the installed server name) tools.
+- G142 (step 0, SPIKE §9; for the owner): `$.prompt.submit` over a draft starts its turn at once and leaves the draft unsent and in place, so G66's deferral protects nothing; it only delays news (seen in 4h: held until the box was cleared). Proposed: drop the deferral and submit digests whenever the session is idle; keep the "submit only when asked" rule.
+- G143 (bootstrap, SPIKE §11 item 1; amends DESIGN §4 Caches): "the build, workers and test runs see them read-only" cannot be a read-only bind of the cache root for uv or pnpm. Proposed: a tmpfs at the cache root with the content dirs ro-bound inside (uv: `archive-v0`, `wheels-v6`, `simple-v25`, `sdists-v9`; pnpm: `v10/files`, `v10/index`), checked per tool version at deploy.
+- G144 (bootstrap, SPIKE §11 item 3; amends DESIGN §4 uv): the offline build of an sdist is `uv export --frozen --format requirements-txt --no-emit-project`, then `uv pip sync --offline --no-index --find-links <dir> --require-hashes` with the build backend's wheels fetched into the dir too, then the project's own offline install. `uv lock --no-build` cannot add a new sdist-only dependency: proposed, that is a `needs-human` ask (resolving it runs its backend), like a build-time network exception.
+- G145 (bootstrap, SPIKE §11 item 4; amends DESIGN §4 Policy for pnpm): pnpm's `pnpm-workspace.yaml` beats `npm_config_*`, so fleetd passes pnpm's policy only as `--config.*` flags; a yaml build allow-list survives a flag allow-list, so the build is `pnpm install --offline --frozen-lockfile --ignore-scripts` then `pnpm rebuild <the merge.json list> --config.dangerously-allow-all-builds=true`; and `side-effects-cache=false` on every run (the store replays builds).
+- G146 (bootstrap, SPIKE §11 item 4): npm: fleetd sets `min-release-age-exclude` itself to a non-matching value (a repo's `*` survives an empty env value) and `update-notifier=false`. uv: a repo `exclude-newer-package` beats every global setting, so fleetd passes `--exclude-newer-package <pkg>=<policy date>` for each package the repo names, or runs with `UV_NO_CONFIG=1` (what else that drops, such as `[[tool.uv.index]]`, is unchecked). cargo's `.cargo/config.toml` is still to check once cargo is installed in `fleet`'s home.
 - Ruling (4a): node:test files never live under `mod/` (`claude plugin test mod` loads every `*.test.ts` there); L1's tests are at the repo root under `test/mod-lib/`.

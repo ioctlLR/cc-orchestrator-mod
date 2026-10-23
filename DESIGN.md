@@ -738,7 +738,7 @@ Interactive sessions and Remote Control (2.1.302, 2026-10-17; logs under `~/.cac
 - SendMessage from another Claude session is also delivered into a Remote Control session, inside a `<cross-session-message>` envelope, and is not held, even in `default` permission mode.
 - PushNotification in a PTY session returns "Not sent — this terminal is active", yet the remote push reaches the phone and claude.ai, including for a socket-injected turn with the app in the background. A peer message alone may not get a push, since the model may decline; a standing instruction in `--append-system-prompt` makes it reliable.
 - Workspace trust is per git root (`~/.claude.json` `projects[<root>].hasTrustDialogAccepted`); an untrusted root stops an interactive session at the trust dialog.
-- Text written into the TUI over a raw PTY reaches the composer, but neither `\r` nor `\n` submits it.
+- Text written into the TUI over a raw PTY reaches the composer; a `\r` in the same write does not submit it, a `\r` written on its own after a pause does (2.1.304, SPIKE.md §10).
 - `SIGTERM` ends the session cleanly and archives the claude.ai session (`archive=200`), leaving no pointer file, spawn directory or bridge environment. The bridge token refresh is scheduled at about 755 min (§15 N-S5).
 
 The client mod's `$` API:
@@ -746,12 +746,20 @@ The client mod's `$` API:
 - Hook budget 10 s, paused during `$.*` calls; `$.http.fetch` 30 s and non-streaming. Hence the client polls and nothing blocks on a person.
 - `$.process.spawn` children die on hot reload; fleetd is daemonized and reached over `socketPath`, and runs every long git operation itself.
 - `$.store` is 4 MiB total; `$.fs` 4 MiB per file, no append. Hence SQLite.
+- `$.prompt.submit` during a running turn waits and starts a turn of its own when that one ends; over a draft in the box (filled or typed) it starts at once and leaves the draft as it was, unsent. The model reads it as `The <plugin> plugin sent a message:` (2.1.304, SPIKE.md §9). A slash command given as an interactive session's first positional prompt runs as the command (SPIKE.md §10).
 - Tools cannot be hidden from a model, only denied and re-described. `tool.check` answers allow or deny per call; `AskUserQuestion`-class tools cannot be dismissed by a hook.
 
 external-subagents:
 
 - Its smoke run on 2026-10-16 (Qwen3.8-27B, pi on `openai-completions`) passed a research job and a code job, sandboxed.
 - pi's `find` and `grep` run fd and rg, from `~/.pi/agent/bin` or `PATH`, and would otherwise download them, which a job cannot; ESA links the host's copies into each job (2026-10-19). Hence `fleet deploy` installs them (§2b).
+
+Bootstrap tools (2026-10-23, SPIKE.md §11; npm 11.21.1, pnpm 10.34.7, uv 0.12.21, btrfs, bwrap 0.11.1):
+
+- Reflinks work across separate bind mounts on one btrfs filesystem, and uv (`UV_LINK_MODE=clone`) and pnpm (`--package-import-method clone`) clone from a bound cache; neither runs from a cache bound read-only as a whole (uv locks under its root, pnpm writes `v10/projects`). A tmpfs root with the content dirs ro-bound inside works.
+- node-gyp builds offline with `--nodedir=/usr`; npm 11 wants `update-notifier=false` offline.
+- `uv lock --no-build` cannot resolve a new sdist-only dependency, and `uv sync --frozen --offline --find-links` does not take a registry sdist from find-links; `uv export` then `uv pip sync --offline --no-index --find-links --require-hashes`, with the build backend's wheel in the dir, builds it.
+- Precedence: npm's command line and `npm_config_*` beat the project `.npmrc` (but set `min-release-age-exclude` explicitly); pnpm's `pnpm-workspace.yaml` beats its environment, `--config.*` flags beat the yaml, yaml build allow-lists survive a flag allow-list (only `--ignore-scripts` stops them), and the store's side-effects cache replays builds; uv's `UV_EXCLUDE_NEWER` beats the repo, but a repo `exclude-newer-package` beats every global setting.
 
 llama-router (its `docs/phased-plan.md`, checked 2026-10-19): leases (P2.7), `/status` (P2.8-1) and API keys (P2.8-3) are deployed to `/opt`, so ESA's leases are enforced rather than advisory, and `/router`, `/status` and `/v1/models` answer 401 without a key. The instances listen on loopback behind a per-start key, so a client reads only the router; `/status` and `/v1/models` carry what fleetd once meant to read from each instance's `/props` and `/slots` (§5).
 - Its questions, built 2026-10-16 (`docs/questions.md` there): `ask_parent` returns at once and ends the turn; the pi session stays alive in `waiting_input`; the lease is held for `lease_grace_s` (60 s) and then released, and taken back before the answer arrives as the next message (`reply_job`). One question per run, `max_questions` per job (default 2), and a default timeout of 15 min after which the agent proceeds on its own judgement. A session that ends while waiting abandons its question. Every question and answer is logged and carried into later relay sessions.
@@ -815,8 +823,7 @@ Issue chats, still open from the 2026-10-17 spike:
 Elsewhere:
 
 - The `fleet` user (§2b): the owner's push into a group-shared bare clone and `fleet`'s gc after it; `safe.directory` with a trailing `/*`; `SO_PEERCRED` through a native addon in Node 22; the unit's limits holding for bubblewrap children.
-- The bootstrap (§4): per tool, that fleetd's flags and environment take precedence over the repo's `.npmrc`, `pnpm-workspace.yaml`, `pyproject.toml`, `uv.toml` and `.cargo/config.toml`; a reflink from the caches into a worktree across bind mounts on btrfs; node-gyp with `--nodedir=/usr` offline; uv's offline sdist build from a find-links dir.
-- Client: `$.prompt.submit` while a turn is running or while the person has typed but not sent a prompt (queued, refused or interleaved); a terminal chat's digest delivery depends on it.
+- The bootstrap (§4): checked 2026-10-23 (SPIKE.md §11, §13 above) except cargo's `.cargo/config.toml` precedence, which waits for cargo in `fleet`'s home. What it changes in §4 is proposed in BUILD-STATUS (G142–G146).
 - Image input to a local model through the router, checked when a vision preset is next resident rather than by a swap.
 - Router side, outside this repo: the allocation structure behind `/router`, which fleetd reads only as residency; KV-cache save and restore across swaps keyed on `X-Conversation-Id` (a design card in the router repo, `docs/slot-persistence.md`, not yet scheduled); image generation, TTS and ASR as GPU tenants. Leases, `/status` and keys are deployed (§13). At §16 step 1, with fleetd's key: `/status`'s fields as §5 reads them, against the live router.
 
