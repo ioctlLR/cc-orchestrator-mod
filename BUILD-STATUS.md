@@ -23,8 +23,8 @@ Human section checked: 2026-10-23 12:30 -05:00
 | G142 | Send digests at once, even over a draft (the draft is never touched) |
 | G124 | fleetd fills in the project (as built) |
 | G147 | The orchestrator's call |
-| G143 | Open: you're wary of RAM (see the note there) |
-| G106 | Open: you dislike "failed successfully" results but see the concern |
+| G143 | Open: you're wary of RAM (see the note there; a disk-backed empty dir is the alternative) |
+| G106 | A fleet tool's failure is an error (`{ deny }`) with the plain reason and whether a retry would help, worded so it can't be read as orchestrator mode's denial (amends 4c; to build) |
 
 ### Your rulings (2026-10-20 18:15 -05:00)
 
@@ -106,6 +106,7 @@ The process allowed one fix and one review after the Fable ruling; that review f
   - Done (committed): see Try counters. Step 4's 4a–4g are done; the mod suite is 359/359.
   - **2a blocked for the owner** (see "2a block", G133). Its implementation is uncommitted in the tree and snapshotted at branch `wip/2a` (a24d109; tests green). Until it lands, the committed fleetd suite fails on the 2a test files (missing `src/git/*`). Don't touch it without the owner's G133 answer.
   - F3's four parcel calls answer 404 until main.ts wires them with 2a's git runner.
+  - **Next session, 2026-10-23 rulings (table at the top):** (1) G133: run REMOTE-HELPER's spike S1–S4 (S5 needs the `fleet` user), then rework 2a as a fleetd call plus the helper push, re-passing its committed tests for what moves (start from `wip/2a` and the tree's uncommitted 2a files); (2) G142: wakes.ts submits at once over a draft (drop the deferral and its toast; update wakes.test.ts); (3) G106: tools.ts answers failures with `{ deny }` and the amended wording (update tools.test.ts T8 and G106's clause); (4) G147: assign attaches first when liveAttachment is null, plus the review's end-to-end fleet_assign test; (5) G144–G146 go into the bootstrap runner (step 2 item 6) as DESIGN §4 now says. G143 waits on the owner. The owner is working through "Your queue".
   - 2026-10-23: 4h and the step-0 checks needing nothing are done (SPIKE §9–§11, G139 fixed in d271e52). Nothing on the build path needs nothing from the owner now: 4f's e2e and most of step 2 wait on 2a (G133); the Anthropic half waits on `setup-token`.
   - Live-run harness, reusable: `~/.cache/fleet/spike/4h-2026-10-23/` (`devfleet.mts`: a dev fleetd on a RouterFake; `launch.sh <run.sh> <tag>`: PTY via `script`, FIFO stdin; `inject.py`; `show.py <transcript>`). Type into the PTY with the text and `\r` in separate writes; socket-injected peer messages won't get Haiku to try a denied tool.
   - Blocked on 2a: 2b (start branches from local refs or `--no-track`) → 2c → 7a, 6a, 1c, then 5a/5b, 6b–6d, 7b/7c, 8b, 8c, 9b.
