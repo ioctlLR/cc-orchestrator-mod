@@ -3,7 +3,7 @@
 // (L1 review, for 4f)"). Both run as the person, with $.process.run, in the person's checkout.
 //
 // pushBeforeAssign: 4c's fleet_assign awaits it before create_task (seam 2). It pushes the
-// attachment's target with the full refspec `refs/heads/<t>:refs/heads/<t>` from the session's
+// target of the attachment call() would send (socket.ts liveAttachment, G139) with the full refspec `refs/heads/<t>:refs/heads/<t>` from the session's
 // cwd (G120); a push rejected as behind tries the fast-forward first, and any other failure
 // answers git's reason. It never rejects: a rejection would skip the tool's own hook.
 //

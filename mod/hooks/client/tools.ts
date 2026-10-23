@@ -10,8 +10,8 @@
 // `project` (fleetd defaults it from the attachment, G109). fleet_cancel and fleet_retry send `task`.
 //
 // fleet_assign (seam 2, amended): unconfigured, then unreachable as the poll last wrote the
-// connection (a 426 stop too), each answered with no push; with an attachment, git.ts's
-// pushBeforeAssign runs before create_task, and its refusal is the answer, with nothing sent.
+// connection (a 426 stop too), each answered with no push; then git.ts's pushBeforeAssign
+// (which pushes only for a live attachment with a project and target) runs before create_task, and its refusal is the answer, with nothing sent.
 // There is no approve, merge or token tool (DESIGN §10): those are a person's.
 import type { EngineInterface, On } from 'claude-code'
 import type { FleetOptions } from '../options.ts'

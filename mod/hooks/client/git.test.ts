@@ -31,8 +31,9 @@
 //   export async function pushBeforeAssign($: EngineInterface, options: FleetOptions)
 //     : Promise<{ ok: true } | { ok: false; message: string }>
 //     4c's fleet_assign awaits it before create_task; on `ok: false` the tool answers `message`
-//     and sends nothing. It reads the attachment from $.state (fleet.attachment: project, target)
-//     and the cwd from $.session.cwd(); it never rejects. A null attachment, or one with no
+//     and sends nothing. It reads the attachment as call() does (socket.ts liveAttachment, G139:
+//     the module's newest for this session id, else $.state's fleet.attachment when it is this
+//     session's) and the cwd from $.session.cwd(); it never rejects. No attachment, or one with no
 //     project, runs nothing and answers ok; fleet_assign answers unconfigured/unreachable itself
 //     before ever calling it, learning "unreachable" from the connection state the poll writes
 //     ($.state fleet.connection, socket.ts settleConnection) (seam 2 as amended 2026-10-20).

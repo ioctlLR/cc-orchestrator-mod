@@ -2,8 +2,8 @@
 
 ## For humans
 
-What changed: 2026-10-20 11:30 -05:00: step 1 (fleetd core) is built on branch `build/step-1`, except item 7's live `/status` check, which waits for the router key. Progress and rulings: BUILD-STATUS.md. `mod/` is still the spike.
-Human section checked: 2026-10-20 11:30 -05:00
+What changed: 2026-10-23 12:45 -05:00: step 4 (the client mod) is built and passed its live exit run, except the push's end-to-end test, which waits on step 2's `fleet project add`; step 0's checks that need nothing from you are done. Progress and rulings: BUILD-STATUS.md.
+Human section checked: 2026-10-23 12:45 -05:00
 
 **Read this first**
 
@@ -17,11 +17,11 @@ Human section checked: 2026-10-20 11:30 -05:00
 
 | # | Build | Starts | Waits on |
 |---|---|---|---|
-| 0 | Checks that need no fleet code (list in the agent detail) | now, alongside step 1 | your token, the router key, the `fleet` user, depending on the check |
+| 0 | Checks that need no fleet code (list in the agent detail) | those needing nothing from you **done** (2026-10-23; SPIKE.md §8–§11) | your token, the router key, the `fleet` user, depending on the check |
 | 1 | fleetd core: config, store, templates and routing rules, policy evaluator, socket with the peer allowlist, router monitors | **built** (2026-10-20) | the router key, only for the last check against the live router (7c) |
 | 2 | Agents and git: local jobs through ESA, the Anthropic launcher behind the proxy, git acts, bootstrap, scheduler | after 1 | the A-S checks, then the `fleet` user check before `fleet project add` |
 | 3 | Real judges, Fable, Haiku and the Anthropic producers | after 2 | nothing new |
-| 4 | Client mod: `/fleet on`, the `fleet_*` tools, attach, digests | after step 1's socket; can run alongside 2 and 3 | the `$.prompt.submit` check |
+| 4 | Client mod: `/fleet on`, the `fleet_*` tools, attach, digests | **built** (2026-10-23), except the push's end-to-end test | step 2's `fleet project add` (2a), for that test |
 | 5a | Issue chats, part one: the checks, the launcher, delivery into a chat | after 4 | nothing new |
 | 6 | UI: band, pane, `/fleet` commands (approvals at the terminal live here) | after 4 | nothing new |
 | 7 | The `fleet` user's service, `fleet deploy`, GitHub tokens | after 2 | the `fleet` user |
