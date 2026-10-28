@@ -326,3 +326,38 @@ describe('D9: what cannot be delivered is dropped and named, and nothing is writ
     assert.ok(EXCHANGE_MAX_BYTES >= REPORT_CAP_BYTES, `EXCHANGE_MAX_BYTES ${EXCHANGE_MAX_BYTES} < REPORT_CAP_BYTES ${REPORT_CAP_BYTES}`);
   });
 });
+
+// ---- 7a implementation review --------------------------------------------------------------------------
+
+describe('7a review: clashes at the destination and a delivery budget', () => {
+  it('a file where a directory is needed, or a directory where a file goes, is undelivered, not a throw', async () => {
+    const f = await fx();
+    fs.writeFileSync(path.join(f.send, 'x'), 'one\n');
+    assert.deepEqual((await deliver(f, one({ path: path.join(f.send, 'x') }))).undelivered, []);
+    fs.rmSync(path.join(f.send, 'x'));
+    fs.mkdirSync(path.join(f.send, 'x'));
+    fs.writeFileSync(path.join(f.send, 'x', 'y'), 'two\n');
+    const d = await deliver(f, one({ path: path.join(f.send, 'x', 'y') }));
+    assert.deepEqual(d.undelivered.map((u) => u.path), [path.join(f.send, 'x', 'y')]);
+    assert.ok(d.undelivered[0]!.reason.includes(path.join(f.send, 'x', 'y')));
+    assert.deepEqual(d.groups, []);
+
+    fs.mkdirSync(path.join(f.dir, String(SENDER), 'logs', 'qa.log'), { recursive: true });   // a dir where the copy goes
+    const e = await deliver(f, one({ path: path.join(f.send, 'logs/qa.log') }));
+    assert.deepEqual(e.undelivered.map((u) => u.path), [path.join(f.send, 'logs/qa.log')]);
+  });
+
+  it('a budget shared across deliveries: what does not fit is undelivered, and each copy takes its size', async () => {
+    const f = await fx();
+    fs.writeFileSync(path.join(f.send, 'a.txt'), 'x'.repeat(60));
+    fs.writeFileSync(path.join(f.send, 'b.txt'), 'y'.repeat(60));
+    const budget = { bytes: 100 };
+    const first = await deliverCitations({ paths: f.p, dir: f.dir, receiver: RECEIVER, sender: SENDER, budget,
+      groups: [{ header: 'h', citations: [{ path: path.join(f.send, 'a.txt') }, { path: path.join(f.send, 'b.txt') }] }] });
+    assert.deepEqual(first.undelivered.map((u) => u.path), [path.join(f.send, 'b.txt')]);
+    assert.ok(first.undelivered[0]!.reason.includes(path.join(f.send, 'b.txt')));
+    assert.equal(budget.bytes, 40);
+    assert.deepEqual(filesUnder(f.dir), [`${SENDER}/a.txt`]);
+  });
+});
+

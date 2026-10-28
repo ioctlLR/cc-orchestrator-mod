@@ -35,6 +35,9 @@ export const DEPTH_CONFIG: readonly string[] = [
   // A branch name `worktree add` or `checkout` cannot find locally is DWIMed from a remote-tracking
   // ref with tracking set up, which writes `branch.<n>.*` (outside G98's allowlist): never tracking.
   'branch.autoSetupMerge=false',
+  // G272 (ruled): the trees pinned at result-tool calls have no ref, so an auto-gc could prune them.
+  // fleetd runs gc itself (6d's cleanup); git never does on its own.
+  'gc.auto=0',
 ];
 
 const DEPTH_ARGS: readonly string[] = DEPTH_CONFIG.flatMap((kv) => ['-c', kv]);
@@ -91,7 +94,8 @@ export function signalLiveGit(signal: NodeJS.Signals): void {
  * checkout (checkout.ts, the CLI's push), which have no GitEnv.
  */
 export function spawnCollect(
-  args: readonly string[], opts: { cwd: string; env: Record<string, string>; input?: string; timeoutMs: number; label: string },
+  args: readonly string[],
+  opts: { cwd: string; env: Record<string, string>; input?: string; timeoutMs: number; label: string; bytesOnly?: boolean },
 ): Promise<Raw> {
   return new Promise((resolve, reject) => {
     const child = spawn('git', [...args], {
@@ -128,8 +132,14 @@ export function spawnCollect(
       clearTimeout(timer);
       live.delete(child);
       if (timedOut) return;
-      const bytes = Buffer.concat(out);
-      resolve({ stdout: bytes.toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), code, signal, bytes });
+      // Output too large to concatenate or decode (a string tops out near 512 MiB) rejects, never throws here.
+      try {
+        const bytes = Buffer.concat(out);
+        const stdout = opts.bytesOnly === true ? '' : bytes.toString('utf8');
+        resolve({ stdout, stderr: Buffer.concat(err).toString('utf8'), code, signal, bytes });
+      } catch (e) {
+        reject(new Error(`git ${opts.label}: its output could not be collected: ${e instanceof Error ? e.message : String(e)}`));
+      }
     });
     if (opts.input !== undefined && child.stdin) {
       // git may exit before reading all of it (EPIPE): the exit code is what counts.
@@ -139,7 +149,7 @@ export function spawnCollect(
   });
 }
 
-function spawnGit(e: GitEnv, args: readonly string[], input: string | undefined, timeoutMs: number): Promise<Raw> {
+function spawnGit(e: GitEnv, args: readonly string[], input: string | undefined, timeoutMs: number, bytesOnly = false): Promise<Raw> {
   const env: Record<string, string> = { ...e.env, GIT_DIR: e.gitDir };
   if (e.workTree !== undefined) {
     env.GIT_WORK_TREE = e.workTree;
@@ -148,7 +158,9 @@ function spawnGit(e: GitEnv, args: readonly string[], input: string | undefined,
     delete env.GIT_WORK_TREE;
     env.GIT_IMPLICIT_WORK_TREE = '0';
   }
-  return spawnCollect([...DEPTH_ARGS, ...args], { cwd: e.workTree ?? e.gitDir, env, ...(input !== undefined ? { input } : {}), timeoutMs, label: args.join(' ') });
+  return spawnCollect([...DEPTH_ARGS, ...args], {
+    cwd: e.workTree ?? e.gitDir, env, ...(input !== undefined ? { input } : {}), timeoutMs, label: args.join(' '), bytesOnly,
+  });
 }
 
 function realOr(p: string): string {
@@ -204,15 +216,16 @@ async function configProblems(e: GitEnv, timeoutMs: number): Promise<string[]> {
  * A code in `okCodes` (default [0]) resolves; any other exit, a refused config or a failed listing
  * rejects with an Error whose message carries git's stderr or the refused entries. Each of the
  * listing and the command is killed after `timeoutMs` (default GIT_TIMEOUT_MS), and the call rejects.
- * `bytes` is stdout as git wrote it (`stdout` is its UTF-8 decoding, lossy for other bytes).
+ * `bytes` is stdout as git wrote it (`stdout` is its UTF-8 decoding, lossy for other bytes). With `bytesOnly`,
+ * stdout is not decoded (`stdout` is ''), for output that may be large or binary.
  */
 export async function git(
-  e: GitEnv, args: string[], o: { input?: string; okCodes?: number[]; timeoutMs?: number } = {},
+  e: GitEnv, args: string[], o: { input?: string; okCodes?: number[]; timeoutMs?: number; bytesOnly?: boolean } = {},
 ): Promise<{ stdout: string; code: number; bytes: Buffer }> {
   const timeoutMs = o.timeoutMs ?? GIT_TIMEOUT_MS;
   const problems = await configProblems(e, timeoutMs);
   if (problems.length > 0) throw new Error(`git: refusing to run in ${e.gitDir}: ${problems.join('; ')}`);
-  const r = await spawnGit(e, args, o.input, timeoutMs);
+  const r = await spawnGit(e, args, o.input, timeoutMs, o.bytesOnly === true);
   const okCodes = o.okCodes ?? [0];
   if (r.code === null || !okCodes.includes(r.code)) {
     const how = r.code === null ? `was killed by ${r.signal}` : `exited ${r.code}`;

@@ -17,8 +17,11 @@ import type { ConfigSource } from './config/types.ts';
 import { getentResolver } from './config/users.ts';
 import { ensureGitconfig, gitEnv } from './git/env.ts';
 import { git } from './git/run.ts';
+import { GitSnapshots } from './git/snapshots.ts';
+import { gateTree } from './git/tree-view.ts';
+import { GitWorktrees } from './git/worktrees.ts';
 import { watchConfig } from './config/watch.ts';
-import { createCitationValidator, type TreeView } from './policy/citations.ts';
+import { createCitationValidator } from './policy/citations.ts';
 import { PolicyGate } from './policy/gate.ts';
 import { makeEngine } from './router/esa-config.ts';
 import { RouterMonitor } from './router/monitor.ts';
@@ -46,9 +49,6 @@ const RESTART_FILES = new Set(['endpoints.json', 'esa-profiles.json']);
 
 /** fleetd's own git hooks (git_stream's core.hooksPath): shipped with fleetd, outside every clone. */
 const GIT_HOOKS_DIR = path.resolve(import.meta.dirname, '..', 'assets', 'git-hooks');
-
-/** No git tree exists before step 2: every path is absent, so a citation cannot validate. */
-const NO_TREE: TreeView = { rev: '', lineCount: () => null, blob: () => null, blobAt: () => null };
 
 async function main(): Promise<number> {
   const args = parseArgs(process.argv.slice(2), { home: os.homedir() });
@@ -146,7 +146,12 @@ async function main(): Promise<number> {
   lc.register({
     name: 'gate',
     start: () => {
-      gate = new PolicyGate({ store, config, clock, engine, citations: createCitationValidator(), tree: () => NO_TREE });
+      // The gate's tree is the one fleetd writes at each result-tool call (7a, §4a Out: write-tree, no ref).
+      const worktrees = new GitWorktrees({ paths: p, store, config });
+      const snapshots = new GitSnapshots({ paths: p, store, worktrees });
+      gate = new PolicyGate({
+        store, config, clock, engine, citations: createCitationValidator(), tree: gateTree({ store, snapshots, worktrees }),
+      });
       sweeper = clock.setInterval(() => {
         try {
           gate.sweep(clock.now());

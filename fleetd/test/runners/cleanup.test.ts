@@ -20,7 +20,9 @@
 //     stale(): Promise<{ marked: TaskId[]; cancelled: TaskId[] }>;
 //     pruneIncoming(): Promise<string[]>;                  // the quarantine dirs it removed (G148)
 //     startup(): Promise<TaskId[]>;                        // closed pipelines with leftovers it cleaned
+//     gc(): Promise<string[]>;                             // the clones it gc'd (7a review, G272)
 //   }
+//   CleanupDeps.gitBusy?(clone): boolean                    // a fleetd git act in flight on the clone (9b wires it)
 //
 // Rules pinned here:
 //   - cleanup(root), for a closed or cancelled pipeline only (an open one rejects and nothing is removed):
@@ -54,6 +56,10 @@
 //   - pruneIncoming(): in each configured project's clone with no stream open, objects/tmp_objdir-incoming-*
 //     dirs older than an hour are removed; younger ones, and every one in a clone with a stream open, stay.
 //     [G148]
+//   - gc() (7a review, G272: `gc.auto=0` means git never packs on its own): in each configured clone with no
+//     stream open and gitBusy false, `git gc --prune=<GC_PRUNE_DAYS>.days.ago` (GC_PRUNE_DAYS >= 30): an
+//     unreferenced object older than that is pruned, a younger one (a tree pinned at a call) kept, the
+//     referenced objects packed; a clone with a stream open or busy is untouched.
 //   - startup(): cleanup() for every closed or cancelled pipeline with leftovers (its worktree dir, its
 //     branch or refs under refs/fleet/<root>/), returning those roots; clean and open pipelines untouched.
 //     [STEP-2-PLAN 6d "idempotent and re-run at startup for closed pipelines with leftovers"]
@@ -71,7 +77,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Cleanup, type CleanupDeps } from '../../src/runners/cleanup.ts';
+import { Cleanup, GC_PRUNE_DAYS, type CleanupDeps } from '../../src/runners/cleanup.ts';
 import { realClock, type Clock } from '../../src/util/clock.ts';
 import type { EngineEvent } from '../../src/templates/engine.ts';
 import type { TaskId } from '../../src/domain.ts';
@@ -84,16 +90,18 @@ const GRACE = 2 * DAY_MS;
 const STALE = 14 * DAY_MS;      // the basic policy's stale_days
 const RETAIN = 30 * DAY_MS;     // and retention_days
 
-interface Rig { c: Cleanup; events: EngineEvent[]; open: Set<string> }
+interface Rig { c: Cleanup; events: EngineEvent[]; open: Set<string>; busy: Set<string> }
 function rig(fx: Fx, o: { clock?: Clock } = {}): Rig {
   const events: EngineEvent[] = [];
   const open = new Set<string>();
+  const busy = new Set<string>();
   const deps: CleanupDeps = {
     paths: fx.p, store: fx.store, config: () => fx.cfg, clock: o.clock ?? fx.clock, issues: fx.issues,
     events: { handle: async (ev: EngineEvent): Promise<void> => { events.push(ev); } },
     streamOpen: (clone: string): boolean => open.has(fs.realpathSync(clone)), staleGraceMs: GRACE,
+    gitBusy: (clone: string): boolean => busy.has(fs.realpathSync(clone)),
   };
-  return { c: new Cleanup(deps), events, open };
+  return { c: new Cleanup(deps), events, open, busy };
 }
 
 interface Tree { spec: TaskId; specNode: TaskId; card: TaskId; cardNode: TaskId; cardWt: string; specWt: string; dirs: string[]; keep: string[] }
@@ -362,5 +370,49 @@ describe('pruneIncoming() (G148) and startup()', { skip: SKIP, timeout: 120_000 
     assert.equal(refOf(fx, BUILD_KEY, `refs/heads/fleet/${t.card}`), null);
     assert.equal(exists(t.specWt), true, 'the open spec is untouched');
     assert.deepEqual(await r.c.startup(), [], 'nothing left');
+  });
+});
+
+describe('gc() (7a review, G272)', { skip: SKIP, timeout: 120_000 }, () => {
+  it('packs idle clones, pruning unreferenced objects older than GC_PRUNE_DAYS and keeping younger ones; a clone with a stream open or busy is untouched', async () => {
+    assert.ok(GC_PRUNE_DAYS >= 30, `GC_PRUNE_DAYS ${GC_PRUNE_DAYS}`);
+    const fx = fixture(s);
+    /** An unreferenced loose blob in the clone, its file's mtime `ageDays` ago. */
+    const loose = (key: string, body: string, ageDays: number): { oid: string; file: string } => {
+      const clone = fx.clone[key]!;
+      const src = path.join(fx.p.stateDir, `gc-body-${body.length}-${Math.random().toString(36).slice(2)}`);
+      fs.mkdirSync(fx.p.stateDir, { recursive: true });
+      fs.writeFileSync(src, body);
+      const oid = sh(clone, ['hash-object', '-w', src]);
+      const file = path.join(clone, 'objects', oid.slice(0, 2), oid.slice(2));
+      const t = new Date(Date.now() - ageDays * DAY_MS);
+      fs.utimesSync(file, t, t);
+      return { oid, file };
+    };
+    const has = (key: string, oid: string): boolean => {
+      try { sh(fx.clone[key]!, ['cat-file', '-e', oid]); return true; } catch { return false; }
+    };
+    const old = loose(BUILD_KEY, 'old unreferenced\n', GC_PRUNE_DAYS + 10);
+    const pin = loose(BUILD_KEY, 'a tree pinned last week\n', 7);
+    const head = refOf(fx, BUILD_KEY, 'refs/heads/main')!;
+    const streamed = loose(PR_KEY, 'old, but a stream is open\n', GC_PRUNE_DAYS + 10);
+    const r = rig(fx, { clock: realClock });
+    r.open.add(fs.realpathSync(fx.clone[PR_KEY]!));
+    const done = await r.c.gc();
+    const real = (key: string): string => fs.realpathSync(fx.clone[key]!);
+    assert.ok(done.map((c) => fs.realpathSync(c)).includes(real(BUILD_KEY)), 'the idle clone is gc\'d');
+    assert.ok(!done.map((c) => fs.realpathSync(c)).includes(real(PR_KEY)), 'the one with a stream open is not');
+    assert.equal(has(BUILD_KEY, old.oid), false, 'older than the expiry: pruned');
+    assert.equal(has(BUILD_KEY, pin.oid), true, 'younger: kept');
+    assert.equal(has(BUILD_KEY, head), true, 'referenced: kept');
+    assert.equal(exists(path.join(fx.clone[BUILD_KEY]!, 'objects', head.slice(0, 2), head.slice(2))), false, 'referenced objects are packed');
+    assert.equal(exists(streamed.file), true, 'a clone with a stream open is untouched');
+
+    r.open.clear();
+    r.busy.add(fs.realpathSync(fx.clone[PR_KEY]!));
+    r.busy.add(fs.realpathSync(fx.clone[BUILD_KEY]!));
+    const again = (await r.c.gc()).map((c) => fs.realpathSync(c));
+    assert.ok(!again.includes(real(BUILD_KEY)) && !again.includes(real(PR_KEY)), 'a busy clone is skipped');
+    assert.equal(exists(streamed.file), true);
   });
 });

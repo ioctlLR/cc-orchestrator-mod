@@ -15,6 +15,9 @@
 // commits is the call forgotten, unparked and resolved. If the tx throws, the call still settles,
 // as a deny, and its ask is withdrawn; approve and deny then rethrow, the abort listener never does.
 //
+// G270 (7a): the tree dep may be async and gets the call; it is awaited only for a result tool the evaluator
+// allowed (no tree is written for any other call), and a tree that rejects is a deny, recorded.
+//
 // G204 (5a, W1 in test/esa/handoff-write.test.ts): before the evaluator, a write or edit of exactly the ref's
 // handoffFile (an ESA job's own <esaState>/jobs/<job>/handoff.md) is allowed with no ask, stopping or not.
 //
@@ -62,8 +65,11 @@ export interface GateDeps {
   clock: Clock;
   engine: { handle(ev: GateEvent): Promise<void> };
   citations: CitationValidator;
-  /** The tree fleetd snapshots at the call (§4a Out). */
-  tree: (ref: AttemptRef) => TreeView;
+  /**
+   * The tree fleetd writes at the call (§4a Out; main.ts passes git/tree-view.ts's gateTree). G270: it may be
+   * async; it is asked only for a result tool the evaluator allowed, and one that rejects is a deny.
+   */
+  tree: (ref: AttemptRef, call: ToolCall) => TreeView | Promise<TreeView>;
 }
 
 export type CheckResult = { allow: true; pinned?: CitationGroup[] } | { allow: false; reason: string };
@@ -88,6 +94,9 @@ const CHECK_ONLY = new Set(['fleet_verdict', 'fleet_answer']);
 const ABORTED = 'the call was aborted; its ask is withdrawn';
 const ABORTED_BEFORE = 'the call was aborted before it could be asked';
 const INTERNAL = 'fleetd could not decide or record this call; it is denied';
+const ABORTED_TREE = 'the call was aborted while its tree was written';
+/** The tree for a result call with no citation groups: the validator reads nothing from it. */
+const NO_GROUPS_TREE: TreeView = { rev: '', lineCount: () => null, blob: () => null, blobAt: () => null };
 
 /** A call waiting on a person. */
 interface HeldCall {
@@ -192,7 +201,22 @@ export class PolicyGate {
     const ctx: CallContext = { ...ref.ctx, stopping: ref.ctx.stopping || this.#tripped(ref.attempt) };
     const v = evaluate(call, ctx, this.#approvals(ref));
     if (v.v === 'deny') return Promise.resolve(this.#record(ref, call, callId, { allow: false, reason: v.reason }));
-    if (v.v === 'allow') return Promise.resolve(this.#record(ref, call, callId, this.#resultTool(ref, call)));
+    if (v.v === 'allow') {
+      if (!RESULT_TOOLS.has(call.tool)) return Promise.resolve(this.#record(ref, call, callId, { allow: true }));
+      return this.#resultTool(ref, call, signal).then(
+        (r) => (r === 'aborted'
+          ? this.#record(ref, call, callId, { allow: false, reason: ABORTED_TREE }, 'withdrawn')
+          : this.#record(ref, call, callId, r)),
+        (err: unknown) => {
+          log('error', 'policy gate: result-tool check failed; denying', { task: ref.task, attempt: ref.attempt, tool: call.tool, err });
+          return this.#record(ref, call, callId, { allow: false, reason: INTERNAL });
+        },
+      ).catch((err: unknown) => {
+        // The tool_calls row could not be written: still a deny, never a rejection.
+        log('error', 'policy gate: recording a result-tool call failed; denying', { task: ref.task, attempt: ref.attempt, tool: call.tool, err });
+        return { allow: false, reason: INTERNAL };
+      });
+    }
     if (signal.aborted) return Promise.resolve(this.#record(ref, call, callId, { allow: false, reason: ABORTED_BEFORE }, 'withdrawn'));
     return this.#hold(ref, call, callId, v, signal);
   }
@@ -236,16 +260,23 @@ export class PolicyGate {
     };
   }
 
-  /** An allowed call: a result tool's citations are validated here (§4a Out, G19, G26). */
-  #resultTool(ref: AttemptRef, call: ToolCall): CheckResult {
-    if (!RESULT_TOOLS.has(call.tool)) return { allow: true };
+  /**
+   * An allowed result tool: its citations are validated here (§4a Out, G19, G26) against the tree written at
+   * the call (G270: awaited; asked for only once the check-node rule passed). Rejects on an internal failure.
+   */
+  async #resultTool(ref: AttemptRef, call: ToolCall, signal: AbortSignal): Promise<CheckResult | 'aborted'> {
     const task = this.#task(ref.task);
     if (CHECK_ONLY.has(call.tool) && task.fn !== 'check') {
       return { allow: false, reason: `${call.tool} is for a check node only; this task's function is ${task.fn ?? 'none'}` };
     }
     const groups = (call.input.citations ?? []) as CitationGroup[];
+    // No citation groups: nothing to look up, so no tree is written for the call.
+    const empty = Array.isArray(groups) && groups.length === 0;
+    const tree = empty ? NO_GROUPS_TREE : await this.#deps.tree(ref, call);
+    // Aborted while the tree was written: the call is withdrawn, not decided.
+    if (!empty && signal.aborted) return 'aborted';
     const r = this.#deps.citations.validate(groups, {
-      tree: this.#deps.tree(ref),
+      tree,
       artifactDir: ref.ctx.task.artifactDir,
       headerWords: this.#deps.config().policy.citation_header_words,
       required: task.out_artifacts.length > 0,

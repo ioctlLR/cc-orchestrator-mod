@@ -59,7 +59,9 @@ import assert from 'node:assert/strict';
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CitationGroup } from '../../src/domain.ts';
-import { createCitationValidator } from '../../src/policy/citations.ts';
+import { ARTIFACT_COUNT_CAP_BYTES, createCitationValidator } from '../../src/policy/citations.ts';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { tmpDir } from '../helpers/tmp.ts';
 import { fsTreeView, type FsTreeView } from '../helpers/tree-view.ts';
 
@@ -379,3 +381,50 @@ describe('manifest', () => {
     assert.ok(!line.includes('changed since cited'), line);
   });
 });
+
+describe('artifact files read safely; control characters escaped (7a review)', () => {
+  it('a FIFO, a symlink or an over-cap file in the artifact dir: no line count, and nothing blocks', () => {
+    const f = fixture();
+    const fifo = join(f.art, 'pipe');
+    assert.equal(spawnSync('mkfifo', [fifo]).status, 0, 'mkfifo');
+    // In a child, so a manifest or validate that blocks on the FIFO fails here instead of hanging the run.
+    const mod = new URL('../../src/policy/citations.ts', import.meta.url).href;
+    const code = `const m = await import(${JSON.stringify(mod)});
+      const v = m.createCitationValidator();
+      const tree = { rev: 't', blob: () => null, lineCount: () => null, blobAt: () => null };
+      const r = v.validate([{ header: 'h', citations: [{ path: process.env.FIFO }] }], { tree, artifactDir: process.env.ART, headerWords: 40, required: true });
+      process.stdout.write(JSON.stringify({ m: v.manifest([{ header: 'h', citations: [{ path: process.env.FIFO }] }], tree), r }));`;
+    const env: NodeJS.ProcessEnv = { ...process.env, FIFO: fifo, ART: f.art };
+    delete env.NODE_TEST_CONTEXT;
+    const cwd = fileURLToPath(new URL('../..', import.meta.url));
+    const c = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code], { cwd, env, encoding: 'utf8', timeout: 20_000 });
+    assert.equal(c.signal, null, `returned within 20 s (blocked on the FIFO otherwise): ${c.stderr}`);
+    assert.equal(c.status, 0, c.stderr);
+    const out = JSON.parse(c.stdout) as { m: string; r: { ok: boolean; reason?: string } };
+    assert.doesNotMatch(out.m, /lines\)/, out.m);
+    assert.equal(out.r.ok, false, 'a FIFO is not a file in the artifact dir');
+
+    symlinkSync('report.txt', join(f.art, 'link.txt'));
+    writeFileSync(join(f.art, 'big.txt'), Buffer.alloc(ARTIFACT_COUNT_CAP_BYTES + 1, 0x0a));
+    const report = join(f.art, 'report.txt');
+    const m = v.manifest([{ header: 'h', citations: [{ path: join(f.art, 'link.txt') }, { path: join(f.art, 'big.txt') }, { path: report }] }], f.tree);
+    const at = (p: string): string => m.split('\n').find((l) => l.startsWith(p))!;
+    assert.doesNotMatch(at(join(f.art, 'link.txt')), /lines\)/, 'a symlink is not followed');
+    assert.doesNotMatch(at(join(f.art, 'big.txt')), /lines\)/, 'over the cap: not read');
+    assert.match(at(report), /\(3 lines\)/, 'control: a plain file is counted');
+    refused(v.validate(one(join(f.art, 'big.txt'), { lines: [[1, 1]] }), ctxOf(f)), 'big.txt');
+    accepted(v.validate(one(join(f.art, 'big.txt')), ctxOf(f)));
+  });
+
+  it('a header, path or note cannot forge a line: control characters are escaped', () => {
+    const f = fixture();
+    const m = v.manifest([{ header: 'real header\nForged: header', citations: [
+      { path: 'src/a.ts', note: 'note\r\nForged: note\u001b[2J\u2028x' },
+      { path: 'src/odd\nForged: path' },
+    ] }], f.tree);
+    for (const l of m.split('\n')) assert.ok(!l.startsWith('Forged'), `a forged line in:\n${m}`);
+    assert.ok(!/[\u0000-\u0009\u000b-\u001f\u007f\u2028\u2029]/.test(m), JSON.stringify(m));
+    assert.ok(m.includes('real header\\nForged: header'), 'escaped, not dropped');
+  });
+});
+

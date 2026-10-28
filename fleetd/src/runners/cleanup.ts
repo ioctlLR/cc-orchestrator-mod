@@ -17,6 +17,10 @@
 //   stream open.
 // - startup(): cleanup() for every closed or cancelled pipeline that still has its worktree dir, a branch
 //   or refs under refs/fleet/<root>/.
+// - gc() (7a review, G272): git never auto-gcs under fleetd (`gc.auto=0` in run.ts's -c set), so this pass
+//   packs each configured clone with no stream open and no fleetd git act in flight on it (deps.gitBusy):
+//   `git gc --prune=<GC_PRUNE_DAYS>.days.ago`. The trees fleetd pins at result-tool calls have no ref, so the
+//   expiry is longer than a pin is read (a manifest names a pruned one "rev gone").
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -42,7 +46,14 @@ export interface CleanupDeps {
   streamOpen(clone: string): boolean;
   /** How long a marked pipeline stays before it is cancelled. */
   staleGraceMs: number;
+  /** gc(): whether fleetd has a git act (a worktree ensure, a snapshot) in flight on the clone (9b wires it). */
+  gitBusy?(clone: string): boolean;
 }
+
+/** gc(): unreferenced objects younger than this many days are kept (longer than a pinned tree is read, G272). */
+export const GC_PRUNE_DAYS = 30;
+/** gc() may take a while on a large clone. */
+const GC_TIMEOUT_MS = 30 * 60 * 1000;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A quarantine dir untouched this long is no push in flight (G148). */
@@ -279,6 +290,28 @@ export class Cleanup {
       }
     }
     if (out.length > 0) log('info', 'cleanup: stale quarantine dirs removed (G148)', { dirs: out });
+    return out;
+  }
+
+  /** Packs each configured clone with no stream open and nothing of fleetd's in flight; returns the clones gc'd. */
+  async gc(): Promise<string[]> {
+    const out: string[] = [];
+    for (const key of this.#d.config().projects.keys()) {
+      let c: Clone | undefined;
+      try {
+        c = this.#clone(key);
+      } catch (e) {
+        log('warn', 'cleanup: clone skipped', { project: key, error: errText(e) });
+        continue;
+      }
+      if (c === undefined || this.#d.streamOpen(c.clone) || this.#d.gitBusy?.(c.clone) === true) continue;
+      try {
+        await git(c.env, ['gc', '--quiet', `--prune=${GC_PRUNE_DAYS}.days.ago`], { timeoutMs: GC_TIMEOUT_MS });
+        out.push(c.clone);
+      } catch (e) {
+        log('warn', 'cleanup: gc failed', { project: key, error: errText(e) });
+      }
+    }
     return out;
   }
 

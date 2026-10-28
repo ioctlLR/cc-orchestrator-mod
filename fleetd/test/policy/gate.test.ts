@@ -920,6 +920,28 @@ describe('the tree dep may be async and gets the call (7a, G270)', () => {
     assert.equal(asked, 0);
   });
 
+  it('7a review: a result call with no citation groups writes no tree', async () => {
+    let asked = 0;
+    const gate = asyncGate(async () => { asked++; return onlyHere(); });
+    const ref = seedAttempt(h);
+    await gate.check(ref, call('fleet_handoff', { outcome: 'done', summary: 's' }), { signal: sig() });
+    await gate.check(ref, call('fleet_handoff', { outcome: 'done', summary: 's', citations: [] }), { signal: sig() });
+    assert.equal(asked, 0);
+    assert.equal(h.store.attempts.toolCalls(ref.attempt).length, 2, 'both still decided and recorded');
+  });
+
+  it('7a review: a call aborted while its tree was written is withdrawn, not decided', async () => {
+    const ac = new AbortController();
+    const view = onlyHere();
+    const gate = asyncGate(async () => { ac.abort(); return view; });
+    const ref = seedAttempt(h);
+    const r = await gate.check(ref, call('fleet_handoff', { outcome: 'done', summary: 's', citations: cite('the new file', 'only/here.ts', [[1, 2]]) }),
+      { signal: ac.signal });
+    assert.equal(r.allow, false, 'not allowed');
+    assert.match((r as { reason: string }).reason, /abort/);
+    assert.equal(h.store.attempts.toolCalls(ref.attempt).at(-1)!.verdict, 'withdrawn');
+  });
+
   it('a tree that rejects is a deny, recorded, never a rejection', async () => {
     const gate = asyncGate(async () => { throw new Error('write-tree failed'); });
     const ref = seedAttempt(h);

@@ -7,9 +7,10 @@
 // out-of-bounds lines/seconds/region. manifest() renders the groups as headers followed by
 // one line per citation — the path as cited, its line ranges, the note and the current line
 // count — never file content, marking "changed since cited" where the current blob differs
-// from the blob at the citation's rev (artifact-dir citations are never marked).
+// from the blob at the citation's rev (artifact-dir citations are never marked), and "rev gone" where
+// the view says it does not hold that rev (hasRev, G272: a pinned tree has no ref and can be pruned).
 
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, normalize, sep } from 'node:path';
 import type { Citation, CitationGroup } from '../domain.ts';
 
@@ -18,6 +19,11 @@ export interface TreeView {
   lineCount(path: string): number | null;   // null: absent or not text
   blob(path: string): string | null;
   blobAt(rev: string, path: string): string | null;   // null: absent at rev, unknown rev, or an absolute path
+  /**
+   * G272: whether the view holds `rev` (the git view: `rev` and each pinned rev it loaded). A view that has it
+   * lets manifest() mark a citation whose rev is gone (pruned) "rev gone"; a view without it marks nothing.
+   */
+  hasRev?(rev: string): boolean;
 }
 
 export interface CitationValidator {
@@ -29,13 +35,61 @@ export interface CitationValidator {
 type Result = { ok: true; pinned: CitationGroup[] } | { ok: false; reason: string };
 
 // Git-style line counting: "a\nb\n" → 2, "a\nb" → 2, "" → 0; null when not text (NUL in the
-// first 8000 bytes, git's binary check).
-function countLines(content: Uint8Array): number | null {
-  if (content.subarray(0, 8000).includes(0)) return null;
-  if (content.length === 0) return 0;
+// first 8000 bytes, git's binary check). Shared with git/tree-view.ts.
+export function countLines(content: Uint8Array): number | null {
+  const b = Buffer.from(content.buffer, content.byteOffset, content.byteLength);
+  if (b.subarray(0, 8000).includes(0)) return null;
+  if (b.length === 0) return 0;
   let n = 0;
-  for (const b of content) if (b === 0x0a) n++;
-  return content[content.length - 1] === 0x0a ? n : n + 1;
+  for (let i = b.indexOf(0x0a); i >= 0; i = b.indexOf(0x0a, i + 1)) n++;
+  return b[b.length - 1] === 0x0a ? n : n + 1;
+}
+
+/** The largest artifact-dir file whose lines are counted (the git view's cap): a larger one is citable whole only. */
+export const ARTIFACT_COUNT_CAP_BYTES = 16 * 1024 * 1024;
+
+/**
+ * An artifact-dir file read safely (as exchange/dirs.ts copies one): opened O_NOFOLLOW | O_NONBLOCK, so a
+ * symlink is refused and a FIFO never blocks; fstat must say a regular file; over `cap` bytes it is not read.
+ */
+type FileRead = { kind: 'file'; lines: number | null } | { kind: 'big' } | { kind: 'none' };
+function readArtifactFile(p: string, cap = ARTIFACT_COUNT_CAP_BYTES): FileRead {
+  let fd: number;
+  try {
+    fd = openSync(p, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    return { kind: 'none' };
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return { kind: 'none' };
+    if (st.size > cap) return { kind: 'big' };
+    const buf = Buffer.allocUnsafe(st.size + 1);
+    let n = 0;
+    for (;;) {
+      const r = readSync(fd, buf, n, buf.length - n, null);
+      if (r === 0) break;
+      n += r;
+      if (n > st.size) return { kind: 'big' };   // it grew while read
+    }
+    return { kind: 'file', lines: countLines(buf.subarray(0, n)) };
+  } catch {
+    return { kind: 'none' };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Control characters (C0, DEL, C1, the Unicode line and paragraph separators) as visible escapes, so a header,
+ * path or note renders on its own line and cannot forge another (7a review).
+ */
+export function escapeControls(s: string): string {
+  return s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) => {
+    const code = c.charCodeAt(0);
+    return code === 0x0a ? '\\n' : code === 0x0d ? '\\r' : code === 0x09 ? '\\t'
+      : `\\u${code.toString(16).padStart(4, '0')}`;
+  });
 }
 
 function wordCount(header: string): number {
@@ -116,12 +170,12 @@ export function createCitationValidator(): CitationValidator {
           }
           if (real !== realArt && !real.startsWith(realArt + sep))
             return { ok: false, reason: `citation path "${p}" is outside the worktree and artifact dir` };
-          let st;
-          try { st = statSync(real); } catch {
-            return { ok: false, reason: `citation path "${p}" is not a file in the artifact dir` };
+          const read = readArtifactFile(real);
+          if (read.kind === 'none') return { ok: false, reason: `citation path "${p}" is not a file in the artifact dir` };
+          if (read.kind === 'big' && c.lines !== undefined) {
+            return { ok: false, reason: `citation path "${p}" is over ${ARTIFACT_COUNT_CAP_BYTES} bytes and cannot be cited by lines` };
           }
-          if (!st.isFile()) return { ok: false, reason: `citation path "${p}" is not a file in the artifact dir` };
-          lineCount = countLines(readFileSync(real));
+          lineCount = read.kind === 'file' ? read.lines : null;
         } else {
           // Relative: the worktree tree, normalized; one that escapes it is outside.
           const norm = normalize(p);
@@ -143,23 +197,31 @@ export function createCitationValidator(): CitationValidator {
   function manifest(groups: CitationGroup[], current: TreeView): string {
     const out: string[] = [];
     for (const g of groups) {
-      out.push(g.header);
+      out.push(escapeControls(g.header));
       for (const c of g.citations) {
-        const parts: string[] = [c.path];
+        const parts: string[] = [escapeControls(c.path)];
         if (c.lines !== undefined) parts.push(c.lines.map(([a, b]) => `${a}-${b}`).join(' '));
-        if (c.note !== undefined) parts.push(`— ${c.note}`);
+        if (c.note !== undefined) parts.push(`— ${escapeControls(c.note)}`);
         let lineCount: number | null;
         let changed = false;
+        let revGone = false;
         if (isAbsolute(c.path)) {
-          // Artifact-dir citation: line count from disk, never marked changed.
-          try { lineCount = countLines(readFileSync(c.path)); } catch { lineCount = null; }
+          // Artifact-dir citation: line count from disk (read safely, capped), never marked changed.
+          const read = readArtifactFile(c.path);
+          lineCount = read.kind === 'file' ? read.lines : null;
         } else {
           lineCount = current.lineCount(c.path);
-          const atRev = current.blobAt(c.rev ?? current.rev, c.path);
-          changed = atRev !== null && current.blob(c.path) !== atRev;   // gone counts as changed
+          const rev = c.rev ?? current.rev;
+          if (current.hasRev !== undefined && !current.hasRev(rev)) {
+            revGone = true;   // G272: the pinned tree was pruned; whether the file changed is unknown
+          } else {
+            const atRev = current.blobAt(rev, c.path);
+            changed = atRev !== null && current.blob(c.path) !== atRev;   // gone counts as changed
+          }
         }
         if (lineCount !== null) parts.push(`(${lineCount} lines)`);
         if (changed) parts.push('[changed since cited]');
+        if (revGone) parts.push('[rev gone]');
         out.push(parts.join(' '));
       }
     }

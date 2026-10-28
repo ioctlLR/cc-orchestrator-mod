@@ -83,10 +83,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { gateTree, gitTreeView, treeAtCall, TREE_VIEW_CAP_BYTES } from '../../src/git/tree-view.ts';
+import { CAT_FILE_BATCH_BYTES, gateTree, gitTreeView, treeAtCall, TREE_VIEW_CAP_BYTES } from '../../src/git/tree-view.ts';
 import { GitSnapshots } from '../../src/git/snapshots.ts';
 import { GitWorktrees } from '../../src/git/worktrees.ts';
-import { DEPTH_CONFIG, type GitEnv } from '../../src/git/run.ts';
+import { DEPTH_CONFIG, git, type GitEnv } from '../../src/git/run.ts';
 import { ensureGitconfig, gitEnv } from '../../src/git/env.ts';
 import { paths, type Paths } from '../../src/daemon/paths.ts';
 import { createCitationValidator } from '../../src/policy/citations.ts';
@@ -560,3 +560,47 @@ describe('T13: a pinned rev that is gone (G272)', { timeout: 60_000 }, () => {
     assert.doesNotMatch(m, /rev gone/);
   });
 });
+
+// ---- 7a implementation review --------------------------------------------------------------------------
+
+describe('7a review: large output, exact names', { timeout: 300_000 }, () => {
+  it('blob contents are read in batches of at most CAT_FILE_BATCH_BYTES by listed size, never one string', async () => {
+    assert.ok(CAT_FILE_BATCH_BYTES <= 64 * 1024 * 1024, `CAT_FILE_BATCH_BYTES ${CAT_FILE_BATCH_BYTES}`);
+    const size = 16 * 1024 * 1024;
+    const files: Record<string, Buffer> = {};
+    for (let i = 0; i < 5; i++) {
+      const b = Buffer.alloc(size, 'a\n');
+      b.write(String(i).padStart(8, '0'), 0);   // distinct blobs
+      files[`big/${i}.txt`] = b;
+    }
+    const r = repo(files);
+    const shim = gitShim(r.root);
+    try {
+      const e = r.e();
+      shim.arm();
+      const v = await gitTreeView(e, r.head);
+      const cmds = throughGit(shim.disarm(), e);
+      const batches = cmds.filter((c) => c.startsWith('cat-file --batch')).length;
+      assert.ok(batches >= Math.ceil((5 * size) / CAT_FILE_BATCH_BYTES), `${batches} batches for ${5 * size} bytes: ${cmds.join(' | ')}`);
+      for (let i = 0; i < 5; i++) assert.equal(v.lineCount(`big/${i}.txt`), countLines(files[`big/${i}.txt`]!), `big/${i}.txt`);
+    } finally {
+      shim.restore();
+    }
+  });
+
+  it('git() with bytesOnly leaves stdout undecoded and the bytes exact', async () => {
+    const body = Buffer.from([0xff, 0xfe, 0x00, 0x0a, 0x41]);
+    const r = repo({ 'bin.dat': body });
+    const out = await git(r.e(), ['cat-file', 'blob', gitBlob(r, r.head, 'bin.dat')], { bytesOnly: true });
+    assert.equal(out.stdout, '');
+    assert.deepEqual(out.bytes, body);
+  });
+
+  it('a name that starts with a byte order mark is found by its exact name', async () => {
+    const r = repo({ '\uFEFFbom.txt': 'b\n', 'bom.txt': 'plain\n' });
+    const v = await gitTreeView(r.e(), r.head);
+    assert.equal(v.blob('\uFEFFbom.txt'), blobId(Buffer.from('b\n')));
+    assert.equal(v.blob('bom.txt'), blobId(Buffer.from('plain\n')));
+  });
+});
+
