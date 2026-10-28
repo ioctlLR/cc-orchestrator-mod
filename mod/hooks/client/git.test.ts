@@ -6,8 +6,10 @@
 // and answer() are used, with F1's reply shape from fleetd/src/wakes/queue.ts and its strict body
 // from fleetd/src/socket/handlers/wakes.ts). git is the fake below: a small stateful repo answering
 // `$.process.run` beneath the plugin, which records every argv and fails the test on any command
-// outside the table in H1. The end-to-end test against real repos and `fleet project add`
-// (test/integration/mod-git.int.test.ts) waits on STEP-2-PLAN 2a and is not here.
+// outside the table in H1. The end-to-end test against real git, a fleetd-made clone, the real
+// `git-remote-fleet` and fleetd's own socket server is test/integration/mod-git.int.test.ts (a
+// node:test file at the repo root: fleetd's server needs Node, zod and node:sqlite, which this
+// kit's environment has not).
 //
 // Sources: DESIGN §2b "The owner pushes; `fleet` never reads the owner's tree" (on create_task the
 // client mod runs `git push fleet <base>` from the checkout) and the 2026-10-20 ruling there
@@ -119,11 +121,40 @@
 //      git-root probe `git [-C <dir>] rev-parse --show-toplevel` (4d's startMode, K1, at every
 //      session start), answered with the checkout and recorded nowhere. Also in every test: no
 //      fleet tool call reaches the world's fallback tool.call hook (the plugin's own hook answered
-//      every one; a rejecting pushBeforeAssign would skip it, seam 2).
+//      every one; a rejecting pushBeforeAssign would skip it, seam 2). And in every test: an `env`
+//      given to any host command names only FLEET_SOCKET and PATH, FLEET_SOCKET the socket option
+//      (N1–N3 say when each is required).
 //
-// Not pinned: the answer's wording beyond A3/A5; whether the mod re-pushes after A4's fast-forward;
-// head on dirty and diverged; env and timeouts; a fleet_assign naming another project than the
-// attachment's, and an ff request for one (G120).
+// G153 (2a rework f4ec19f, DESIGN §2b "Git through fleetd"): the checkout's `fleet` remote is
+// `fleet::<key>`, so `git push fleet` and `git fetch fleet` run `git-remote-fleet`, which finds
+// fleetd by FLEET_SOCKET, else the fleet user's default socket (fleetd/src/cli/socket-client.ts).
+// A dev fleetd's socket is not the default, so the mod sets it from its own `socket` option.
+// `$.process.run`'s `env` is "set over the host process's own environment", so naming only these
+// variables leaves the rest of the person's environment as it is.
+//  N1  every push and every `fetch fleet` (the push path's, A4, and an ff request's, F1) is run
+//      with `init.env.FLEET_SOCKET` exactly the `socket` option (not a constant: two sockets).
+//  N2  with the `helper` option unset or empty (the default; production, where
+//      REMOTE-HELPER-2026-10-20.md "The helper" has `git-remote-fleet` "installed beside `fleet` in
+//      the release (DESIGN §2b Deploy) and on the owner's PATH"), `init.env` is exactly
+//      `{ FLEET_SOCKET }`: PATH is the host's, untouched. fleetd's answers never change that: an
+//      attach reply carrying a helper or path field leaves the env exactly `{ FLEET_SOCKET }` (the
+//      mod never takes a program's location from fleetd, G133's class).
+//  N3  G160 (ruled; not yet in plugin.json): a userConfig option `helper`, the absolute directory
+//      holding `git-remote-fleet` (a dev checkout's `<repo>/fleetd/bin`), is put first on git's
+//      PATH for push and fetch: `init.env` is exactly `{ FLEET_SOCKET, PATH: <helper>:<host PATH> }`,
+//      the host PATH read with `$.env.get('PATH')`; with no host PATH, `<helper>:/usr/bin:/bin`
+//      (fleetd/src/cli/fleet.ts's fallback), never `<helper>:` nor `undefined`. The option mirrors
+//      `fleet project add`'s own push (fleet.ts: the shim's dir first on PATH, FLEET_SOCKET set).
+//      The other commands' env is not pinned.
+//  N4  G160's validation: a `helper` that is not absolute, or holds a `:` or a control character
+//      (a newline included), refuses the push before create_task (no create_task; the answer names
+//      the `helper` option) and the ff request's fast-forward (nothing reported, and the person is
+//      told naming the option); in both no git command runs at all (git's root probe aside, H1).
+//
+// Not pinned: the answer's wording beyond A3/A5 and N4; whether the mod re-pushes after A4's
+// fast-forward; head on dirty and diverged; timeouts; the env of commands other than push and fetch;
+// how often N4's toast repeats; a fleet_assign naming another project than the attachment's, and an
+// ff request for one (G120).
 import { test, expect, describe, mock, type Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { fakeFleetd, recordState, ok, type FakeFleetd, type StateLog } from './fixtures/fake-fleetd.ts'
@@ -139,6 +170,13 @@ const LINKED = '/home/owner/src/proj-main'
 const FLEET_URL = '/home/fleet/projects/local/owner/proj'
 const START = { cwd: CWD, surface: 'terminal', isInteractive: true } as const
 const CHAT = { role: 'client', socket: SOCK } as const
+/** A dev fleetd's socket: not the fleet user's default, which the helper would find by itself. */
+const DEV_SOCK = '/home/owner/.cache/fleet/dev/run/fleetd.sock'
+/** The host's PATH, as `$.env.get('PATH')` answers it. */
+const HOST_PATH = '/home/owner/.local/bin:/usr/local/bin:/usr/bin:/bin'
+/** N3's `helper` option (G160): a dev checkout's shim dir. */
+const HELPER_DIR = '/home/owner/src/cc-orchestrator-mod/fleetd/bin'
+const SOCKETS = [SOCK, DEV_SOCK]
 const INTERVAL = 5_000
 const TEN_MINUTES = 600_000
 
@@ -175,7 +213,7 @@ type RepoSpec = {
   /** $.process.run rejects (git cannot start). */
   noGit?: boolean
 }
-type Run = { argv: readonly string[]; init: { cwd?: string; timeoutMs?: number } | undefined; exitCode: number; stdout: string }
+type Run = { argv: readonly string[]; init: { cwd?: string; timeoutMs?: number; env?: Record<string, string> } | undefined; exitCode: number; stdout: string }
 type Git = {
   heads: Record<string, string>
   fleet: Record<string, string>
@@ -368,10 +406,11 @@ type World = {
 
 type Reply = { project?: string | null; project_target?: string | null }
 
-function world($: Engine, on: On, spec: RepoSpec, reply: Reply = { project: PROJECT, project_target: 'main' }): World {
+function world($: Engine, on: On, spec: RepoSpec, reply: Reply = { project: PROJECT, project_target: 'main' },
+  host: Record<string, string> = { PATH: HOST_PATH }): World {
   const clock = mock.clock(on, { now: 1_000_000 })
   mock.store(on)
-  mock.env(on, {})
+  mock.env(on, host)
   const state = recordState(on)
   const log: string[] = []
   const told: string[] = []
@@ -440,8 +479,17 @@ function hygiene(w: World): void {
   for (const r of w.git.runs) {
     expect(r.argv[0]).toBe('git')
     expect(r.argv[1]).toBe('-C')
+    // N1–N3: an env names only FLEET_SOCKET and PATH, and FLEET_SOCKET is a socket option.
+    const env = r.init?.env
+    if (env !== undefined) {
+      for (const k of Object.keys(env)) expect(['FLEET_SOCKET', 'PATH']).toContain(k)
+      if ('FLEET_SOCKET' in env) expect(SOCKETS).toContain(env.FLEET_SOCKET)
+    }
   }
 }
+
+/** The push and `fetch fleet` runs: the commands that reach fleetd through the helper (G153). */
+const throughHelper = (w: World) => w.git.runs.filter(r => r.argv[3] === 'push' || (r.argv[3] === 'fetch' && r.argv[4] === 'fleet'))
 
 /** The push path's -C: the cwd, or the git root show-toplevel answers (G120). */
 const PUSH_DIRS = [CWD, CHECKOUT]
@@ -933,4 +981,140 @@ describe('failures move nothing (F8; G119)', () => {
     expect(w.git.heads).toEqual({ main: A, feature: A, release: G })
     hygiene(w)
   })
+})
+
+describe('push and fetch reach fleetd through git-remote-fleet (N1–N4; G153, G160)', () => {
+  const only = (sock: string) => ({ FLEET_SOCKET: sock })
+  const withHelper = (sock: string) => ({ FLEET_SOCKET: sock, PATH: `${HELPER_DIR}:${HOST_PATH}` })
+
+  test('N1, N2: the push before create_task carries FLEET_SOCKET = the socket option, and nothing else', { options: CHAT }, async ($, on) => {
+    const w = world($, on, { heads: { main: B }, fleet: { main: A }, worktrees: onMain() })
+    await w.start()
+    await w.assign()
+    const runs = throughHelper(w)
+    expect(runs.map(r => r.argv[3])).toEqual(['push'])
+    expect(runs[0]!.init?.env).toEqual(only(SOCK))
+    expect(w.fleetd.of('create_task')).toHaveLength(1)
+    hygiene(w)
+  })
+
+  test('N1: a dev fleetd’s socket (not the default) is the one set, on the push and on the fast-forward’s fetch', { options: { role: 'client', socket: DEV_SOCK } }, async ($, on) => {
+    const w = world($, on, { heads: { main: A }, fleet: { main: F }, tracking: { main: A }, worktrees: onMain() })
+    await w.start()
+    await w.assign()
+    const runs = throughHelper(w)
+    expect(runs.map(r => r.argv[3])).toContain('push')
+    expect(runs.map(r => r.argv[3])).toContain('fetch')
+    for (const r of runs) expect(r.init?.env).toEqual(only(DEV_SOCK))
+    expect(w.git.heads.main).toBe(F)
+    expect(w.fleetd.of('create_task')).toHaveLength(1)
+    hygiene(w)
+  })
+
+  test('N1, N2: an ff request’s fetch carries FLEET_SOCKET, and nothing else', { options: CHAT }, async ($, on) => {
+    const w = world($, on, { heads: { main: A }, fleet: { main: F }, worktrees: onMain() })
+    await w.start()
+    const done = await deliverFf(w, ffReq(61))
+    expect(done).toEqual([{ id: 61, outcome: 'ff', head: F }])
+    const runs = throughHelper(w)
+    expect(runs.map(r => r.argv[3])).toEqual(['fetch'])
+    expect(runs[0]!.init?.env).toEqual(only(SOCK))
+    hygiene(w)
+  })
+
+  // N3 and N4 are G160's: these rows fail until plugin.json has the `helper` option and git.ts reads it.
+  test('N3 (G160): the helper option goes first on the push’s and the fetch’s PATH, before the host’s', { options: { ...CHAT, helper: HELPER_DIR } }, async ($, on) => {
+    const w = world($, on, { heads: { main: A }, fleet: { main: F }, tracking: { main: A }, worktrees: onMain() })
+    await w.start()
+    await w.assign()
+    const runs = throughHelper(w)
+    expect(runs.map(r => r.argv[3])).toContain('push')
+    expect(runs.map(r => r.argv[3])).toContain('fetch')
+    for (const r of runs) expect(r.init?.env).toEqual(withHelper(SOCK))
+    expect(w.fleetd.of('create_task')).toHaveLength(1)
+    hygiene(w)
+  })
+
+  test('N3 (G160): and on an ff request’s fetch', { options: { role: 'client', socket: DEV_SOCK, helper: HELPER_DIR } }, async ($, on) => {
+    const w = world($, on, { heads: { main: A }, fleet: { main: F }, worktrees: onMain() })
+    await w.start()
+    const done = await deliverFf(w, ffReq(62))
+    expect(done).toEqual([{ id: 62, outcome: 'ff', head: F }])
+    const runs = throughHelper(w)
+    expect(runs.map(r => r.argv[3])).toEqual(['fetch'])
+    expect(runs[0]!.init?.env).toEqual(withHelper(DEV_SOCK))
+    hygiene(w)
+  })
+
+  test('N3 (G160): with no host PATH, the helper is followed by /usr/bin:/bin (fleet.ts’s fallback)', { options: { ...CHAT, helper: HELPER_DIR } }, async ($, on) => {
+    const w = world($, on, { heads: { main: A }, fleet: { main: F }, tracking: { main: A }, worktrees: onMain() },
+      { project: PROJECT, project_target: 'main' }, {})
+    await w.start()
+    await w.assign()
+    const runs = throughHelper(w)
+    expect(runs.map(r => r.argv[3])).toContain('push')
+    expect(runs.map(r => r.argv[3])).toContain('fetch')
+    for (const r of runs) expect(r.init?.env).toEqual({ FLEET_SOCKET: SOCK, PATH: `${HELPER_DIR}:/usr/bin:/bin` })
+    expect(w.fleetd.of('create_task')).toHaveLength(1)
+    hygiene(w)
+  })
+
+  test('N2: an empty helper option leaves PATH alone, on the push and the fetch', { options: { ...CHAT, helper: '' } }, async ($, on) => {
+    const w = world($, on, { heads: { main: A }, fleet: { main: F }, tracking: { main: A }, worktrees: onMain() })
+    await w.start()
+    await w.assign()
+    const runs = throughHelper(w)
+    expect(runs.map(r => r.argv[3])).toContain('fetch')
+    for (const r of runs) expect(r.init?.env).toEqual(only(SOCK))
+    hygiene(w)
+  })
+
+  test('N2: an attach reply naming a helper or a path changes nothing: the push’s env stays exactly FLEET_SOCKET', { options: CHAT }, async ($, on) => {
+    const planted = '/home/fleet/planted/bin'
+    const reply = { project: PROJECT, project_target: 'main', helper: planted, helper_path: planted, helper_dir: planted, path: planted, PATH: planted } as Reply
+    const w = world($, on, { heads: { main: A }, fleet: { main: F }, tracking: { main: A }, worktrees: onMain() }, reply)
+    await w.start()
+    await w.assign()
+    const runs = throughHelper(w)
+    expect(runs.map(r => r.argv[3])).toContain('push')
+    expect(runs.map(r => r.argv[3])).toContain('fetch')
+    for (const r of runs) expect(r.init?.env).toEqual(only(SOCK))
+    hygiene(w)
+  })
+
+  // N4: G160's validation of the option, one row per refused shape, on both paths.
+  const BAD_HELPERS: readonly [string, string][] = [
+    ['not absolute', 'fleetd/bin'],
+    ['holding a colon', '/opt/fleet/bin:/tmp/x'],
+    ['holding a newline', '/opt/fleet\nbin'],
+    ['holding a tab', '/opt/fleet\tbin'],
+    ['holding an escape', '/opt/fleet\u001bbin'],
+    ['holding a NUL', '/opt/fleet\u0000bin'],
+    ['holding a DEL', '/opt/fleet\u007fbin'],
+  ]
+  for (const [shape, helper] of BAD_HELPERS) {
+    test(`N4 (G160): a helper ${shape}: the push is refused naming the option, no git runs, nothing is created`, { options: { ...CHAT, helper } }, async ($, on) => {
+      const w = world($, on, { heads: { main: B }, fleet: { main: A }, worktrees: onMain() })
+      await w.start()
+      const { text } = await w.assign()
+      expect(w.git.runs).toEqual([])
+      expect(w.fleetd.of('create_task')).toHaveLength(0)
+      expect(text).toContain('helper')
+      expect(text).not.toContain('42')
+      expect(w.git.fleet.main).toBe(A)
+      hygiene(w)
+    })
+
+    test(`N4 (G160): a helper ${shape}: an ff request runs no git, reports nothing, and the person is told naming the option`, { options: { ...CHAT, helper } }, async ($, on) => {
+      const w = world($, on, { heads: { main: A }, fleet: { main: F }, worktrees: onMain() })
+      await w.start()
+      const toldBefore = w.told.length
+      const done = await deliverFf(w, ffReq(63))
+      expect(done.map(e => e.id)).not.toContain(63)
+      expect(w.git.runs).toEqual([])
+      expect(w.git.heads.main).toBe(A)
+      expect(w.told.slice(toldBefore).some(t => t.includes('helper'))).toBe(true)
+      hygiene(w)
+    })
+  }
 })
