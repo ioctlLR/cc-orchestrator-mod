@@ -11,7 +11,7 @@ Human section checked: 2026-10-20 20:47 -05:00
 - **Proposal:** the checkout's `fleet` remote becomes `fleet::<project key>`. Git hands the transfer to `git-remote-fleet`, a small program shipped with the CLI. It asks fleetd over its socket to run the server half as `fleet` and streams the bytes both ways. The owner's git only ever runs in the owner's own checkout.
 - **What it buys:** the clones become `fleet`-only (no group write, no setgid, no `safe.directory`). fleetd decides per account who may fetch or push what, and it enforces no-force-push itself. G127, G129 and G134 go away, G98's allowlist shrinks, and the same streaming call may carry big parcels (G104).
 - **What it costs:** a small helper program, a streaming call in fleetd's socket, and 2a reworked as a fleetd call (most of its checks move to fleetd's side). Fetching fleet's work needs fleetd up; `sudo -u fleet git` stays the emergency way in.
-- **Needs you:** rule on the proposal (the decisions are below). A short spike comes first and needs nothing from you; the `fleet` user (already in your queue) is needed only for its last check.
+- **Spike:** S1–S4 passed 2026-10-27 (SPIKE.md §13); S5 waits on the `fleet` user. Built as 2a's rework (f4ec19f). Decision 5 is still yours (recommended yes, BUILD-STATUS).
 
 ### How a push and a fetch go
 

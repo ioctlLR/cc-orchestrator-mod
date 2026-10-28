@@ -2,8 +2,8 @@
 
 ## For humans
 
-What changed: 2026-10-28 (late). Step 2's local half is built and its exit run passes: an assigned card goes through tests, a send-back, a second attempt and the judge to a gate commit on a real repo, with real pi against a scripted router, under a dev fleetd. What is left of step 2 needs you: the Anthropic half (`claude setup-token`) and the `fleet` user. Decisions for you are listed below.
-Human section checked: 2026-10-28 07:46 -05:00
+What changed: 2026-10-28 08:40 -05:00. Step 2's local half is built and its exit run passes: an assigned card goes through tests, a send-back, a second attempt and the judge to a gate commit on a real repo, with real pi against a scripted router, under a dev fleetd. What is left of step 2 needs you: the Anthropic half (`claude setup-token`) and the `fleet` user. Decisions for you are listed below.
+Human section checked: 2026-10-28 08:40 -05:00
 
 **Read this first**
 
@@ -88,7 +88,7 @@ STEP-2-PLAN.md §3 0f has the detail. Building uses the stopgaps the plan names.
 
 ## Agent detail
 
-### Handoff (2026-10-28, late): read this first
+### Handoff (2026-10-28 08:40 -05:00): read this first
 
 Step 2's owner-free work is done (9416f1f). Next, all needing the owner or a ruling: the Anthropic half (item 4, after `setup-token` and the A-S checks), S5 and step 7 (the `fleet` user), the live exit run (a model load on the shared GPU), the follow-ups G422 (wire resync), G423 (bootstrap asks and downloads) and the engine routes G241/G334/G370, and the owner decisions in the human section. The run's history, the agent ids and what remains to record are in the notes file `~/.config/Claude/side-session-notes/local_889b3f1d-4890-4c8c-9498-865bcee7f8b4/handoff-2026-10-28.md`. The 2026-10-20 handoff below still holds for the process and lessons. New lessons: give each agent its own scratchpad subdir (two prototypes collided); several items share `src/store/attempts.ts`, `src/esa/backend.ts` and `main.ts`, so serialize their implementations and commit by path; the orchestrator's rulings during test reviews are recorded beside each G-item.
 

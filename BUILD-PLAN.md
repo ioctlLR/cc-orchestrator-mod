@@ -2,8 +2,8 @@
 
 ## For humans
 
-What changed: 2026-10-28 (late): step 4 is complete; step 2's local half is built and its exit run passes. What is left of step 2 is the Anthropic half, which needs your `setup-token`. Progress and rulings: BUILD-STATUS.md.
-Human section checked: 2026-10-28 07:46 -05:00
+What changed: 2026-10-28 08:40 -05:00: step 4 is complete; step 2's local half is built and its exit run passes. What is left of step 2 is the Anthropic half, which needs your `setup-token`. Progress and rulings: BUILD-STATUS.md.
+Human section checked: 2026-10-28 08:40 -05:00
 
 **Read this first**
 
