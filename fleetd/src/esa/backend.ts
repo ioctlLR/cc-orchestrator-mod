@@ -24,18 +24,39 @@
 // which would apply it to the task's next attempt.
 //
 // Event handling is synchronous (recordResult in tool_result order); only engine.handle is async, and its promise
-// is never awaited here. Endings come from 'job' snapshots in a terminal state (done, failed, cancelled, stopped),
-// once per job however often the snapshot repeats: endingToEvent's event to the engine, and an error of class router
-// or auth reported to the monitor. The backend never ends an attempts row (the engine does, or 5a replaces it, G29)
-// and never drops the gate's streak (the engine's onAttemptEnded does).
+// is never awaited here. Endings come from 'job' snapshots in a terminal state (done, failed, cancelled, stopped)
+// that carry the result, once per job however often the snapshot repeats: endingToEvent's event to the engine, and
+// an error of class router or auth reported to the monitor. The backend never ends an attempts row (the engine
+// does, or 5a replaces it, G29) and never drops the gate's streak (the engine's onAttemptEnded does).
+//
+// G202 (5a; amends 1c, which assumed ESA always sets the result first): ESA's end() emits the stopped or cancelled
+// state before it tears down and sets the result, so a stopped or cancelled snapshot with no result is not the
+// ending; the one carrying the result is. If that never comes (end()'s teardown threw), the handle ends by the
+// state RESULT_WAIT_MS after the result-less one. A done or failed snapshot always follows its result.
+//
+// 5a (the rules are in the header of test/esa/replace.test.ts):
+//   - A harness question (R15, G39; G1): fleetd answers 'cancel' itself, never from inside ESA's emit, at each
+//     snapshot of that question until ESA says 'answered' (G203: its first snapshots precede the waiter); no park,
+//     no person. The cancel ending that follows is attempt-failed 'harness' with its handoff (G2).
+//   - A router or auth ending writes its handoff to the attempts row, which stays running (O1). C1 (G96): with
+//     monitor.canLaunch() true as read before the report, a router ending counts against its attempts row across
+//     its replacement jobs; the ROUTER_ENDINGS_CAP-th is attempt-failed 'harness' instead of an outage. The count
+//     is in memory (a restart starts it again).
+//   - A replacement clears the row's handoff at its job's first tool_result or text (it has been handed on); a
+//     replacement that ends or is stopped before that hands on the note it carried, not ESA's fallback over an idle
+//     session. The C1 count is dropped once the row ends.
+//   - The handle's stop marks the launch stopped (unmarked if esa.stop rejects), so the stale path never stops its
+//     job a second time.
+//   - Every check names the job's own handoff file (<esaState>/jobs/<job>/handoff.md), the one path under ESA's
+//     state dir the gate lets that job write (G204).
 //
 // Citations (G181): the gate's pinned groups are kept per call_id. An ending or a question carries those of the
 // call that made it: the last call of that tool whose tool_result succeeded, else the last one allowed; [] when
 // the gate pinned none (never the raw arguments).
 //
-// Decided here where the plan is silent: a terminal snapshot with no result is ended as a harness error (cancel or
-// stop for those states); a harness question (R15) parks nothing and is left to 5a; a non-string answer is sent as
-// its JSON; deliverAnswer with an outbox key replies once per key.
+// Decided here where the plan is silent: a done or failed snapshot with no result is ended as a harness error (and a
+// stopped or cancelled one past RESULT_WAIT_MS as cancel or stop, G202); a harness question (R15) parks nothing; a
+// non-string answer is sent as its JSON; deliverAnswer with an outbox key replies once per key.
 //
 // The recorder (5b, src/esa/events.ts EventRecorder; test/esa/events.test.ts W): begun at launch before the
 // delegate, it is given every event of a bound attempt (replayed early ones included; it writes the sessions rows),
@@ -49,7 +70,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type {
-  Engine, JobError, JobEvent, JobResult, JobSnapshot, JobState, PolicyCall, PolicyVerdict,
+  Engine, JobError, JobEvent, JobResult, JobSnapshot, JobState, PendingQuestion, PolicyCall, PolicyVerdict,
 } from 'external-subagents/core';
 import type { AgentBackend, AttemptHandle, LaunchSpec, WorkerEvent } from '../backends/types.ts';
 import type { FleetConfig } from '../config/types.ts';
@@ -66,8 +87,10 @@ import type { Clock } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import { buildDelegate, jobDirFor } from './delegate-spec.ts';
 import { EventRecorder, type LeaseFact, endingToEvent } from './events.ts';
+import { esaJobDir } from './handoff-file.ts';
 import type { LeasePool } from './leases.ts';
 import { askParentToGroups } from './questions.ts';
+import { ROUTER_ENDINGS_CAP } from './replace.ts';
 
 export interface EsaBackendDeps {
   esa: Engine;
@@ -75,7 +98,7 @@ export interface EsaBackendDeps {
   gate: PolicyGate;
   engine: Pick<TemplateEngine, 'handle'>;
   store: Store;
-  monitor: Pick<RouterMonitor, 'reportJobError'>;
+  monitor: Pick<RouterMonitor, 'reportJobError' | 'canLaunch'>;
   config: () => FleetConfig;
   paths: Paths;
   clock: Clock;
@@ -102,8 +125,16 @@ const PINNED_CALLS = new Set(['fleet_handoff', 'fleet_escalate', 'ask_parent']);
 export const EARLY_CAP = 2000;
 const INTERNAL = 'fleetd could not decide this call; it is denied';
 const STALE = 'this attempt has ended; stop now';
+/** G202: how long a stopped or cancelled snapshot with no result waits for the one carrying it. */
+export const RESULT_WAIT_MS = 60_000;
+/** fleetd's answer to a harness question (G39: ESA already retried pi once). */
+const HARNESS_ANSWER = 'cancel';
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** An attempt failure of class harness, with the ending's handoff when it has one. */
+const failedHarness = (task: TaskRow['id'], handoff: string | undefined): EngineEvent =>
+  (handoff === undefined ? { kind: 'attempt-failed', task, failure: 'harness' } : { kind: 'attempt-failed', task, failure: 'harness', handoff });
 
 type Early = { event: JobEvent } | { snapshot: JobSnapshot };
 
@@ -138,6 +169,14 @@ interface Attempt {
   asked: Set<string>;
   /** Outbox keys already delivered (deliverAnswer is idempotent per key). */
   delivered: Set<number>;
+  /** The handle's stop was called (5a): the stale path does not stop the job again. */
+  stopped: boolean;
+  /** The job's first tool_result or text arrived: a replacement has used the handoff it carried. */
+  progressed: boolean;
+  /** G1: fleetd answered a harness question 'cancel', so a cancel ending is the attempt failure (G2). */
+  harness: { cancelled: boolean; answered: Set<string>; inFlight: boolean; again: boolean };
+  /** G202: the timer that ends the handle when a result-less stopped/cancelled snapshot is not followed up. */
+  resultWait: ReturnType<typeof setTimeout> | undefined;
   handle: AttemptHandle;
 }
 
@@ -153,6 +192,8 @@ export class EsaBackend implements AgentBackend {
   readonly #rec: EventRecorder;
   /** Launches begun in the recorder and not yet ended there. */
   readonly #recording = new Set<Attempt>();
+  /** C1 (G96): router endings while the monitor could launch, per attempts row id, across its replacement jobs. */
+  readonly #routerEndings = new Map<number, number>();
 
   constructor(d: EsaBackendDeps) {
     this.#d = d;
@@ -245,8 +286,17 @@ export class EsaBackend implements AgentBackend {
       hold: async (o) => { await esa.hold(jobOf(), { keepLease: o.keepLease }); },
       release: async () => { await esa.release(jobOf()); },
       stop: async (o) => {
-        const r = await esa.stop(jobOf(), { handoff: o.handoff });
-        return r.handoff === undefined ? {} : { handoff: r.handoff };
+        const job = jobOf();
+        a.stopped = true;
+        let r: Awaited<ReturnType<Engine['stop']>>;
+        try {
+          r = await esa.stop(job, { handoff: o.handoff });
+        } catch (err) {
+          a.stopped = false;   // not stopped: the stale path may still stop it
+          throw err;
+        }
+        const handoff = this.#handoffOf(a, r.handoff);
+        return handoff === undefined ? {} : { handoff };
       },
       reply: async (text) => { await esa.reply(jobOf(), text); },
       cancel: async () => { await esa.cancel(jobOf()); },
@@ -260,6 +310,7 @@ export class EsaBackend implements AgentBackend {
     const a: Attempt = {
       spec, job: undefined, denied: new Map(), pinned: new Map(), made: new Map(), parkedCalls: new Set(),
       questionParked: false, held: false, ended: false, endError: undefined, asked: new Set(), delivered: new Set(),
+      stopped: false, progressed: false, harness: { cancelled: false, answered: new Set(), inFlight: false, again: false }, resultWait: undefined,
       handle,
     };
     return a;
@@ -375,8 +426,10 @@ export class EsaBackend implements AgentBackend {
     a.ended = true;
     if (a.job !== undefined && this.#byJob.get(a.job) === a) this.#byJob.delete(a.job);
     this.#recEnd(a);
+    this.#clearResultWait(a);
+    this.#routerEndings.delete(a.spec.attemptId);   // the row has ended
     log('warn', `esa: ${why}`, { attempt: a.spec.attemptId, task: a.spec.task.id, job: a.job });
-    if (stop && a.job !== undefined) {
+    if (stop && a.job !== undefined && !a.stopped) {
       const job = a.job;
       this.#d.esa.stop(job, { handoff: 'file' })
         .catch((err: unknown) => log('error', 'esa: stopping a stale job failed', { job, err }));
@@ -391,6 +444,7 @@ export class EsaBackend implements AgentBackend {
     return {
       task: s.task.id,
       attempt: s.attemptId,
+      ...(a.job !== undefined ? { handoffFile: path.join(esaJobDir(this.#d.paths.esaState, a.job), 'handoff.md') } : {}),
       ctx: {
         backend: 'esa',
         type: s.type,
@@ -511,6 +565,7 @@ export class EsaBackend implements AgentBackend {
         const denied = a.denied.get(ev.call_id) === true;
         a.denied.delete(ev.call_id);
         if (!ev.is_error && a.pinned.has(ev.call_id)) a.made.set(ev.tool, ev.call_id);
+        this.#progress(a);
         // A stale attempt's in-flight result must not start a new error streak for an ended attempt.
         if (this.#current(a)) this.#d.gate.recordResult(this.#ref(a), { tool: ev.tool, isError: ev.is_error, denied });
         this.#emit({
@@ -521,6 +576,7 @@ export class EsaBackend implements AgentBackend {
       }
       case 'text':
       case 'thinking':
+        if (ev.type === 'text') this.#progress(a);
         this.#emit({ ...base, type: ev.type, delta: ev.delta });
         break;
       case 'model_request':
@@ -566,12 +622,19 @@ export class EsaBackend implements AgentBackend {
       return;
     }
     if (TERMINAL.has(s.state)) {
+      if (s.result === undefined && (s.state === 'stopped' || s.state === 'cancelled')) {
+        this.#awaitResult(a, s);   // G202: ESA's end() sets the result after this snapshot
+        return;
+      }
       this.#end(a, s);
       return;
     }
     if (s.state === 'waiting_input' && s.question !== undefined) {
       const q = s.question;
-      if (q.from === 'harness') return;   // R15: fleetd's reply is 5a's (G39); no park, no engine question
+      if (q.from === 'harness') {   // R15, G39: fleetd answers it; no park, no engine question
+        this.#answerHarness(a, q);
+        return;
+      }
       a.questionParked = true;
       if (a.asked.has(q.id)) return;
       a.asked.add(q.id);
@@ -586,15 +649,155 @@ export class EsaBackend implements AgentBackend {
 
   #end(a: Attempt, s: JobSnapshot): void {
     a.ended = true;
+    this.#clearResultWait(a);
     if (a.job !== undefined && this.#byJob.get(a.job) === a) this.#byJob.delete(a.job);
     this.#recEnd(a);
     const r = s.result ?? this.#noResult(a, s);
     a.endError = r.error;
-    if (r.ended_by === 'error' && (r.error?.class === 'router' || r.error?.class === 'auth')) this.#report(r.error);
+    const task = a.spec.task.id;
+    const handoff = this.#handoffOf(a, r.handoff);
+    if (r.ended_by === 'error' && (r.error?.class === 'router' || r.error?.class === 'auth')) {
+      const ev = this.#outage(a, r.error, handoff);
+      if (ev.kind !== 'outage') this.#routerEndings.delete(a.spec.attemptId);
+      this.#toEngine(a, ev);
+      return;
+    }
+    // G2: the cancel that answered a harness question is the attempt failure, not fleetd's own act.
+    if (r.ended_by === 'cancel' && a.harness.cancelled) {
+      this.#routerEndings.delete(a.spec.attemptId);
+      this.#toEngine(a, failedHarness(task, handoff));
+      return;
+    }
     const tool = 'result_tool' in r ? r.result_tool : undefined;
+    const used: JobResult = handoff === r.handoff || handoff === undefined ? r : { ...r, handoff };
     // Always the pinned groups for a result (never undefined, so endingToEvent never falls back to the raw arguments).
-    const ev = endingToEvent(a.spec.task.id, r, tool === undefined ? undefined : this.#pinnedFor(a, tool));
-    if (ev !== null) this.#toEngine(a, ev);
+    const ev = endingToEvent(task, used, tool === undefined ? undefined : this.#pinnedFor(a, tool));
+    if (ev !== null) {
+      this.#routerEndings.delete(a.spec.attemptId);   // a handoff, an escalation or an attempt failure ends the row
+      this.#toEngine(a, ev);
+    }
+  }
+
+  /**
+   * The job's first sign of work (a tool_result or text): a replacement's carried handoff has been handed on, so the
+   * row's copy is cleared and a later restart builds from this job's transcripts (R1).
+   */
+  #progress(a: Attempt): void {
+    if (a.progressed) return;
+    a.progressed = true;
+    if (a.spec.replacement && this.#current(a)) this.#clearHandoff(a.spec.attemptId, a.spec.handoff);
+  }
+
+  /** A replacement that made no progress hands on the note it carried, not ESA's fallback over an idle session. */
+  #handoffOf(a: Attempt, handoff: string | undefined): string | undefined {
+    return a.spec.replacement && !a.progressed && a.spec.handoff !== undefined ? a.spec.handoff : handoff;
+  }
+
+  /**
+   * A router or auth ending (N5, O1, C1): the monitor told (canLaunch read first: the report can take it down); an
+   * outage with the handoff on the running row, or at the cap of router endings while it could launch, an attempt
+   * failure.
+   */
+  #outage(a: Attempt, err: JobError, handoff: string | undefined): EngineEvent {
+    const id = a.spec.attemptId;
+    let up = false;
+    if (err.class === 'router') {
+      try {
+        up = this.#d.monitor.canLaunch();
+      } catch (e) {
+        log('error', 'esa: canLaunch threw', { err: e });
+      }
+    }
+    this.#report(err);
+    if (up) {
+      const n = (this.#routerEndings.get(id) ?? 0) + 1;
+      if (n >= ROUTER_ENDINGS_CAP) {
+        this.#routerEndings.delete(id);
+        log('warn', 'esa: repeated router endings while the router is up; the attempt fails', { attempt: id, endings: n });
+        return failedHarness(a.spec.task.id, handoff);
+      }
+      this.#routerEndings.set(id, n);
+    }
+    if (handoff !== undefined) this.#setHandoff(id, handoff);
+    return { kind: 'outage', task: a.spec.task.id };
+  }
+
+  #setHandoff(attempt: number, handoff: string): void {
+    try {
+      this.#d.store.attempts.setHandoff(attempt, handoff);
+    } catch (err) {
+      log('error', 'esa: writing the attempt\'s handoff failed', { attempt, err });
+    }
+  }
+
+  /** Only while the row still holds the handoff this launch carried: an ending replayed at bind may have written a newer one. */
+  #clearHandoff(attempt: number, carried: string | undefined): void {
+    try {
+      const cur = this.#d.store.attempts.get(attempt)?.handoff;
+      if (cur === null || cur === undefined || cur !== carried) return;
+      this.#d.store.attempts.setHandoff(attempt, null);
+    } catch (err) {
+      log('error', 'esa: clearing the attempt\'s handoff failed', { attempt, err });
+    }
+  }
+
+  /** G202: wait for the snapshot carrying the result; past RESULT_WAIT_MS end by this one's state. */
+  #awaitResult(a: Attempt, s: JobSnapshot): void {
+    if (a.resultWait !== undefined) return;
+    const t = setTimeout(() => {
+      a.resultWait = undefined;
+      if (a.ended) return;
+      log('warn', 'esa: no result followed a terminal snapshot; ending by its state', { attempt: a.spec.attemptId, job: s.id, state: s.state });
+      try {
+        if (this.#current(a)) this.#end(a, s);
+        else this.#retire(a, `a ${s.state} job whose attempt has ended`, false);
+      } catch (err) {
+        log('error', 'esa: ending a job by its state failed', { attempt: a.spec.attemptId, job: s.id, err });
+      }
+    }, RESULT_WAIT_MS);
+    t.unref?.();
+    a.resultWait = t;
+  }
+
+  #clearResultWait(a: Attempt): void {
+    if (a.resultWait === undefined) return;
+    clearTimeout(a.resultWait);
+    a.resultWait = undefined;
+  }
+
+  /**
+   * G1 (G203): answer the harness question 'cancel', outside ESA's emit, at each of its snapshots until ESA says it
+   * was answered (before askHarness sets its waiter a reply comes back 'queued'). One reply in flight at a time; a
+   * snapshot meanwhile sends one more if that reply was not the answer.
+   */
+  #answerHarness(a: Attempt, q: PendingQuestion): void {
+    const h = a.harness;
+    h.cancelled = true;
+    if (h.answered.has(q.id)) return;
+    if (h.inFlight) {
+      h.again = true;
+      return;
+    }
+    const job = a.job;
+    if (job === undefined) return;
+    h.inFlight = true;
+    h.again = false;
+    const send = async (): Promise<void> => {
+      let answered = false;
+      try {
+        const r = await this.#d.esa.reply(job, HARNESS_ANSWER);
+        answered = r.status === 'answered';
+      } catch (err) {
+        log('warn', 'esa: answering a harness question failed', { attempt: a.spec.attemptId, job, question: q.id, err });
+      }
+      h.inFlight = false;
+      if (answered) {
+        h.answered.add(q.id);
+        return;
+      }
+      if (h.again && !a.ended) this.#answerHarness(a, q);
+    };
+    setImmediate(() => { void send(); });
   }
 
   /** The launch is over: the recorder ends the attempt, or only this launch's job while another launch of it lives. */
@@ -609,7 +812,10 @@ export class EsaBackend implements AgentBackend {
     this.#rec.end(a.spec.attemptId, now);
   }
 
-  /** A terminal snapshot that carries no result (ESA always sets one first): ended by its state. */
+  /**
+   * A terminal snapshot that carries no result, ended by its state: a done or failed one (ESA sets the result
+   * first for those), or a stopped or cancelled one whose result never followed (G202, RESULT_WAIT_MS).
+   */
   #noResult(a: Attempt, s: JobSnapshot): JobResult {
     log('warn', 'esa: a terminal snapshot with no result', { attempt: a.spec.attemptId, job: s.id, state: s.state });
     const base = { job: s.id, kind: s.kind, sessions: s.session };

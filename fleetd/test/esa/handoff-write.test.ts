@@ -15,8 +15,10 @@
 //      files, a handoff.md anywhere else under the state dir, and another job's handoff file (another live attempt's,
 //      also when named through `..`) stay denied.
 //
-// Left open: reads under the ESA state dir (still the read rule's: denied); a symlink planted at handoff.md (the job dir
-// is ESA's and not bound into the sandbox; the gate's realpath check applies as for any write).
+// Left open: reads under the ESA state dir (still the read rule's: denied); a link planted at handoff.md. The job dir
+// is bound writable into the job's sandbox (ESA job.ts:1010, R8), so the worker's bash can plant one: the gate
+// compares the call's resolved path with the dir's resolution joined with `handoff.md` (a symlink resolves elsewhere)
+// and refuses a handoff.md with more than one hard link.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';

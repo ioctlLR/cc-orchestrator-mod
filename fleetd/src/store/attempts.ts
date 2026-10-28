@@ -154,6 +154,14 @@ export class AttemptRepo {
     });
   }
 
+  /**
+   * The handoff on the row, whatever its state (5a: a stop's handoff lands on a row the engine may have ended
+   * already; an outage's on a running row; a replacement launch clears it with null).
+   */
+  setHandoff(id: number, handoff: unknown): void {
+    this.store.db.prepare('UPDATE attempts SET handoff = ? WHERE id = ?').run(toJson(handoff), id);
+  }
+
   /** Attempts of the task in state 'failed' only (parks, replacement sessions, cancels and done do not count). */
   failedCount(task: TaskId): number {
     const r = row(this.store.db, "SELECT COUNT(*) AS c FROM attempts WHERE task = ? AND state = 'failed'", task);

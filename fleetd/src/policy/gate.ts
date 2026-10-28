@@ -15,9 +15,14 @@
 // commits is the call forgotten, unparked and resolved. If the tx throws, the call still settles,
 // as a deny, and its ask is withdrawn; approve and deny then rethrow, the abort listener never does.
 //
+// G204 (5a, W1 in test/esa/handoff-write.test.ts): before the evaluator, a write or edit of exactly the ref's
+// handoffFile (an ESA job's own <esaState>/jobs/<job>/handoff.md) is allowed with no ask, stopping or not.
+//
 // The streak lives in memory per attempts row; whoever ends an attempt calls attemptEnded(attempt)
 // to drop it. The gate starts no timers (sweep is driven by the daemon) and never writes tasks.state.
 
+import { lstatSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import type { FleetConfig } from '../config/types.ts';
 import type { AccountName, AttemptFailure, CitationGroup, TaskId } from '../domain.ts';
 import type { AskRow, AskScope } from '../store/asks.ts';
@@ -33,6 +38,12 @@ export interface AttemptRef {
   /** The attempts row id (what tool_calls.attempt and asks.attempt hold), not n. */
   attempt: number;
   ctx: CallContext;
+  /**
+   * G204: the calling ESA job's own handoff file (<esaState>/jobs/<job>/handoff.md), which ESA's stop and relay
+   * prompts ask the worker to write. write and edit of exactly that file are allowed; nothing else under ESA's
+   * state dir is (the write rule denies it as outside the worktree and the artifact dir).
+   */
+  handoffFile?: string;
 }
 
 /**
@@ -177,12 +188,41 @@ export class PolicyGate {
   // check's parts.
 
   #check(ref: AttemptRef, call: ToolCall, signal: AbortSignal, callId: string | undefined): Promise<CheckResult> {
+    if (this.#ownHandoffWrite(ref, call)) return Promise.resolve(this.#record(ref, call, callId, { allow: true }));
     const ctx: CallContext = { ...ref.ctx, stopping: ref.ctx.stopping || this.#tripped(ref.attempt) };
     const v = evaluate(call, ctx, this.#approvals(ref));
     if (v.v === 'deny') return Promise.resolve(this.#record(ref, call, callId, { allow: false, reason: v.reason }));
     if (v.v === 'allow') return Promise.resolve(this.#record(ref, call, callId, this.#resultTool(ref, call)));
     if (signal.aborted) return Promise.resolve(this.#record(ref, call, callId, { allow: false, reason: ABORTED_BEFORE }, 'withdrawn'));
     return this.#hold(ref, call, callId, v, signal);
+  }
+
+  /**
+   * G204: a write or edit of exactly the job's own handoff file, by a type that has that tool and may write. Checked
+   * before the evaluator, so it holds while the attempt is stopping too: the note is what a stop asks for (§4 Loop
+   * detection). The path must be absolute and resolve (ctx.realpath) to the file's dir's resolution joined with its
+   * name, so a link planted at handoff.md (the job dir is bound writable into ESA's sandbox) resolves elsewhere and
+   * is not allowed through, nor a handoff.md with more than one hard link; anything else, a resolution failure
+   * included, goes to the evaluator.
+   */
+  #ownHandoffWrite(ref: AttemptRef, call: ToolCall): boolean {
+    const file = ref.handoffFile;
+    if (file === undefined || (call.tool !== 'write' && call.tool !== 'edit')) return false;
+    const { ctx } = ref;
+    if (ctx.backend !== 'esa' || ctx.readOnly || !ctx.type.tools.includes(call.tool)) return false;
+    const p = call.input.path;
+    if (typeof p !== 'string' || !p.startsWith('/') || p.includes('\0')) return false;
+    try {
+      const own = join(ctx.realpath(dirname(file)), basename(file));
+      if (ctx.realpath(p) !== own) return false;
+      // A hard link planted at handoff.md would let the write reach another file: refused.
+      try {
+        if (lstatSync(own).nlink > 1) return false;
+      } catch { /* not there yet: written fresh */ }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Type grants (read per call, so a revoke is at once) and this task's and attempt's approvals; ref is the one source of ids. */

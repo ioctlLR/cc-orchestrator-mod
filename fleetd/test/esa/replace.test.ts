@@ -62,6 +62,13 @@
 //      attempt used (queued, failed_attempts unchanged, the row still running, no second row); returns those tasks.
 //      With no session ever started the row keeps no handoff and the task is still requeued. A replacement launch
 //      clears the row's handoff (it has been handed on), so a later restart builds from the newest job's transcripts.
+//   P1 (implementation review item 1) A replacement clears the row's handoff at its job's first tool_result or text,
+//      not when its delegate returns; a replacement that ends (or is stopped) before any progress hands on the note
+//      it carried, not ESA's fallback over its idle session: an outage leaves the carried note on the row, an attempt
+//      failure carries it, and a restart keeps it.
+//   K1 (review item 3) A stop whose esa.stop rejects leaves the job unstopped: the stale path stops it later, and a
+//      later stopAttempt asks again.
+//   H2 (review item 4) A transcript over TRANSCRIPT_MAX_BYTES is never read: the one before it is used.
 //   T1 A recorded approval allows one matching call (§6 Replacement): an ask approved once while no live check waits
 //      (a new gate) leaves a replacement approval for (task, attempts row, tool, normalised input); the replacement
 //      job's first such call is allowed with no ask (takeReplacement), the next identical call asks again.
@@ -82,7 +89,7 @@ import { pathToFileURL } from 'node:url';
 import {
   ROUTER_ENDINGS_CAP, replaceAfterRestart, replacementFor, stopAttempt, stopMode, workersPort,
 } from '../../src/esa/replace.ts';
-import { RESTART_WHY, esaJobDir, handoffFromJob } from '../../src/esa/handoff-file.ts';
+import { RESTART_WHY, TRANSCRIPT_MAX_BYTES, esaJobDir, handoffFromJob } from '../../src/esa/handoff-file.ts';
 import { EsaBackend } from '../../src/esa/backend.ts';
 import { LeasePool } from '../../src/esa/leases.ts';
 import { createCitationValidator } from '../../src/policy/citations.ts';
@@ -93,7 +100,7 @@ import type { DelegateSpec, ReplyResponse } from 'external-subagents/core';
 import { fsTreeView } from '../helpers/tree-view.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 import { run } from '../templates/harness-4d.ts';
-import { FakeEsaEngine, MODEL, REV, SpyGate, launchTests, plain, rig, settle, type Launched, type Rig } from './backend-rig.ts';
+import { FILE, FakeEsaEngine, MODEL, REV, SpyGate, launchTests, plain, rig, settle, type Launched, type Rig } from './backend-rig.ts';
 
 const GREY = { command: 'npm publish' };
 const ROW_MODEL = 'Qwen3.8-27B';   // S1: the attempts row's model, set apart from the type's profile model   // grey for the basic implementer type (backend.test.ts P3)
@@ -158,6 +165,15 @@ describe('the handoff from a job\'s transcripts (H1)', () => {
     const jj = path.join(esaJobDir(st, 'j-a'), 'job.json');
     fs.writeFileSync(jj, JSON.stringify({ transcripts: [...JSON.parse(fs.readFileSync(jj, 'utf8')).transcripts, third] }));
     assert.equal(await handoffFromJob(st, 'j-a', 'why'), await expected(second, 'why'), 'a missing last one is skipped');
+  });
+
+  it('H2: a transcript over TRANSCRIPT_MAX_BYTES is skipped for the one before it', async () => {
+    const st = tmpDir('fleetd-handoff-');
+    const first = esaJob(st, 'j-big', 'the first session\'s words');
+    const big = esaJob(st, 'j-big', 'the second', 2);
+    fs.appendFileSync(big, `\n${'x'.repeat(TRANSCRIPT_MAX_BYTES)}\n`);
+    assert.ok(fs.statSync(big).size > TRANSCRIPT_MAX_BYTES, 'harness: oversized');
+    assert.equal(await handoffFromJob(st, 'j-big', RESTART_WHY), await expected(first));
   });
 
   it('nothing to read → undefined; paths outside the job\'s sessions dir are never read', async () => {
@@ -225,6 +241,35 @@ describe('stop with a handoff (S1, S2)', () => {
     await settle();
     assert.equal(await stopAttempt({ store: r.h.store, resident: () => true }, l.handle), undefined);
     assert.equal(stops(r.esa).length, 1, 'only the first');
+  });
+
+  it('K1: a stop whose esa.stop rejects: asked again later, and the stale path still stops the job', async () => {
+    const failing = (r: Rig) => {
+      const orig = r.esa.stop.bind(r.esa);
+      r.esa.stop = async (id: string, opts?: { handoff?: 'model' | 'file' }) => {
+        r.esa.calls.push({ m: 'stop', id, opts });
+        throw new Error('stop failed');
+      };
+      return () => { r.esa.stop = orig; };
+    };
+    const r = rig();
+    const l = await launchTests(r);
+    const restore = failing(r);
+    await assert.rejects(stopAttempt({ store: r.h.store, resident: () => true }, l.handle));
+    restore();
+    assert.equal(await stopAttempt({ store: r.h.store, resident: () => true }, l.handle), 'the stop handoff', 'asked again');
+    assert.equal(stops(r.esa).length, 2);
+
+    const r2 = rig();
+    const m = await launchTests(r2);
+    const restore2 = failing(r2);
+    await assert.rejects(stopAttempt({ store: r2.h.store, resident: () => true }, m.handle));
+    restore2();
+    await r2.h.engine.handle({ kind: 'cancel', task: m.cardRoot });   // ends the row; the rig's ports stop nothing
+    await settle();
+    assert.ok(typeof (await r2.esa.run(m.job, 'bash', { command: 'echo still here' })) === 'object', 'harness: a stale call');
+    await settle();
+    assert.equal(stops(r2.esa).length, 2, 'the stale path stopped the job the failed stop left running');
   });
 
   it('S2: stopTask: the task\'s live job stopped once per job and key; nothing without a live job', async () => {
@@ -324,6 +369,25 @@ describe('outage endings and the replacement (O1, O2, C1)', () => {
     });
   }
 
+  it('P1: a replacement with no progress hands on the note it carried, not its idle session\'s fallback', async () => {
+    const r = rig();
+    const l = await launchTests(r);
+    r.esa.end(l.job, 'failed', { ended_by: 'error', error: { class: 'auth', message: 'down' }, handoff: 'h-carried' });
+    await settle();
+    const a = await relaunch(r, l);
+    assert.equal(r.h.store.attempts.get(l.attemptId)?.handoff, 'h-carried', 'not cleared at the delegate\'s return');
+    r.esa.event(a.job, { type: 'session_start', conversation_id: 'c-2' });
+    r.esa.end(a.job, 'failed', { ended_by: 'error', error: { class: 'auth', message: 'down' }, handoff: 'h-idle' });
+    await settle();
+    assert.equal(r.h.store.attempts.get(l.attemptId)?.handoff, 'h-carried', 'an outage leaves the carried note');
+    const b = await relaunch(r, l);
+    assert.equal(b.delegated.handoff, 'h-carried');
+    r.esa.end(b.job, 'failed', { ended_by: 'error', error: { class: 'harness', message: 'pi exited' }, handoff: 'h-idle' });
+    await settle();
+    assert.deepEqual(plain(forTask(r, l.task.id).at(-1)),
+      { kind: 'attempt-failed', task: l.task.id, failure: 'harness', handoff: 'h-carried' }, 'an attempt failure carries it');
+  });
+
   it('O2: replacementFor throws for a task with no running attempt', async () => {
     const r = rig();
     const l = await launchTests(r);
@@ -345,7 +409,10 @@ describe('outage endings and the replacement (O1, O2, C1)', () => {
       const l = await launchTests(r);
       let job = l.job;
       for (let k = 1; k <= ROUTER_ENDINGS_CAP; k++) {
-        if (k > 1) job = (await relaunch(r, l)).job;
+        if (k > 1) {
+          job = (await relaunch(r, l)).job;
+          await r.esa.run(job, 'read', { path: FILE });   // progress: its own ending's handoff counts (review item 1)
+        }
         reported = false;
         r.esa.end(job, 'failed', { ended_by: 'error', error: { class: cls, message: `down ${k}` }, handoff: `h${k}` });
         await settle();
@@ -378,9 +445,12 @@ describe('after a restart (R1, T1)', () => {
     assert.deepEqual([row.state, row.handoff], ['running', want]);
     const t = r.h.store.tasks.get(l.task.id)!;
     assert.deepEqual([t.state, t.failed_attempts], ['queued', 0]);
-    const x = await relaunch(r, l, await restarted(r));
+    const rs = await restarted(r);
+    const x = await relaunch(r, l, rs);
     assert.equal(x.delegated.handoff, want);
     assert.equal(r.h.store.attempts.byTask(l.task.id).length, 1);
+    assert.equal(r.h.store.attempts.get(l.attemptId)?.handoff, want, 'kept until the replacement makes progress');
+    await rs.esa.run(x.job, 'read', { path: FILE });
     assert.equal(r.h.store.attempts.get(l.attemptId)?.handoff, null, 'the replacement launch cleared it');
   });
 
@@ -394,11 +464,25 @@ describe('after a restart (R1, T1)', () => {
     const x = await restarted(r);
     const n = await relaunch(r, l, x);
     x.esa.event(n.job, { type: 'session_start', conversation_id: 'c-2' });
+    await x.esa.run(n.job, 'read', { path: FILE });   // progress: the carried handoff is handed on (review item 1)
     await settle();
     assert.notEqual(n.job, l.job, 'harness: distinct job ids');
     const file = esaJob(r.p.esaState, n.job, 'the replacement job\'s words');
     assert.deepEqual(await replaceAfterRestart({ store: r.h.store, engine: r.h.engine, paths: r.p }), [l.task.id]);
     assert.equal(r.h.store.attempts.get(l.attemptId)?.handoff, await expected(file));
+  });
+
+  it('P1: a restart after a replacement that made no progress keeps the note it carried', async () => {
+    const r = rig();
+    const l = await launchTests(r);
+    r.esa.end(l.job, 'failed', { ended_by: 'error', error: { class: 'auth', message: 'down' }, handoff: 'h-carried' });
+    await settle();
+    const n = await relaunch(r, l);
+    r.esa.event(n.job, { type: 'session_start', conversation_id: 'c-2' });
+    await settle();
+    esaJob(r.p.esaState, n.job, 'nothing done yet');
+    assert.deepEqual(await replaceAfterRestart({ store: r.h.store, engine: r.h.engine, paths: r.p }), [l.task.id]);
+    assert.equal(r.h.store.attempts.get(l.attemptId)?.handoff, 'h-carried');
   });
 
   it('R1: a handoff already on the row wins; with no session ever started the task is still requeued', async () => {
