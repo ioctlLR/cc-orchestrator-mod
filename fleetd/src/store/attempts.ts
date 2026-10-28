@@ -6,6 +6,8 @@
 import type { Store } from './store.ts';
 import { fromBool, fromJson, orNull, toBool, toJson, type Raw, row, rows } from './json.ts';
 import type { AccountName, Outcome, TaskId } from '../domain.ts';
+import { LedgerRepo } from './ledger.ts';
+import { activeMsOf } from '../watch/active-time.ts';
 
 export type AttemptState = 'running' | 'done' | 'failed' | 'cancelled';
 
@@ -139,7 +141,10 @@ export class AttemptRepo {
     return rows(this.store.db, 'SELECT * FROM attempts WHERE task = ? ORDER BY n', task).map(toAttempt);
   }
 
-  /** Record the result, ended_at = now. Throws unless the attempt is running (it ends once). */
+  /**
+   * Record the result, ended_at = now. Throws unless the attempt is running (it ends once). active_ms, unless given,
+   * is the attempt's active time from its ledger rows (7c A5, G325; #activeAtEnd), whatever path ends the row.
+   */
   end(id: number, r: AttemptEnd): void {
     this.store.tx(() => {
       const cur = row(this.store.db, 'SELECT state FROM attempts WHERE id = ?', id);
@@ -149,9 +154,20 @@ export class AttemptRepo {
         'UPDATE attempts SET state = ?, outcome = ?, ended_by = ?, error_class = ?, failure = ?, handoff = ?, active_ms = ?, ended_at = ? WHERE id = ?',
       ).run(
         r.state, r.outcome ?? null, r.ended_by ?? null, r.error_class ?? null,
-        toJson(r.failure), toJson(r.handoff), r.active_ms ?? null, this.store.clock.now(), id,
+        toJson(r.failure), toJson(r.handoff), r.active_ms ?? this.#activeAtEnd(id, this.store.clock.now()), this.store.clock.now(), id,
       );
     });
+    new LedgerRepo(this.store).forgetActive(id);   // the row's running union is no longer needed (G360)
+  }
+
+  /**
+   * The row's active time at its end (7c A5, G325): the union of its ledger's request and tool spans, recomputed from
+   * the rows; a span still open counts up to the end.
+   */
+  #activeAtEnd(id: number, at: number): number {
+    const spans = new LedgerRepo(this.store).forAttempt(id, ['request', 'tool'])
+      .map((r) => (r.ended_at === null ? { ...r, ended_at: Math.max(at, r.started_at) } : r));
+    return activeMsOf(spans);
   }
 
   /**
@@ -235,5 +251,11 @@ export class AttemptRepo {
   /** The attempt's tool calls ordered by seq; input/result parsed, is_error a boolean (false when not given). */
   toolCalls(attempt: number): ToolCallRow[] {
     return rows(this.store.db, 'SELECT * FROM tool_calls WHERE attempt = ? ORDER BY seq', attempt).map(toToolCall);
+  }
+
+  /** The attempt's latest `n` tool calls, oldest first (8c's result); parsed as toolCalls. */
+  toolCallsLatest(attempt: number, n: number): ToolCallRow[] {
+    return rows(this.store.db, 'SELECT * FROM tool_calls WHERE attempt = ? ORDER BY seq DESC LIMIT ?', attempt, n)
+      .map(toToolCall).reverse();
   }
 }

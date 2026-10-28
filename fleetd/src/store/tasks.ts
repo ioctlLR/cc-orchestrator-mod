@@ -14,14 +14,16 @@ export interface TaskRow {
   failed_attempts: number; max_attempts: number; priority: number; worktree: string | null; branch: string | null;
   /** The pipeline root's per-worktree admin dir (G154), beside worktree and branch; null elsewhere. */
   git_dir: string | null;
-  in_artifacts: string[]; out_artifacts: string[]; budget_active_ms: number; created_by: string; handoff: unknown;
+  in_artifacts: string[]; out_artifacts: string[];
+  /** The explicit active-time budget (fleet_assign / create_task active_ms); null when none was given (G326). */
+  budget_active_ms: number | null; created_by: string; handoff: unknown;
   notes: unknown; carry_snapshot: boolean; rollback_to: string | null; created_at: number; updated_at: number;
   started_at: number | null; ended_at: number | null;
 }
 
 /** What tasks.insert takes. `root` omitted means the task is its own root (the '@root' container). */
 export interface NewTask {
-  template: string; node: string; created_by: string; max_attempts: number; budget_active_ms: number;
+  template: string; node: string; created_by: string; max_attempts: number; budget_active_ms: number | null;
   project?: ProjectKey | null; fn?: Fn | null; root?: TaskId; parent?: TaskId | null; seq?: number;
   performer?: Performer | null; agent_type?: string | null; model?: string | null;
   judge?: 'project' | 'general' | null; state?: TaskState; trigger?: unknown; priority?: number;
@@ -75,7 +77,7 @@ function toTask(r: Raw): TaskRow {
     git_dir: orNull(r.git_dir),
     in_artifacts: fromJson<string[]>(r.in_artifacts) ?? [],
     out_artifacts: fromJson<string[]>(r.out_artifacts) ?? [],
-    budget_active_ms: r.budget_active_ms as number,
+    budget_active_ms: orNull<number>(r.budget_active_ms),
     created_by: r.created_by as string,
     handoff: fromJson(r.handoff),
     notes: fromJson(r.notes),

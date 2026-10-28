@@ -99,7 +99,7 @@ interface Tx { cfg: FleetConfig; fx: number[]; ended: number[]; allowAsync: bool
 export const EFFECT_MAX_TRIES = 3;
 
 /** The per-pipeline task defaults, carried on the root container (max_attempts, budget, priority). */
-interface TaskDefaults { max_attempts: number; budget_active_ms: number; priority: number }
+interface TaskDefaults { max_attempts: number; budget_active_ms: number | null; priority: number }
 
 /** A steering choice the transaction has no answer for yet (see the header). */
 class NeedsChoice extends Error {
@@ -154,7 +154,8 @@ export class TemplateEngine {
       const parent = def.parent ? this.#implicitParentDef(def, tx.cfg) : undefined;
       const defaults: TaskDefaults = {
         max_attempts: req.max_attempts ?? tx.cfg.policy.defaults.max_attempts,
-        budget_active_ms: req.active_ms ?? tx.cfg.policy.defaults.active_ms,
+        // G326: stored only when given; the budget's precedence is 7c's activeBudgetMs (explicit > type > policy).
+        budget_active_ms: req.active_ms ?? null,
         priority: req.priority ?? tx.cfg.policy.defaults.priority,
       };
       const parentTask = parent ? this.#implicitParent(tx, req, parent.def, parent.spawn, defaults) : null;
