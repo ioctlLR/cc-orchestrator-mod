@@ -26,10 +26,15 @@ import { PolicyGate } from './policy/gate.ts';
 import { makeEngine } from './router/esa-config.ts';
 import { RouterMonitor } from './router/monitor.ts';
 import { readRouterKey } from './router/router-key.ts';
+import { StoreIssues } from './ports/issues.ts';
+import { Cleanup } from './runners/cleanup.ts';
 import { buildCalls } from './socket/handlers/index.ts';
+import { gcCall } from './socket/handlers/gc.ts';
+import { guideCall } from './socket/handlers/guide.ts';
 import { parcelImportCall } from './socket/handlers/parcel-import.ts';
 import { parcelCalls, type ParcelDeps } from './socket/handlers/parcels.ts';
 import { projectAddCall } from './socket/handlers/project-add.ts';
+import { resultCall } from './socket/handlers/result.ts';
 import { peerCred } from './socket/peer.ts';
 import { SocketServer } from './socket/server.ts';
 import { Store } from './store/store.ts';
@@ -43,6 +48,8 @@ const EXIT_USAGE = 2;
 const EXIT_LOCK_HELD = 75;
 /** The gate's sweep (aged asks → issues): how often it runs. */
 const SWEEP_MS = 10_000;
+/** How long a pipeline marked stale stays before fleetd cancels it (G246: unspecified; G352: belongs in policy.json). */
+const STALE_GRACE_MS = 3 * 24 * 60 * 60 * 1000;
 
 /** Config files read only at start (the ESA engine's router URL and profiles, the monitor's cadences). */
 const RESTART_FILES = new Set(['endpoints.json', 'esa-profiles.json']);
@@ -181,10 +188,18 @@ async function main(): Promise<number> {
         store, config, parcelsDir: p.parcels, projectsDir: p.projects,
         git: { run: (gitDir, a, o) => git(gitEnv(p, { gitDir }), a, o) },
       };
+      // 8c's gc runs 6d's passes. GitStreams has no per-clone query yet (9b wires streamOpen and gitBusy):
+      // until then no clone counts as streaming, which pruneIncoming tolerates, since a quarantine dir it
+      // removes is untouched for an hour and a live stream's idle timer is 2 minutes (G353).
+      const cleanup = new Cleanup({
+        paths: p, store, config, clock, issues: new StoreIssues({ store }), events: engine,
+        streamOpen: () => false, staleGraceMs: STALE_GRACE_MS,
+      });
       const calls = [
         ...buildCalls({ engine, gate, monitor, keyStatus: () => readRouterKey(p.routerKey), store, config, dev: args.dev }),
         projectAddCall({ paths: p, configDir: p.configDir, config }),
         ...parcelCalls(parcelDeps), parcelImportCall(parcelDeps),
+        resultCall({ store, config, paths: p }), guideCall({ store, config }), gcCall({ store, config, cleanup }),
       ];
       server = new SocketServer({
         store, config: source, clock, peerCred, fleetUid, dev: args.dev, calls,

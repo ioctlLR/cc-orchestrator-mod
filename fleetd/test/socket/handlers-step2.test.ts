@@ -251,6 +251,21 @@ describe('result (result.ts)', () => {
     for (const c of calls) assert.equal(Object.hasOwn(c, 'result'), false);
   });
 
+  it('a tool call input over 4 KiB of JSON is cut to its JSON text, input_truncated; smaller ones are whole (8c review)', async () => {
+    const { h } = await start(f);
+    const t = node(h.store, pipeline(h.store));
+    const at = h.store.attempts.start({ task: t, endpoint: 'llama-router', model: 'flash-next', account: 'owner', agent_type_def: {}, template_def: {} });
+    h.store.attempts.recordToolCall({ attempt: at, tool: 'write', input: { content: 'é'.repeat(5000) }, verdict: 'allow' });
+    h.store.attempts.recordToolCall({ attempt: at, tool: 'read', input: { path: 'small' }, verdict: 'allow' });
+    const [big, small] = ok(await h.callAs(await ownerChat(h), 'result', { task: t })).data.tool_calls as any[];
+    assert.equal(big.input_truncated, true);
+    assert.equal(typeof big.input, 'string');
+    assert.ok(Buffer.byteLength(big.input) <= 4096, `${Buffer.byteLength(big.input)} bytes`);
+    assert.ok(big.input.startsWith('{"content":"éé'));
+    assert.equal(big.input.includes('\uFFFD'), false, 'cut at a whole character');
+    assert.deepEqual([small.input, small.input_truncated], [{ path: 'small' }, false]);
+  });
+
   it('a task that never ran answers nulls and empty lists', async () => {
     const { h } = await start(f);
     const t = node(h.store, pipeline(h.store));
@@ -464,6 +479,18 @@ describe('guide (guide.ts)', () => {
       refused(await h.callAs(a, 'guide', body), 400, 'bad_request');
     }
     assert.equal((guides(h.store, root) as any[]).length, 1);
+  });
+  it('a root keeps at most 32 guide notes and 64 KiB of their text: 409 past either (8c review)', async () => {
+    const { h } = await start(f);
+    const a = await ownerChat(h);
+    const many = pipeline(h.store);
+    for (let i = 0; i < 32; i++) ok(await h.callAs(a, 'guide', { pipeline: many, text: `n${i}` }));
+    refused(await h.callAs(a, 'guide', { pipeline: many, text: 'one more' }), 409, 'conflict');
+    assert.equal((guides(h.store, many) as any[]).length, 32);
+    const big = pipeline(h.store);
+    for (let i = 0; i < 8; i++) ok(await h.callAs(a, 'guide', { pipeline: big, text: 'g'.repeat(8192) }));
+    refused(await h.callAs(a, 'guide', { pipeline: big, text: 'x' }), 409, 'conflict');
+    assert.equal((guides(h.store, big) as any[]).length, 8);
   });
 });
 

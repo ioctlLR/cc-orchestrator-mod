@@ -169,7 +169,7 @@ describe('status codes', () => {
 });
 
 describe('calls registered for a later step', () => {
-  const listed = ['result', 'guide', 'gc', 'pause', 'resume', 'stop', 'token'];
+  const listed = ['pause', 'resume', 'stop', 'token'];
 
   it('LATER_CALLS is §2.6\'s list, each with a step after 1', () => {
     assert.deepEqual(Object.keys(LATER_CALLS).sort(), [...listed].sort());
@@ -194,8 +194,8 @@ describe('calls registered for a later step', () => {
 
   it('a later call is 410 without a live attachment (the envelope comes first)', async () => {
     const h = await startTestServer();
-    assertErr(await h.call('result', {}), 410, 'reattach');
-    assertErr(await h.call('result', { attachment: 'nope' }), 410, 'reattach');
+    assertErr(await h.call('pause', {}), 410, 'reattach');
+    assertErr(await h.call('pause', { attachment: 'nope' }), 410, 'reattach');
   });
 
   it('a later acting call (token) is refused to the fleet uid before its 501', async () => {
