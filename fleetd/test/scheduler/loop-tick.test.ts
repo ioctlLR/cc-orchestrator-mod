@@ -430,6 +430,26 @@ describe('L: launches', () => {
     assert.equal(r.esa.specs.length, 1, 'the backend never saw the second');
   });
 
+  it('L2 a start that fails before started requeues with no attempt used and says why until a start succeeds', async () => {
+    const r = setup({ plan: launchReady });
+    await r.s.start();
+    const t = direct(r, 'implementer');
+    const start = r.store.attempts.start.bind(r.store.attempts);
+    r.store.attempts.start = () => { throw new Error('disk full'); };
+    await tick(r);
+    assert.ok(['queued', 'ready'].includes(task(r, t).state), task(r, t).state);
+    assert.equal(r.store.attempts.byTask(t).length, 0);
+    assert.equal(task(r, t).failed_attempts, 0);
+    assert.match(task(r, t).state_reason ?? '', /disk full/);
+    await tick(r);   // promoted, launched and failed again
+    assert.equal(r.store.attempts.byTask(t).length, 0);
+    assert.match(task(r, t).state_reason ?? '', /disk full/, 'still said after the next failure');
+    r.store.attempts.start = start;
+    await tick(r);
+    assert.equal(task(r, t).state, 'running');
+    assert.deepEqual(r.esa.specs.map((x) => x.task.id), [t]);
+  });
+
   it('L3 a decision naming a task that is no longer ready launches nothing for it; the rest go ahead', async () => {
     const p = switchable(canned([]));
     const r = setup({ plan: p.fn });

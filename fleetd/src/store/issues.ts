@@ -18,6 +18,8 @@ export interface IssueEvent { at: number; kind: string; text: string }
 
 export interface RaiseIssue {
   account: AccountName; kind: string; root?: TaskId; standalone_key?: string; title: string; text: string;
+  /** Set the existing issue's title to this call's (G415: by default only the call that creates it titles it). */
+  retitle?: boolean;
 }
 
 function toIssue(r: Raw): IssueRow {
@@ -65,9 +67,13 @@ export class IssueRepo {
       let id: number;
       if (existing) {
         id = existing.id as number;
-        this.store.db.prepare(
-          "UPDATE issues SET title = ?, updated_at = ?, state = 'open', resolved_at = NULL WHERE id = ?",
-        ).run(i.title, at, id);
+        if (i.retitle === true) {
+          this.store.db.prepare(
+            "UPDATE issues SET title = ?, updated_at = ?, state = 'open', resolved_at = NULL WHERE id = ?",
+          ).run(i.title, at, id);
+        } else {
+          this.store.db.prepare("UPDATE issues SET updated_at = ?, state = 'open', resolved_at = NULL WHERE id = ?").run(at, id);
+        }
       } else {
         const r = this.store.db.prepare(
           `INSERT INTO issues (account, kind, root, standalone_key, title, state, created_at, updated_at, resolved_at)

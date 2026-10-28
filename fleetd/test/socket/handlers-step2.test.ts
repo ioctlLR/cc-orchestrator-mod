@@ -546,9 +546,9 @@ describe('result, guide and gc leave LATER_CALLS (no 501)', () => {
   const g = factoryOf('guide.ts', 'guideCall');
   const c = factoryOf('gc.ts', 'gcCall');
 
-  it('LATER_CALLS lacks the three and keeps pause, resume, stop and token', () => {
-    for (const name of ['result', 'guide', 'gc']) assert.equal(Object.hasOwn(LATER_CALLS, name), false, name);
-    for (const name of ['pause', 'resume', 'stop', 'token']) assert.equal(Object.hasOwn(LATER_CALLS, name), true, name);
+  it('LATER_CALLS lacks the three, and pause, resume and stop (8b); token stays', () => {
+    for (const name of ['result', 'guide', 'gc', 'pause', 'resume', 'stop']) assert.equal(Object.hasOwn(LATER_CALLS, name), false, name);
+    assert.equal(Object.hasOwn(LATER_CALLS, 'token'), true, 'token');
   });
 
   it('a server with the three registered constructs and answers none of them 501', async () => {

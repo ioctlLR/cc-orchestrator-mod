@@ -4,8 +4,9 @@
 // - raise needs exactly one of `root` and `standalone_key`; neither or both throws.
 // - raise upserts by (account, root) or (account, standalone_key): the first call creates the
 //   issue (state open, kind and title from the call, created_at = updated_at = clock.now());
-//   a later call returns the same id, sets title to the latest call's, updated_at = now, and
-//   reopens a resolved issue (state open, resolved_at null). The issue's kind stays the first
+//   a later call returns the same id, keeps the title (G415: one issue per top-level pipeline,
+//   titled by the call that created it; `retitle: true` sets it to the call's), updated_at = now,
+//   and reopens a resolved issue (state open, resolved_at null). The issue's kind stays the first
 //   call's. Every call appends one issue_events row { at: now, kind: <the call's kind>, text }.
 // - Methods added beside §2.3's: get(id): IssueRow | undefined; events(id): { at, kind, text }[]
 //   ordered by at, then id.
@@ -42,7 +43,7 @@ describe('issues.raise', () => {
     assert.equal(i.account, 'owner');
     assert.equal(i.root, 10);
     assert.equal(i.kind, 'ask');
-    assert.equal(i.title, 'Spec: parser (merged)');
+    assert.equal(i.title, 'Spec: parser', 'the creating call titles it (G415)');
     assert.equal(i.state, 'open');
     assert.equal(i.created_at, T0);
     assert.equal(i.updated_at, T0 + 100);
@@ -51,6 +52,14 @@ describe('issues.raise', () => {
       { at: T0, kind: 'ask', text: 'approve npm publish?' },
       { at: T0 + 100, kind: 'completion', text: 'merged' },
     ]);
+  });
+
+  it('retitle: true sets the title to the call\'s (G415)', () => {
+    const id = store.issues.raise({ account: 'owner', kind: 'ask', root: 10, title: 'Spec: parser', text: 'x' });
+    store.issues.raise({ account: 'owner', kind: 'wait', root: 10, title: 'Waiting for the GPU', text: 'y' });
+    assert.equal(store.issues.get(id)?.title, 'Spec: parser');
+    store.issues.raise({ account: 'owner', kind: 'completion', root: 10, title: 'Spec: parser (merged)', text: 'z', retitle: true });
+    assert.equal(store.issues.get(id)?.title, 'Spec: parser (merged)');
   });
 
   it('a different root or a different account is a different issue', () => {

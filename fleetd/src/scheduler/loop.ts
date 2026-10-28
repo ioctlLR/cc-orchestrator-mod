@@ -1,0 +1,807 @@
+// The scheduler loop (STEP-2-PLAN §3 8b; DESIGN §0 attempt, hold, lease; §3 "The attempt record carries the resolved
+// endpoint"; §5 Ordering, Wait classes, Leases, Paused, Endpoint outage, Swap log; §9 /fleet pause|resume|stop; §11a
+// local worker; G54, G58, G59, G73, G96, G180, G294, G380–G395). The seam and rules T, I, L are pinned in the header of
+// test/scheduler/loop-tick.test.ts; H, SW, O, W in loop-holds.test.ts; P, A, X, S in loop-control.test.ts.
+//
+// One tick: promote; the steering choices (prepareClaim, so the plan groups a task under its chosen type's model);
+// a refresh of the router view when there is a launch decision to make (ready local work or a held attempt), else
+// the last view; 8a's plan(); its holds, releases and launches; its wait messages as issues; the open swaps'
+// held/waiting attempts; then what the plan never sees: the Anthropic-typed launches (ScriptedBackend, dev only) and
+// the script acts. Ticks never overlap; any kick during a tick makes exactly one more. A 'change' the tick's own
+// refresh emits is not a kick (G382).
+//
+// A launch: claim → the attempts row (a replacement reuses its running row and handoff: 5a's replacementFor) →
+// `started` before backend.launch, since a worker's events are taken only on a running task (G180, G381) → the
+// LaunchSpec builder → the backend. A failure after the claim and before `started` requeues the task with no attempt
+// used; a launch rejected as router or auth is an outage, any other rejection attempt-failed harness. A launch whose
+// row ended while it was pending (a cancel) is stopped at once with the session-file handoff (G294: no model turn
+// whose handoff nobody reads).
+//
+// pause holds every local job through the plan (8a P11); stop also stops each with a handoff and then requeues its
+// task (G384); Anthropic agents and script acts need no GPU and go on under a pause, but not under a stop (G383). The
+// stop mode is 'model' only on a model the last router view shows resident, with no lease wait and no swap open
+// (stop() answers at once and cannot wait for a refresh, G411). A judge-performed task runs only as an Anthropic
+// agent: an ESA-backed `judge` type leaves it ready with the reason.
+//
+// What this loop keeps is in memory (holds sent, when a hold was first seen, the last wait message per pipeline, the
+// last known maxParallel per model): a restart forgets it, and start() rebuilds the work itself (S: G59, G386).
+// close() waits for the tick in flight and the hold, release and stop calls it started, never for a script act: an act
+// that settles after close delivers nothing, and the next start() runs it again (G386).
+
+import type { AgentBackend, AttemptHandle, LaunchSpec } from '../backends/types.ts';
+import type { AgentType, Backend, FleetConfig } from '../config/types.ts';
+import type { Paths } from '../daemon/paths.ts';
+import { TERMINAL, type AccountName, type TaskId, type WaitClass } from '../domain.ts';
+import { EsaLaunchError } from '../esa/backend.ts';
+import type { LeasePool } from '../esa/leases.ts';
+import { replaceAfterRestart, replacementFor, stopAttempt, type StopDeps } from '../esa/replace.ts';
+import type { EndpointView, ModelView, RouterMonitor } from '../router/monitor.ts';
+import type { SwapRow } from '../store/endpoints.ts';
+import { LedgerRepo, type LedgerKind } from '../store/ledger.ts';
+import type { PipelineRow } from '../store/pipelines.ts';
+import type { Store } from '../store/store.ts';
+import type { TaskRow } from '../store/tasks.ts';
+import { STEER_KEY, type EngineEvent, type TemplateEngine } from '../templates/engine.ts';
+import { LIVE_STATES, isWorker } from '../templates/walk.ts';
+import type { Clock, TimerHandle } from '../util/clock.ts';
+import { log } from '../util/log.ts';
+import { plan as realPlan, type Decision, type ReadyItem, type RunningItem, type SchedInput, type Turn, type WaitMessage } from './plan.ts';
+import { p95RequestMs, waitIssue } from './wait-messages.ts';
+
+/** The timer's floor tick: work that no event announces (a timer-only change) waits at most this long. */
+export const SCHEDULER_TICK_MS = 5_000;
+
+/** G54: an Anthropic-typed task's state_reason while no backend can run it. */
+export const ANTHROPIC_NOT_BUILT = 'Anthropic agents are not built yet';
+
+/** A judge-performed task's state_reason when config's type `judge` is a local (profile) type. */
+export const JUDGE_NOT_ANTHROPIC = 'the agent type judge has a profile; a judge runs only as an Anthropic agent';
+
+/** One `script:<name>` act (6c, 6d runners): the task's script event, or null when it has none to deliver (G241). */
+export type ScriptAct = (task: TaskRow) => Promise<EngineEvent | null>;
+
+export interface LaunchSpecInput {
+  task: TaskRow; type: AgentType; account: AccountName; attemptId: number; attemptN: number; replacement: boolean;
+  handoff?: string;
+}
+
+/** RouterMonitor and LeasePool satisfy it (Pick<…, 'on'> does not take a fake: their `on` returns `this`). */
+export interface Listener {
+  on(event: string, f: (...args: any[]) => void): unknown;
+  off(event: string, f: (...args: any[]) => void): unknown;
+}
+
+export interface SchedulerDeps {
+  store: Store;
+  engine: Pick<TemplateEngine, 'promote' | 'prepareClaim' | 'claim' | 'handle'>;
+  /** Its 'change' and 'swap' events kick a tick. */
+  monitor: Pick<RouterMonitor, 'refresh' | 'view' | 'canLaunch'> & Listener;
+  /** Its 'wanted', 'waiting', 'granted', 'released' and 'lost' events kick a tick. */
+  leases: Pick<LeasePool, 'facts' | 'waiting'> & Listener;
+  esa: AgentBackend;
+  /** 9b's ScriptedBackend, given only under --dev (G54). */
+  scripted?: AgentBackend;
+  /** 9b: test (6c TestRun), integrate (6c), land, merge (6d), by script name. */
+  scripts: Record<string, ScriptAct>;
+  /** 9b: 2b's worktree, 7a's exchange dir, the first turn (and the card bootstrap before a card root's first attempt). */
+  launchSpec: (i: LaunchSpecInput) => Promise<LaunchSpec>;
+  config: () => FleetConfig;
+  paths: Paths;
+  clock: Clock;
+  dev: boolean;
+  /** Default 8a's plan(). */
+  plan?: (i: SchedInput) => Decision;
+}
+
+export type SchedulerState = 'running' | 'paused' | 'stopped';
+
+const LOCAL = 'llama-router';
+const ANTHROPIC = 'anthropic';
+const POOL_EVENTS = ['wanted', 'waiting', 'granted', 'released', 'lost'] as const;
+const WAIT_RANK: Record<WaitMessage['kind'], number> = { held: 0, starting: 1, yield: 2 };
+
+/** One handle this loop launched, until it ends. */
+interface Tracked {
+  readonly handle: AttemptHandle;
+  readonly attempt: number;
+  readonly task: TaskId;
+  /** A llama-router job (the plan's), not an Anthropic one. */
+  readonly local: boolean;
+  /** Its launch, or its latest release (I2). */
+  since: number;
+  /** When this loop first saw it held; null while it is not (I2). */
+  heldSeen: number | null;
+  /** A hold went out and no release since (H1). */
+  holdSent: boolean;
+  /** A release went out and no hold since (H1). */
+  releaseSent: boolean;
+  /** A stop this loop asked for is in flight or done: out of the plan for good. */
+  stopping: boolean;
+}
+
+/** A ready task and what performs it, sorted by who launches it. */
+interface Work {
+  local: ReadyItem[];
+  anthropic: { task: TaskRow; type: AgentType & { backend: Backend } }[];
+  acts: TaskRow[];
+}
+
+interface Launch {
+  task: TaskRow; type: AgentType & { backend: Backend }; pipeline: PipelineRow;
+  endpoint: string; model: string; backend: AgentBackend; local: boolean;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+export class Scheduler {
+  readonly #d: SchedulerDeps;
+  readonly #plan: (i: SchedInput) => Decision;
+  readonly #ledger: LedgerRepo;
+  #state: SchedulerState = 'running';
+  #begun = false;
+  #started = false;
+  #closed = false;
+  #timer: TimerHandle | undefined;
+  readonly #offs: (() => void)[] = [];
+  /** The tick loop in flight, if any; #again asks it for one more tick. */
+  #loop: Promise<void> | undefined;
+  #again = false;
+  /** While the tick's own refresh() is pending: its 'change' is no kick (T2). */
+  #refreshing = false;
+  /** Hold, release, stop and requeue calls in flight (close() and idle() wait for them). */
+  readonly #pending = new Set<Promise<unknown>>();
+  /** Script acts in flight (idle() waits for them, close() does not). */
+  readonly #acts = new Set<Promise<unknown>>();
+  readonly #tracked = new Map<number, Tracked>();
+  #turn: Turn = null;
+  /** I3: the last non-null maxParallel seen per model. */
+  readonly #maxParallel = new Map<string, number>();
+  /** W1: the last wait message raised per (account, top-level root), while the plans keep giving that pipeline one. */
+  readonly #lastWait = new Map<string, string>();
+  /** Why a task's last start (before `started`) failed: its state_reason while it waits to be launched again. */
+  readonly #startFailures = new Map<TaskId, string>();
+
+  constructor(d: SchedulerDeps) {
+    this.#d = d;
+    this.#plan = d.plan ?? realPlan;
+    this.#ledger = new LedgerRepo(d.store);
+  }
+
+  /**
+   * Rule S, after the engine's resumeEffects(): replacements for the rows running at the restart (G59), assigned worker
+   * tasks requeued (G386), running script acts run again (G386), the first tick, then the timer. Resolves once the
+   * first tick has settled.
+   */
+  async start(): Promise<void> {
+    if (this.#begun) return;
+    this.#begun = true;
+    const { store, engine, paths } = this.#d;
+    try {
+      await replaceAfterRestart({ store, engine, paths });
+    } catch (err) {
+      log('error', 'scheduler: replacing the attempts running at the restart failed', { err: errText(err) });
+    }
+    for (const t of store.tasks.inState('assigned')) {
+      if (!isWorker(t)) continue;
+      await this.#deliver({ kind: 'outage', task: t.id }, 'requeueing a task claimed before the restart');
+    }
+    if (this.#closed) return;
+    this.#listen();
+    this.#started = true;
+    for (const t of store.tasks.inState('running')) {
+      if (t.performer?.kind !== 'script') continue;
+      const act = this.#d.scripts[t.performer.name];
+      if (act === undefined) {
+        log('warn', 'scheduler: a script act running at the restart has no runner; its task stays running', { task: t.id, script: t.performer.name });
+        continue;
+      }
+      this.#runAct(t, t.performer.name, act);
+    }
+    this.kick();
+    await this.#loop;
+    if (!this.#closed) this.#timer = this.#d.clock.setInterval(() => this.kick(), SCHEDULER_TICK_MS);
+  }
+
+  /** The timer and listeners off, no tick after it; live jobs are left as they are (9b's shutdown). */
+  async close(): Promise<void> {
+    this.#closed = true;
+    if (this.#timer !== undefined) this.#d.clock.clearInterval(this.#timer);
+    this.#timer = undefined;
+    for (const off of this.#offs.splice(0)) off();
+    await this.#loop;
+    await Promise.allSettled([...this.#pending]);
+  }
+
+  /** A tick soon (T1): now when none runs, else exactly one more after the one in flight. */
+  kick(): void {
+    if (!this.#started || this.#closed) return;
+    if (this.#loop !== undefined) {
+      this.#again = true;
+      return;
+    }
+    this.#loop = this.#ticks();
+  }
+
+  /** Resolves once no tick runs or is due and everything a tick started has settled (T1). */
+  async idle(): Promise<void> {
+    for (;;) {
+      const waits = [...this.#pending, ...this.#acts];
+      if (this.#loop !== undefined) waits.push(this.#loop);
+      if (waits.length > 0) {
+        await Promise.allSettled(waits);
+        continue;
+      }
+      await new Promise<void>((r) => setImmediate(r));   // a callback queued as the last one settled
+      if (this.#loop === undefined && this.#pending.size === 0 && this.#acts.size === 0) return;
+    }
+  }
+
+  /** P1: every local job held without its lease, no local launch; a stopped loop stays stopped. */
+  pause(): void {
+    if (this.#state !== 'stopped') this.#state = 'paused';
+    this.kick();
+  }
+
+  /** P1, P2: launches again; the plan releases the held jobs, and a stop's requeued tasks launch as replacements. */
+  resume(): void {
+    this.#state = 'running';
+    this.kick();
+  }
+
+  /** P2: stops every live local job with a handoff, then requeues its task; answers how many it began stopping. */
+  stop(): number {
+    this.#state = 'stopped';
+    let n = 0;
+    for (const tr of this.#tracked.values()) {
+      if (!tr.local || tr.stopping || tr.handle.state() === 'ended') continue;
+      this.#fleetStop(tr);
+      n++;
+    }
+    return n;
+  }
+
+  state(): SchedulerState {
+    return this.#state;
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Triggers
+
+  #listen(): void {
+    const kick = (): void => this.kick();
+    const change = (): void => {
+      if (!this.#refreshing) this.kick();
+    };
+    const swap = (row: SwapRow): void => {
+      if (this.#closed) return;
+      try {
+        const now = this.#d.store.endpoints.swap(row.id) ?? row;
+        this.#fillSwap(now, now.ended_at ?? this.#d.clock.now());
+      } catch (err) {
+        log('error', 'scheduler: filling an ended swap\'s held and waiting attempts failed', { swap: row.id, err: errText(err) });
+      }
+      this.kick();
+    };
+    const { monitor, leases } = this.#d;
+    monitor.on('change', change);
+    monitor.on('swap', swap);
+    this.#offs.push(() => { monitor.off('change', change); monitor.off('swap', swap); });
+    for (const e of POOL_EVENTS) {
+      leases.on(e, kick);
+      this.#offs.push(() => leases.off(e, kick));
+    }
+  }
+
+  async #ticks(): Promise<void> {
+    try {
+      do {
+        this.#again = false;
+        try {
+          await this.#tick();
+        } catch (err) {
+          log('error', 'scheduler: a tick failed', { err: errText(err) });
+        }
+      } while (this.#again && !this.#closed);
+    } finally {
+      this.#loop = undefined;
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // The tick (T3)
+
+  async #tick(): Promise<void> {
+    const { store, engine, monitor } = this.#d;
+    const cfg = this.#d.config();
+    const now = this.#d.clock.now();
+    try {
+      engine.promote();
+    } catch (err) {
+      log('error', 'scheduler: promote failed', { err: errText(err) });
+    }
+    await this.#steer();
+    const work = this.#work(cfg);
+    const running = this.#running(now);
+    let view: EndpointView;
+    if (work.local.length > 0 || running.some((x) => x.state === 'held')) {
+      this.#refreshing = true;
+      try {
+        view = await monitor.refresh();
+      } catch (err) {
+        log('warn', 'scheduler: refreshing the router view failed; planning on the last one', { err: errText(err) });
+        view = monitor.view();
+      } finally {
+        this.#refreshing = false;
+      }
+    } else {
+      view = monitor.view();
+    }
+    const models = this.#models(view);
+    const facts = this.#d.leases.facts();
+    const d = this.#plan({
+      now, ready: work.local, running, models, wanted: facts.wanted, leaseHeldSince: facts.leaseHeldSince,
+      paused: this.#state !== 'running', down: monitor.canLaunch() ? new Set() : new Set([LOCAL]), policy: cfg.policy,
+      accounts: accountsOf(cfg), turn: this.#turn, maxTotal: maxTotalOf(cfg), loadMs: this.#loadMs(cfg, models),
+      p95RequestMs: p95RequestMs(store, now),
+    });
+    this.#turn = d.turn;
+    this.#holds(d.hold);
+    this.#releases(d.release, now);
+    await Promise.all(d.launch.map((id) => this.#launchLocal(id, cfg)));
+    this.#raiseWaits(d.waitMessages, cfg);
+    for (const row of store.endpoints.openSwaps(LOCAL)) this.#fillSwap(row, now);
+    await this.#launchAnthropic(work.anthropic);
+    this.#startActs(work.acts);
+  }
+
+  /** T3: every ready task waiting on a steering choice has it made now, before the plan groups it (G390). */
+  async #steer(): Promise<void> {
+    for (const t of this.#d.store.tasks.ready()) {
+      if (!isRecord(t.notes) || !Array.isArray(t.notes[STEER_KEY])) continue;
+      try {
+        await this.#d.engine.prepareClaim(t.id);
+      } catch (err) {
+        log('error', 'scheduler: a steering choice failed; the task cannot be claimed until it is made', { task: t.id, err: errText(err) });
+      }
+    }
+  }
+
+  /** I1: the ready tasks by who runs them; a task that nothing can run gets the reason in its state_reason. */
+  #work(cfg: FleetConfig): Work {
+    const { store } = this.#d;
+    const out: Work = { local: [], anthropic: [], acts: [] };
+    for (const t of store.tasks.ready()) {
+      const p = t.performer;
+      if (p?.kind === 'script') {
+        out.acts.push(t);
+        continue;
+      }
+      if (p?.kind !== 'agent' && p?.kind !== 'judge') continue;
+      this.#startFailed(t.id, t);
+      const name = p.kind === 'agent' ? p.type : 'judge';   // a judge runs as config's type `judge` (G395)
+      const type = cfg.agents.get(name);
+      if (type === undefined) {
+        this.#reason(t, `no agent type ${name} in the config`);
+        continue;
+      }
+      if (type.backend === 'claude') {
+        out.anthropic.push({ task: t, type });
+        continue;
+      }
+      if (p.kind === 'judge') {   // a judge runs as an Anthropic agent only (§11a): never in the plan's ready
+        this.#reason(t, JUDGE_NOT_ANTHROPIC);
+        continue;
+      }
+      const model = type.profile === undefined ? undefined : cfg.esaProfiles[type.profile]?.model;
+      const account = store.pipelines.get(t.root)?.account;
+      if (model === undefined || account === undefined) {
+        log('error', 'scheduler: a ready local task has no model or no pipeline; skipped', { task: t.id, type: name, profile: type.profile });
+        continue;
+      }
+      const since = store.tasks.events(t.id).filter((e) => e.to === 'ready').at(-1)?.at ?? t.updated_at;
+      out.local.push({ task: t.id, root: t.root, model, account, priority: t.priority, since });
+    }
+    return out;
+  }
+
+  /** I2: this loop's live local handles on running rows of live tasks; a held one whose row or task ended is stopped (H2). */
+  #running(now: number): RunningItem[] {
+    const { store, leases } = this.#d;
+    const out: RunningItem[] = [];
+    for (const [id, tr] of this.#tracked) {
+      let state = tr.handle.state();
+      if (state === 'ended') {
+        this.#tracked.delete(id);
+        continue;
+      }
+      if (!tr.local || tr.stopping) continue;
+      const row = store.attempts.get(id);
+      const task = store.tasks.get(tr.task);
+      if (row === undefined || task === undefined || row.state !== 'running' || TERMINAL.has(task.state)) {
+        // A held job is never released once its attempt is over: it is stopped instead (§5). A running one is ending
+        // on its own (a result) or through the engine's stop effect.
+        if (state === 'held') this.#stopEnded(tr);
+        continue;
+      }
+      let since = tr.since;
+      if (state === 'held') {
+        tr.heldSeen ??= now;
+        since = tr.heldSeen;
+      } else {
+        tr.heldSeen = null;
+        if (state === 'running' && leases.waiting(row.model) !== null) state = 'waiting';
+      }
+      const lastRequest = this.#ledger.lastStarted(id, 'request');
+      out.push({
+        attempt: id, task: tr.task, root: task.root, model: row.model, account: row.account, priority: task.priority,
+        state, since, lastActive: lastRequest ?? row.started_at,
+      });
+    }
+    return out;
+  }
+
+  /** I3: a model loading or not yet resident keeps the last maxParallel seen for it; a ready one with none stays null. */
+  #models(view: EndpointView): ModelView[] {
+    return Object.values(view.models).map((m) => {
+      if (m.maxParallel !== null) {
+        this.#maxParallel.set(m.id, m.maxParallel);
+        return m;
+      }
+      const known = this.#maxParallel.get(m.id);
+      return known !== undefined && (m.state === 'loading' || !m.resident) ? { ...m, maxParallel: known } : m;
+    });
+  }
+
+  /** I4: load_ms_ewma of the configured and observed models that have one. */
+  #loadMs(cfg: FleetConfig, models: ModelView[]): Record<string, number> {
+    const out: Record<string, number> = {};
+    const ids = new Set([...Object.keys(cfg.endpoints[LOCAL].models), ...models.map((m) => m.id)]);
+    for (const id of ids) {
+      const ms = this.#d.store.endpoints.modelStats(id)?.load_ms_ewma;
+      if (typeof ms === 'number') out[id] = ms;
+    }
+    return out;
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Holds and releases (H1)
+
+  /** A local handle the plan may act on: tracked, not being stopped. */
+  #planned(attempt: number): Tracked | undefined {
+    const tr = this.#tracked.get(attempt);
+    return tr !== undefined && tr.local && !tr.stopping ? tr : undefined;
+  }
+
+  #holds(holds: Decision['hold']): void {
+    for (const h of holds) {
+      const tr = this.#planned(h.attempt);
+      if (tr === undefined || tr.holdSent) continue;   // ESA says held only at its `held` event (B5)
+      tr.holdSent = true;
+      tr.releaseSent = false;
+      this.#track(tr.handle.hold({ keepLease: h.keepLease }).catch((err: unknown) => {
+        tr.holdSent = false;
+        log('error', 'scheduler: holding a job failed', { attempt: tr.attempt, err: errText(err) });
+      }));
+    }
+  }
+
+  #releases(releases: number[], now: number): void {
+    for (const a of releases) {
+      const tr = this.#planned(a);
+      if (tr === undefined || tr.releaseSent) continue;
+      tr.releaseSent = true;
+      tr.holdSent = false;
+      tr.since = now;
+      this.#track(tr.handle.release().catch((err: unknown) => {
+        tr.releaseSent = false;
+        log('error', 'scheduler: releasing a job failed', { attempt: tr.attempt, err: errText(err) });
+      }));
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Launches (L, A)
+
+  async #launchLocal(id: TaskId, cfg: FleetConfig): Promise<void> {
+    const t = this.#d.store.tasks.get(id);
+    if (t === undefined || t.state !== 'ready' || t.performer?.kind !== 'agent') return;   // L3: no longer ready
+    const type = cfg.agents.get(t.performer.type);
+    const model = type?.profile === undefined ? undefined : cfg.esaProfiles[type.profile]?.model;
+    const pipeline = this.#d.store.pipelines.get(t.root);
+    if (type === undefined || model === undefined || pipeline === undefined) {
+      log('error', 'scheduler: the plan launches a task with no local model or no pipeline; skipped', { task: id });
+      return;
+    }
+    await this.#launch({ task: t, type, pipeline, endpoint: LOCAL, model, backend: this.#d.esa, local: true });
+  }
+
+  /** A: through ScriptedBackend under --dev, outside the plan; never while stopped (G383); else left ready (G54). */
+  async #launchAnthropic(work: Work['anthropic']): Promise<void> {
+    const backend = this.#d.dev ? this.#d.scripted : undefined;
+    const launches: Promise<void>[] = [];
+    for (const { task, type } of work) {
+      if (backend === undefined) {
+        this.#reason(task, ANTHROPIC_NOT_BUILT);
+        continue;
+      }
+      if (this.#state === 'stopped') continue;
+      const pipeline = this.#d.store.pipelines.get(task.root);
+      if (type.model === undefined || pipeline === undefined) {
+        log('error', 'scheduler: an Anthropic-typed task has no model or no pipeline; skipped', { task: task.id, type: type.name });
+        continue;
+      }
+      launches.push(this.#launch({ task, type, pipeline, endpoint: ANTHROPIC, model: type.model, backend, local: false }));
+    }
+    await Promise.all(launches);
+  }
+
+  /** L1–L3. Never rejects. */
+  async #launch(l: Launch): Promise<void> {
+    const { store, engine } = this.#d;
+    const id = l.task.id;
+    let claim: { attempt: number; replacement: boolean };
+    try {
+      claim = engine.claim(id);
+    } catch (err) {
+      log('warn', 'scheduler: claim refused; nothing launched', { task: id, err: errText(err) });
+      return;
+    }
+    let attemptId: number;
+    let handoff: string | undefined;
+    try {
+      if (claim.replacement) {
+        ({ attemptId, handoff } = replacementFor(store, id));
+      } else {
+        attemptId = store.attempts.start({
+          task: id, endpoint: l.endpoint, model: l.model, account: l.pipeline.account,
+          agent_type_def: l.type, template_def: l.pipeline.template_def,
+        });
+      }
+      await engine.handle({ kind: 'started', task: id, attempt: claim.attempt });
+    } catch (err) {
+      log('error', 'scheduler: starting a claimed task failed; requeued with no attempt used', { task: id, err: errText(err) });
+      this.#startFailures.set(id, `its last start failed: ${errText(err)}`);
+      await this.#deliver({ kind: 'outage', task: id }, 'requeueing a task whose start failed');
+      this.#startFailed(id);
+      return;
+    }
+    this.#startFailures.delete(id);
+    let handle: AttemptHandle;
+    try {
+      const row = store.tasks.get(id);
+      if (row === undefined) throw new Error(`task ${id} is gone`);
+      const spec = await this.#d.launchSpec({
+        task: row, type: l.type, account: l.pipeline.account, attemptId, attemptN: claim.attempt,
+        replacement: claim.replacement, ...(handoff !== undefined ? { handoff } : {}),
+      });
+      handle = await l.backend.launch(spec);
+    } catch (err) {
+      // L2: no kick here; the failure's requeue waits for the next event or the timer.
+      const outage = err instanceof EsaLaunchError && (err.class === 'router' || err.class === 'auth');
+      log(outage ? 'warn' : 'error', outage ? 'scheduler: the launch met an outage; no attempt used' : 'scheduler: the launch failed; the attempt fails (harness)',
+        { task: id, attempt: attemptId, err: errText(err) });
+      await this.#deliver(outage ? { kind: 'outage', task: id } : { kind: 'attempt-failed', task: id, failure: 'harness' }, 'ending a failed launch');
+      return;
+    }
+    const tr: Tracked = {
+      handle, attempt: attemptId, task: id, local: l.local, since: this.#d.clock.now(), heldSeen: null,
+      holdSent: false, releaseSent: false, stopping: false,
+    };
+    this.#tracked.set(attemptId, tr);
+    const row = store.attempts.get(attemptId);
+    const task = store.tasks.get(id);
+    if (row?.state !== 'running' || task === undefined || TERMINAL.has(task.state)) {
+      this.#stopEnded(tr);   // L3: cancelled while the launch was pending
+      return;
+    }
+    if (l.local && this.#state === 'stopped') this.#fleetStop(tr);   // a /fleet stop came while it launched
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Stops (H2, L3, P2)
+
+  #stopDeps(resident: (model: string) => boolean): StopDeps {
+    return { store: this.#d.store, resident };
+  }
+
+  /**
+   * R6 for /fleet stop: a model turn only on a model that is resident, has no lease wait and no swap open, so the
+   * handoff turn neither waits on the GPU nor meets a load (G411: the last view's residency; stop() cannot refresh).
+   */
+  #resident(model: string): boolean {
+    const { monitor, leases, store } = this.#d;
+    return monitor.view().models[model]?.resident === true && leases.waiting(model) === null
+      && store.endpoints.openSwaps(LOCAL).length === 0;
+  }
+
+  /** A job whose attempt is over: the session-file handoff, never a model turn (G294); nothing requeued. */
+  #stopEnded(tr: Tracked): void {
+    tr.stopping = true;
+    this.#track(stopAttempt(this.#stopDeps(() => false), tr.handle).catch((err: unknown) => {
+      tr.stopping = false;   // a held one is stopped again at the next tick (H2)
+      log('error', 'scheduler: stopping a job whose attempt has ended failed', { attempt: tr.attempt, err: errText(err) });
+    }));
+  }
+
+  /** P2: stop with a handoff ('model' on a resident model, R6), then requeue the task with no attempt used (G384). */
+  #fleetStop(tr: Tracked): void {
+    tr.stopping = true;
+    this.#track((async () => {
+      try {
+        await stopAttempt(this.#stopDeps((m) => this.#resident(m)), tr.handle);
+      } catch (err) {
+        tr.stopping = false;   // the job may still be running: nothing requeued, and a later stop may try again
+        log('error', 'scheduler: a /fleet stop of a job failed; its task is not requeued', { attempt: tr.attempt, err: errText(err) });
+        return;
+      }
+      if (this.#closed) return;
+      const row = this.#d.store.attempts.get(tr.attempt);
+      const task = this.#d.store.tasks.get(tr.task);
+      if (row?.state !== 'running' || task === undefined || !LIVE_STATES.has(task.state)) return;   // it ended meanwhile
+      await this.#deliver({ kind: 'outage', task: tr.task }, 'requeueing a task after /fleet stop');
+    })());
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Script acts (X)
+
+  /** X: claim → started → the act, for each ready script-performed task with a runner; never while stopped (G383). */
+  #startActs(acts: TaskRow[]): void {
+    for (const t of acts) {
+      if (t.performer?.kind !== 'script') continue;
+      const name = t.performer.name;
+      const act = this.#d.scripts[name];
+      if (act === undefined) {
+        this.#reason(t, `no runner for script:${name}`);
+        continue;
+      }
+      if (this.#state === 'stopped') continue;
+      this.#claimAct(t, name, act);
+    }
+  }
+
+  #claimAct(t: TaskRow, name: string, act: ScriptAct): void {
+    const { engine, store } = this.#d;
+    let attempt: number;
+    try {
+      attempt = engine.claim(t.id).attempt;
+    } catch (err) {
+      log('warn', 'scheduler: claim refused; the act does not run', { task: t.id, script: name, err: errText(err) });
+      return;
+    }
+    // `started` is awaited inside the act's own promise: the tick does not wait on acts.
+    this.#runAct(t, name, act, async () => {
+      try {
+        await engine.handle({ kind: 'started', task: t.id, attempt });
+      } catch (err) {
+        log('error', 'scheduler: starting a script act failed; requeued', { task: t.id, script: name, err: errText(err) });
+        await this.#deliver({ kind: 'outage', task: t.id }, 'requeueing a script act whose start failed');
+        return undefined;
+      }
+      return store.tasks.get(t.id);
+    });
+  }
+
+  /** Runs the act once (G387: a throw is logged and the task left running), delivering its event, if any. */
+  #runAct(t: TaskRow, name: string, act: ScriptAct, before?: () => Promise<TaskRow | undefined>): void {
+    const p = (async () => {
+      const row = before === undefined ? t : await before();
+      if (row === undefined) return;
+      let ev: EngineEvent | null;
+      try {
+        ev = await act(row);
+      } catch (err) {
+        log('error', `scheduler: script:${name} threw; its task stays running until fleetd restarts`, { task: t.id, err: errText(err) });
+        return;
+      }
+      if (ev === null) {
+        log('info', `scheduler: script:${name} has no event to deliver; its task stays running`, { task: t.id });
+        return;
+      }
+      if (this.#closed) {
+        log('warn', `scheduler: script:${name} settled after close; not delivered (the next start runs it again)`, { task: t.id });
+        return;
+      }
+      if (await this.#deliver(ev, `delivering script:${name}'s event`)) this.kick();
+    })();
+    this.#acts.add(p);
+    void p.finally(() => this.#acts.delete(p));
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Wait messages (W1) and the swap log (SW)
+
+  /** One wait issue event per (account, top-level pipeline), and only when what it says changed. */
+  #raiseWaits(messages: WaitMessage[], cfg: FleetConfig): void {
+    const { store } = this.#d;
+    const chosen = new Map<string, { m: WaitMessage; issue: ReturnType<typeof waitIssue> }>();
+    for (const m of messages) {
+      let issue: ReturnType<typeof waitIssue>;
+      try {
+        issue = waitIssue(m, { store, config: cfg });
+      } catch (err) {
+        log('error', 'scheduler: building a wait message failed', { account: m.account, root: m.root, err: errText(err) });
+        continue;
+      }
+      const key = `${issue.account}\u0000${issue.root}`;
+      const had = chosen.get(key);
+      if (had === undefined || WAIT_RANK[m.kind] < WAIT_RANK[had.m.kind]) chosen.set(key, { m, issue });   // P12's order
+    }
+    // A pipeline the plan gives no message ends its episode: the same text raises again when contention returns.
+    for (const key of this.#lastWait.keys()) if (!chosen.has(key)) this.#lastWait.delete(key);
+    for (const [key, { m, issue }] of chosen) {
+      // The rendered text, not `by` (G58 ruling): a 'yield' or 'starting' by moves with now; a held one shows HH:MM.
+      const said = `${m.kind}\u0000${m.holder}\u0000${issue.text}`;
+      if (this.#lastWait.get(key) === said) continue;
+      try {
+        store.issues.raise(issue);
+        this.#lastWait.set(key, said);
+      } catch (err) {
+        log('error', 'scheduler: raising a wait issue failed', { account: issue.account, root: issue.root, err: errText(err) });
+      }
+    }
+  }
+
+  /** SW: the attempts held and waiting while the swap was open, ascending, from the ledger's spans. */
+  #fillSwap(row: SwapRow, to: number): void {
+    const ids = (kind: LedgerKind): number[] =>
+      [...new Set(this.#ledger.overlapping(row.started_at, to, [kind]).map((x) => x.attempt))].sort((a, b) => a - b);
+    try {
+      this.#d.store.endpoints.setSwapAttempts(row.id, ids('hold'), ids('lease-wait'));
+    } catch (err) {
+      log('error', 'scheduler: filling a swap\'s held and waiting attempts failed', { swap: row.id, err: errText(err) });
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Helpers
+
+  #track(p: Promise<unknown>): void {
+    this.#pending.add(p);
+    void p.finally(() => this.#pending.delete(p));
+  }
+
+  /** An engine event that must not fail the caller; true when it was taken. */
+  async #deliver(ev: EngineEvent, what: string): Promise<boolean> {
+    try {
+      await this.#d.engine.handle(ev);
+      return true;
+    } catch (err) {
+      log('error', `scheduler: ${what} failed`, { event: ev.kind, err: errText(err) });
+      return false;
+    }
+  }
+
+  /** A task whose last start failed says so in its state_reason until a start succeeds (a transition clears it). */
+  #startFailed(id: TaskId, t?: TaskRow): void {
+    const why = this.#startFailures.get(id);
+    if (why === undefined) return;
+    const row = t ?? this.#d.store.tasks.get(id);
+    // A task gone or ended keeps no entry (the map would otherwise grow by every task whose start failed).
+    if (row === undefined || TERMINAL.has(row.state)) { this.#startFailures.delete(id); return; }
+    this.#reason(row, why);
+  }
+
+  /** A ready task nothing can run says why in its state_reason (written only when it changes). */
+  #reason(t: TaskRow, reason: string): void {
+    if (t.state_reason === reason) return;
+    try {
+      this.#d.store.tasks.update(t.id, { state_reason: reason });
+    } catch (err) {
+      log('error', 'scheduler: writing a task\'s state_reason failed', { task: t.id, err: errText(err) });
+    }
+  }
+}
+
+function accountsOf(cfg: FleetConfig): Record<AccountName, WaitClass> {
+  const out: Record<AccountName, WaitClass> = {};
+  for (const [name, a] of cfg.accounts) out[name] = a.wait_class;
+  return out;
+}
+
+function maxTotalOf(cfg: FleetConfig): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [id, m] of Object.entries(cfg.endpoints[LOCAL].models)) if (m.max_total !== undefined) out[id] = m.max_total;
+  return out;
+}

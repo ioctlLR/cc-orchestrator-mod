@@ -405,6 +405,7 @@ export class RouterMonitor extends EventEmitter<{ change: [EndpointView]; health
       account,
       kind: 'router_key',
       standalone_key: ISSUE_KEY,
+      retitle: true,   // the title names the current fault (G415 keeps titles only by default)
       title: `Router key ${this.#keyFile} is ${what}`,
       text: h.message,
     });

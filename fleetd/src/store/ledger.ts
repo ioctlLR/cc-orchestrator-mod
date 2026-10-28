@@ -11,6 +11,9 @@
 //                              read again. Rows written around the repo are not seen by it.
 //   overlapping(from, to, ks)  rows of those kinds that started before `to` and ended after `from` or are open,
 //                              by attempt, started_at, id (the swap log's held and waiting attempts)
+//   lastStarted(attempt, k)    the latest started_at of the attempt's rows of one kind (8b's lastActive)
+//   closedDurations(k, f, t)   the durations of the closed rows of one kind that ended in (f, t], ascending (8b's
+//                              p95 request duration)
 //
 // Writers: add (any row, closed or open), close (an open row, once; detail merged), patch (detail merged). add
 // refuses an unknown attempt; close throws on an unknown row and on one already closed (the store's once-only rule).
@@ -182,5 +185,19 @@ export class LedgerRepo {
       `SELECT * FROM attempt_ledger WHERE kind IN (${placeholders(kinds.length)}) AND started_at < ?
        AND (ended_at IS NULL OR ended_at > ?) ORDER BY attempt, started_at, id`,
       ...(kinds as Param[]), to, from).map(toLedger);
+  }
+
+  /** The latest started_at of the attempt's rows of `kind`, or null with none (8b's lastActive, G391). */
+  lastStarted(attempt: number, kind: LedgerKind): number | null {
+    const r = row(this.store.db, 'SELECT MAX(started_at) AS at FROM attempt_ledger WHERE attempt = ? AND kind = ?', attempt, kind);
+    return r?.at === null || r?.at === undefined ? null : Number(r.at);
+  }
+
+  /** ended_at − started_at of every closed row of `kind` that ended in (from, to], ascending (8b's p95, G389). */
+  closedDurations(kind: LedgerKind, from: number, to: number): number[] {
+    return rows(this.store.db,
+      `SELECT ended_at - started_at AS ms FROM attempt_ledger WHERE kind = ? AND ended_at IS NOT NULL
+       AND ended_at > ? AND ended_at <= ? ORDER BY ms`,
+      kind, from, to).map((r) => Number(r.ms));
   }
 }

@@ -124,8 +124,8 @@ const TASK_NODE = 'task';
 const TASK_INPUT = 'input';
 
 const CREATED_BY_FLEETD = 'fleetd';
-/** A steering choice made in assign() or promote() waits here (the task's notes) for prepareClaim. */
-const STEER_KEY = 'steer_choice';
+/** A steering choice made in assign() or promote() waits here (the task's notes) for prepareClaim (8b's loop reads it). */
+export const STEER_KEY = 'steer_choice';
 
 export class TemplateEngine {
   readonly #store: Store;

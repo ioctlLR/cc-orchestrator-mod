@@ -45,7 +45,7 @@ import assert from 'node:assert/strict';
 
 import type { EngineEvent } from '../../src/templates/engine.ts';
 import type { TaskRow } from '../../src/store/tasks.ts';
-import { ANTHROPIC_NOT_BUILT, SCHEDULER_TICK_MS, type ScriptAct } from '../../src/scheduler/loop.ts';
+import { ANTHROPIC_NOT_BUILT, JUDGE_NOT_ANTHROPIC, SCHEDULER_TICK_MS, type ScriptAct } from '../../src/scheduler/loop.ts';
 import {
   FIX, IMPLEMENT, ACT_ONLY, ACT_OTHER, JUDGE_ONLY, canned, closeRigs, direct, launchReady, model, pipelineOf, runningRow, setup,
   switchable, task, tick, typeOf, type Rig,
@@ -155,6 +155,39 @@ describe('P: pause, resume, stop', () => {
     h.st = 'ended';
     assert.equal(r.s.stop(), 0);
   });
+
+  for (const what of ['a lease wait', 'an open swap'] as const) {
+    it(`P2 a running job on a resident model stops with 'file' under ${what} (G411)`, async () => {
+      const r = setup({ plan: launchReady });
+      await r.s.start();
+      const t = direct(r, 'implementer');
+      await tick(r);
+      const h = r.esa.handle(runningRow(r, t).id);
+      if (what === 'a lease wait') r.leases.waits[IMPLEMENT] = { position: 1 };
+      else r.store.endpoints.swapStart({ endpoint: 'llama-router', gpu: '0', model_left: IMPLEMENT, model_loaded: null, at: r.clock.now() });
+      assert.equal(r.s.stop(), 1);
+      await r.s.idle();
+      assert.equal(h.calls.at(-1), 'stop:file');
+    });
+  }
+
+  it('H2 a held job whose stop failed is stopped again at the next tick', async () => {
+    const r = setup();
+    await r.s.start();
+    const t = direct(r, 'implementer');
+    await tick(r);
+    const h = r.esa.handle(runningRow(r, t).id);
+    r.s.pause();
+    await tick(r);
+    await r.engine.handle({ kind: 'cancel', task: task(r, t).root });
+    h.stopError = new Error('esa refused the stop');
+    await tick(r);
+    assert.equal(h.count('stop:'), 1);
+    h.stopError = undefined;
+    await tick(r);
+    assert.deepEqual(h.calls.filter((c) => c.startsWith('stop:')), ['stop:file', 'stop:file']);
+    assert.equal(h.count('release'), 0);
+  });
 });
 
 // =============================================================================================
@@ -195,6 +228,19 @@ describe('A: Anthropic-typed tasks (G54)', () => {
       assert.equal(i.replacement, false);
     }
     assert.deepEqual(last(r.inputs).ready, []);
+  });
+
+  it('a judge whose config type has a profile is left ready with the reason, never in the plan\'s input', async () => {
+    const r = setup({ dev: true, scripted: true });
+    const { model: _m, ...judge } = typeOf(r, 'judge');
+    r.cfg.agents.set('judge', { ...judge, profile: 'flash', backend: 'esa' });
+    await r.s.start();
+    const t = pipelineOf(r, JUDGE_ONLY.name);
+    await tick(r);
+    assert.equal(task(r, t).state, 'ready');
+    assert.equal(task(r, t).state_reason, JUDGE_NOT_ANTHROPIC);
+    assert.deepEqual(last(r.inputs).ready, []);
+    assert.equal(r.esa.specs.length + r.scripted!.specs.length, 0);
   });
 
   it('they launch while the router is down, and not while stopped', async () => {

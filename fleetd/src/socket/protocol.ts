@@ -120,13 +120,14 @@ export const ACTING_CALLS = ['approve', 'deny', 'grants', 'revoke', 'token', 'pr
 export type ActingCall = typeof ACTING_CALLS[number];
 
 /** Calls registered in step 1 but answered 501 until the build step named here implements them
- * (BUILD-PLAN's order: the scheduler's pause/resume/stop and the token files are step 2; unseen is
- * built, F2). The parcel calls (parcel_send, parcel_list, parcel_read, parcel_import) are built (F3:
- * handlers/parcels.ts, handlers/parcel-import.ts) and left this table, as did result, guide and gc
- * (8c: handlers/{result,guide,gc}.ts); none of them is in buildCalls: main.ts registers them, the
- * parcel calls with 2a's git runner as import's ParcelGit and gc with 6d's Cleanup, beside project_add. */
+ * (BUILD-PLAN's order: the token files are step 2; unseen is built, F2). The parcel calls
+ * (parcel_send, parcel_list, parcel_read, parcel_import) are built (F3: handlers/parcels.ts,
+ * handlers/parcel-import.ts) and left this table, as did result, guide and gc (8c:
+ * handlers/{result,guide,gc}.ts) and pause, resume and stop (8b: handlers/{pause,resume,stop}.ts);
+ * none of them is in buildCalls: main.ts registers them, the parcel calls with 2a's git runner as
+ * import's ParcelGit, gc with 6d's Cleanup and pause/resume/stop with 8b's Scheduler, beside project_add. */
 export const LATER_CALLS: Readonly<Record<string, number>> = Object.freeze({
-  pause: 2, resume: 2, stop: 2, token: 2,
+  token: 2,
 });
 
 export function isActingCall(name: string): boolean {

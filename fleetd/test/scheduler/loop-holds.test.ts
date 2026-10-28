@@ -21,9 +21,11 @@
 //      and handoff, replacement true, no second row, failed_attempts unchanged. [§5 Endpoint outage; 5a O1, O2]
 //   W1 Each decision's wait message → store.issues.raise(waitIssue(m)): account m.account, root topRoot(m.root) (up
 //      pipelines.parent_task to a pipeline with none), its issue_events row of kind 'wait'; raised only when (kind,
-//      holder, by) differ from the last one this loop raised for that (account, top root). The text names the
-//      holder by its account's first configured name when the holder is an account, and, when by is non-null,
-//      the time as HH:MM local (new Date(by).toTimeString().slice(0, 5)); the rest of the wording is copy.
+//      holder, rendered text) differ from the last one this loop raised for that (account, top root) (ruled, G58:
+//      the text, not `by`, since a 'yield' or 'starting' by moves with now); a plan that gives the pipeline no
+//      message ends the episode, so the same text raises again when contention returns. The text names the
+//      holder by its account's first configured name when the holder is an account, and, for 'held' when by is
+//      non-null ('starting' and 'yield' carry no time), the time as HH:MM local (new Date(by).toTimeString().slice(0, 5)); the rest of the wording is copy.
 //      [§5 "<name> is using the GPU; your work resumes by HH:mm", "These wait messages are issues"; G58 "one wait
 //      issue per top-level pipeline, updated"; G388]
 //   W2 p95RequestMs(store, now): nearest-rank p95 of (ended_at − started_at) over the closed 'request' ledger rows
@@ -241,6 +243,31 @@ describe('W: wait messages', () => {
     await tick(r);
     assert.equal(events().length, 2);
     assert.ok(events()[1]!.text.includes(hhmm(T0 + 900_000)));
+  });
+
+  it('W1 a plan with no message for the pipeline ends the episode: the same text raises again later', async () => {
+    const p = switchable(canned([]));
+    const r = setup({ plan: p.fn });
+    await r.s.start();
+    const root = task(r, direct(r, 'implementer')).root;
+    const m: WaitMessage = { account: 'owner', root, by: null, holder: 'second', kind: 'held' };
+    p.use(canned([{ waitMessages: [m] }, { waitMessages: [] }, { waitMessages: [] }, { waitMessages: [m] }]));
+    for (let i = 0; i < 4; i++) await tick(r);
+    const issue = r.store.issues.open('owner').find((i) => i.root === root);
+    assert.ok(issue);
+    assert.equal(r.store.issues.events(issue.id).filter((e) => e.kind === 'wait').length, 2);
+  });
+
+  it("W1 a wait issue keeps the pipeline issue's title (G415: the creating raise titles it)", async () => {
+    const p = switchable(canned([]));
+    const r = setup({ plan: p.fn });
+    await r.s.start();
+    const root = task(r, direct(r, 'implementer')).root;
+    const id = r.store.issues.raise({ account: 'owner', kind: 'escalation', root, title: 'Escalation: implementer', text: 'x' });
+    p.use(canned([{ waitMessages: [{ account: 'owner', root, by: null, holder: 'second', kind: 'held' }] }]));
+    await tick(r);
+    assert.equal(r.store.issues.get(id)?.title, 'Escalation: implementer');
+    assert.deepEqual(r.store.issues.events(id).map((e) => e.kind), ['escalation', 'wait']);
   });
 
   it("W1 waitIssue and topRoot: a card's message goes on its spec's pipeline, for the recipient", () => {

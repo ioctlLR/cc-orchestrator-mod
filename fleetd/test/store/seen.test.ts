@@ -129,9 +129,10 @@ describe('SeenRepo', () => {
     assert.deepEqual(seen.peek('owner'), {
       more: false,
       items: [
-        { id: w, kind: 'wait', at: T0 + 10, title: 'Album page', text: 'resumes by 14:05', root },
+        // The issue's title, set by the raise that created it (G415).
+        { id: w, kind: 'wait', at: T0 + 10, title: 'Build the album page', text: 'resumes by 14:05', root },
         { id: p, kind: 'parcel', at: T0 + 20, title: 'Parcel from second', text: 'A parcel arrived from second.', parcel: p },
-        { id: c, kind: 'completion', at: T0 + 30, title: 'Album page', text: 'done', root },
+        { id: c, kind: 'completion', at: T0 + 30, title: 'Build the album page', text: 'done', root },
       ],
     });
   });
