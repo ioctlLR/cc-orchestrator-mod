@@ -39,15 +39,16 @@ export const PROTOCOL_MESSAGE = 'fleetd speaks protocol 2, this client 1: update
 // three. Checked 2026-10-20: F1-F4 are built. F3's four parcel calls (send, list, read, import)
 // left LATER_CALLS; main.ts registers them beside buildCalls, but this fake leaves them unknown
 // (404 "no such call") and the parcel tests answer them explicitly. Checked 2026-10-28: 8c's
-// result, guide and gc left LATER_CALLS and main.ts registers them beside buildCalls; they come
-// last here, with the default answer `{}`.
+// result, guide and gc left LATER_CALLS; 8b's pause, resume and stop followed; fleetd's
+// src/daemon/wire.ts (9b) registers all six beside buildCalls; they come last here, with the
+// default answer `{}`.
 export const BUILT_CALLS = [
   'attach', 'detach', 'poll_wakes',
   'status', 'endpoints', 'create_task', 'cancel', 'retry', 'answer', 'approve', 'deny', 'grants', 'revoke', 'unseen',
-  'result', 'guide', 'gc',
+  'result', 'guide', 'gc', 'pause', 'resume', 'stop',
 ] as const
 export const LATER_CALLS: Readonly<Record<string, number>> = {
-  pause: 2, resume: 2, stop: 2, token: 2,
+  token: 2,
 }
 
 /** fleetd's ff_done outcomes (src/store/wakes.ts FF_OUTCOMES; the sync test checks the copy). */

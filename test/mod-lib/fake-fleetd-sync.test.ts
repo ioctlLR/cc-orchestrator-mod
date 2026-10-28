@@ -31,18 +31,18 @@ test("the fake's LATER_CALLS equal fleetd's", () => {
   assert.deepEqual({ ...FAKE_LATER }, { ...LATER_CALLS })
 })
 
-// main.ts registers more calls beside buildCalls (fleetd/src/main.ts, the server's `calls`):
+// wire.ts registers more calls beside buildCalls (fleetd/src/daemon/wire.ts, the server's `calls`):
 // project_add and F3's parcel calls, which the fake leaves unknown (its tests answer them
 // explicitly), then 8c's result, guide and gc, which it lists last.
-const MAIN_EXTRAS = ['result', 'guide', 'gc']
+const MAIN_EXTRAS = ['result', 'guide', 'gc', 'pause', 'resume', 'stop']
 
-test("the fake's built calls are fleetd's: the built-ins, then buildCalls, then main.ts's 8c calls", () => {
+test("the fake's built calls are fleetd's: the built-ins, then buildCalls, then wire.ts's 8c and 8b calls", () => {
   assert.deepEqual([...FAKE_BUILT], ['attach', 'detach', 'poll_wakes', ...buildCalls({} as HandlerDeps).map(c => c.name), ...MAIN_EXTRAS])
 })
 
-test("main.ts registers the 8c calls the fake lists beside buildCalls", () => {
-  const main = readFileSync(new URL('../../fleetd/src/main.ts', import.meta.url), 'utf8')
-  for (const f of ['resultCall', 'guideCall', 'gcCall']) assert.match(main, new RegExp(`\\b${f}\\(`), f)
+test("wire.ts registers the 8c and 8b calls the fake lists beside buildCalls", () => {
+  const main = readFileSync(new URL('../../fleetd/src/daemon/wire.ts', import.meta.url), 'utf8')
+  for (const f of ['resultCall', 'guideCall', 'gcCall', 'pauseCall', 'resumeCall', 'stopCall']) assert.match(main, new RegExp(`\\b${f}\\(`), f)
 })
 
 test("the fake's FF_OUTCOMES equal fleetd's", () => {
