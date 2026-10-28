@@ -23,9 +23,11 @@
 //     not from the command line, `<state>/gitconfig` or the repo's common `config`, and any repo key
 //     outside what fleetd writes: `core.{filemode,bare,logallrefupdates,ignorecase,symlinks,
 //     precomposeunicode}`, `remote.<n>.{url,fetch,pushurl}` whose url is `https://github.com/...` or an
-//     absolute path, and the value-pinned keys (owner's ruling 2026-10-20 18:15): `core.sharedrepository`
-//     only `1`, `receive.denynonfastforwards` only `true`, `core.repositoryformatversion` only `0` or
-//     `1`, `extensions.objectformat` only `sha1` or `sha256`, and no other `extensions.*` key. A pinned
+//     absolute path, and the value-pinned keys (owner's ruling 2026-10-20 18:15, as amended by
+//     REMOTE-HELPER-2026-10-20 decision 4, ruled 2026-10-23): `receive.denynonfastforwards` only
+//     `true`, `core.repositoryformatversion` only `0` or `1`, `extensions.objectformat` only `sha1` or
+//     `sha256`, and no other `extensions.*` key. `core.sharedrepository` is refused at any value,
+//     `1` included: fleetd's clones are `git init --bare` with no `--shared` (DESIGN §2b). A pinned
 //     value is compared as git lists it (the stored spelling: a hand-written `yes` is refused). A
 //     listing git itself refuses (an invalid `extensions.objectformat`) is a refusal too, and its
 //     message names the key (git's stderr does). A refused command never runs: the table below runs
@@ -55,7 +57,8 @@
 //     commit, update-ref, push and fetch by remote name, worktree add and status. Not covered: hooks
 //     of a local push *target* (git's local transport drops `-c` settings for the receiving side,
 //     checked with git 2.53); fleetd's own bare clones carry no runnable hooks
-//     (test/git/project-add.test.ts).
+//     (test/git/project-create.test.ts), and pushes into them go through `git_stream`, whose
+//     receive-pack runs with fleetd's own `core.hooksPath` (test/git/stream.test.ts).
 //   - a worktree whose `.git` file was rewritten to point at another repo is ignored: git() works on
 //     the git dir and work tree it is given, wherever the process cwd is.
 //   - a code in `okCodes` (default [0]) resolves with `code`; any other exit rejects with an Error whose
@@ -71,7 +74,8 @@
 // `add -A` even under the full `-c` set; the listing above sees only the outer repo's config. The
 // gate before `add -A` is 2b/2c's.
 //
-// Until src/git/{run,env}.ts exist this file fails to import.
+// Against the pre-rework run.ts (core.sharedrepository pinned to `1`) the `core.sharedrepository=1`
+// row fails; every other row passes there too.
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -550,9 +554,18 @@ const ROWS: Row[] = [
     what: 'receive.denynonfastforwards=yes', key: /receive\.denynonfastforwards/i,
     plant: (c) => sh(c.repo, ['config', 'receive.denyNonFastforwards', 'yes']),
   },
+  // core.sharedrepository is refused at any value (REMOTE-HELPER decision 4): `1` was the old pin.
   {
     what: 'core.sharedrepository=0', key: /core\.sharedrepository/i,
     plant: (c) => sh(c.repo, ['config', 'core.sharedRepository', '0']),
+  },
+  {
+    what: 'core.sharedrepository=1 (what --shared=group writes)', key: /core\.sharedrepository/i,
+    plant: (c) => sh(c.repo, ['config', 'core.sharedRepository', '1']),
+  },
+  {
+    what: 'core.sharedrepository=group', key: /core\.sharedrepository/i,
+    plant: (c) => sh(c.repo, ['config', 'core.sharedRepository', 'group']),
   },
   {
     // git reads worktree config even at repositoryformatversion 0 (checked with git 2.53).
@@ -610,8 +623,7 @@ describe("git(): a repo config holding anything fleetd did not write is refused,
     const c = await setup();
     sh(c.repo, ['config', 'core.ignorecase', 'false']);
     sh(c.repo, ['config', 'core.symlinks', 'true']);
-    // The value-pinned keys at the values `git init --bare --shared=group` writes (DESIGN §2b's clone).
-    sh(c.repo, ['config', 'core.sharedRepository', '1']);
+    // The value-pinned keys at the values fleetd writes (no core.sharedRepository: decision 4).
     sh(c.repo, ['config', 'receive.denyNonFastforwards', 'true']);
     sh(c.repo, ['config', 'core.repositoryformatversion', '1']);
     sh(c.repo, ['config', 'extensions.objectFormat', 'sha1']);
@@ -624,14 +636,17 @@ describe("git(): a repo config holding anything fleetd did not write is refused,
     assertNoMarkers(c);
   });
 
-  it('a shared bare clone as git init writes it runs, sha1 and sha256 (G98, owner\'s ruling 2026-10-20)', async () => {
+  it('a bare clone as fleetd writes it runs, sha1 and sha256 (G98; DESIGN §2b; REMOTE-HELPER decision 4)', async () => {
     const c = await setup();
     for (const format of ['sha1', 'sha256'] as const) {
       const src = scaf(path.join(c.root, `src-${format}`), { objectFormat: format });
-      const bare = path.join(c.root, `shared-${format}.git`);
+      const bare = path.join(c.root, `clone-${format}.git`);
       fs.mkdirSync(bare);
-      sh(bare, ['init', '-q', '--bare', '--shared=group', `--object-format=${format}`, '-b', 'main']);
-      assert.equal(sh(bare, ['config', '--get', 'receive.denyNonFastforwards']), 'true', 'harness: git init --shared wrote no denyNonFastforwards');
+      // As fleetd creates it (seams "What moves"): no --shared, no template, then denyNonFastforwards.
+      sh(bare, ['init', '-q', '--bare', '--template=', `--object-format=${format}`, '--initial-branch=main']);
+      assert.equal(gitTry(bare, ['config', '--get', 'receive.denyNonFastforwards']).status, 1, 'harness: plain git init --bare wrote denyNonFastforwards');
+      assert.equal(gitTry(bare, ['config', '--get', 'core.sharedRepository']).status, 1, 'harness: git init --bare without --shared wrote core.sharedRepository');
+      sh(bare, ['config', 'receive.denyNonFastforwards', 'true']);
       sh(bare, ['fetch', '-q', src.dir, 'main:refs/heads/main']);
       const e = gitEnv(c.p, { gitDir: bare });
       assert.equal(await ok(e, ['rev-parse', 'refs/heads/main']), src.head);

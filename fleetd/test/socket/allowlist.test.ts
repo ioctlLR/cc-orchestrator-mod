@@ -86,8 +86,9 @@ const STUBBED_ACTING = Object.keys(ACTING_BODIES);
 describe('authorizePeer', () => {
   const accounts = [acct('owner', OWNER_UID), acct('second', SECOND_UID), acct('nouid')];
 
-  it('ACTING_CALLS is §2b\'s list', () => {
-    assert.deepEqual([...ACTING_CALLS].sort(), ['approve', 'deny', 'grants', 'revoke', 'token']);
+  // 2a rework (G133): project_add acts for the owner; git_stream is an Upgrade route, not a call here.
+  it('ACTING_CALLS is §2b\'s list plus project_add', () => {
+    assert.deepEqual([...ACTING_CALLS].sort(), ['approve', 'deny', 'grants', 'project_add', 'revoke', 'token']);
   });
 
   it("an account's uid → that account", () => {

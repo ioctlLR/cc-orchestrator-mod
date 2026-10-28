@@ -1,313 +1,327 @@
-// Sub-item 2a: `fleet project add` (STEP-2-PLAN §3 2a, §6 G33, G42; DESIGN §2b Projects, §12).
+// 2a rework: `fleet project add` as a client of fleetd (G133 ruling; DESIGN §2b Projects and "Git
+// through fleetd"; 2a-rework-seams.md "fleet project add (CLI)").
 //
-//   fleet project add <checkout> --account <a> [--source local|GitHub] [--org <o>]
-//                     [--state-dir <dir>] [--config-dir <dir>]
+//   fleet project add <checkout> --account <a> [--source local|GitHub --org <o>] [--socket <path>]
 //
 // Spawned as `node --import tsx fleetd/src/cli/fleet.ts project add ...` with a clean environment
-// (PATH, HOME set to a temp dir, LANG). What a project add writes is pinned in
-// test/git/project-add.test.ts; this file pins the command line.
+// (PATH, HOME a temp dir, LANG; FLEET_SOCKET only where a row sets it) against an in-process
+// SocketServer: the real `project_add` call and `git_stream` route (wired as test/git/stream.test.ts
+// wires them), a fake peerCred counting connections. The child's PATH does not hold the helper's
+// shim dir: the CLI puts `fleetd/bin` first for its own push. What fleetd writes is pinned in
+// test/git/project-create.test.ts, the owner's reads and the key in test/git/checkout.test.ts.
 //
-// Seam: the `fleet` user's home is looked up by running `getent passwd fleet`, found on PATH. Each test
-// puts a fake `getent` first on the child's PATH, so no test depends on the host having (or lacking) a
-// `fleet` user: by default it answers "no such user" (exit 2, as getent does); a test that wants one
-// gets a passwd line whose home is a temp dir. The fake logs its arguments, so the no-flag tests
-// (success and refusal) show the lookup went through it. The defaults themselves (`<home>/.cache/fleet`,
-// `<home>/projects`, `<home>/.config/fleet`, and `<state-dir>/projects` under --state-dir) are computed
-// in `src/daemon/args.ts` beside the socket default and shared by the daemon (its own home) and the CLI
-// (the `fleet` user's home), G42 as amended by G77.
+// Seam: the `fleet` user's home is looked up with `getent passwd fleet`, found on PATH; each test puts
+// a fake `getent` first (by default "no such user", exit 2; with `fleetUser`, a passwd line whose home
+// is a temp dir), logging its arguments.
 //
-// Rules pinned here that DESIGN.md and G42 leave implicit:
-//   - success is exit 0; a usage error (no checkout, no --account, an unknown flag, a flag with no
-//     value) is exit 2; a refusal is exit 1; a bad --source value is 1 or 2. Every failure has the
-//     command's own message on stderr, no stack trace, and writes nothing; each test matches one
-//     keyword of that message, case-insensitively.
-//   - with --state-dir S the clone is at S/projects/<key> (G42); with --config-dir C the project file
-//     is C/projects/<key>.json. With both, no `fleet` user is needed.
-//   - without them (G42 as amended by G77): the `fleet` user's home F, never the invoker's $HOME: the
-//     state dir F/.cache/fleet (fleetd's default; `<state>/gitconfig` lands there), the clone at
-//     F/projects/<key>, the project file at F/.config/fleet/projects/<key>.json (fleetd's default
-//     config dir). Nothing is created under $HOME/.cache, $HOME/projects or $HOME/.config/fleet.
-//   - a default is needed and there is no `fleet` user: refused (exit 1) after `getent passwd fleet`,
-//     nothing written. That holds for no flags, for --state-dir alone (the config dir still defaults)
-//     and for --config-dir alone (the state dir still defaults).
-//   - a relative checkout path is resolved against the cwd, then realpath'd (G33).
-//   - $HOME/.gitconfig is byte-identical afterwards (nothing written to the owner's global git config).
+// Rules pinned here that the docs leave implicit:
+//   - exit 0 ok; 2 a usage error (no checkout, no --account, a flag with no value, an unknown flag,
+//     two checkouts, and the gone --state-dir and --config-dir); 1 a refusal; a bad --source value is
+//     1 or 2. Every failure has a message on stderr and no stack trace.
+//   - the socket: --socket, else FLEET_SOCKET, else `<fleet home>/run/fleetd.sock`; none of them and
+//     no `fleet` user → exit 1 after `getent passwd fleet`, with nothing sent.
+//   - a refusal decided on the owner side (usage, not a checkout, an existing `fleet` remote whose url
+//     or pushurl is not `fleet::<key>`) opens no connection to fleetd and leaves the checkout's
+//     `.git/config` byte-identical. fleetd's refusal (an unknown account) is exit 1 with fleetd's
+//     message, and the checkout gets no remote.
+//   - success prints `project <key>: remote fleet = fleet::<key>, <branch> pushed|already there`;
+//     afterwards the checkout's remote `fleet` is `fleet::<key>` (no pushurl), the clone holds the
+//     current branch at the checkout's HEAD and no other ref, and a later plain `git push fleet <branch>` with FLEET_SOCKET set
+//     and the shim on PATH works. A re-run is exit 0, `already there`, moves nothing and changes
+//     neither the project file nor the checkout's config.
+//   - a push that fails after the project was created is exit 1, naming `git push fleet <branch>`.
+//   - the owner's `~/.gitconfig` is byte-identical afterwards.
 //
-// src/cli/fleet.ts exists (router-key set), so until `project add` is added these fail on their
-// exit-code assertions, whose messages carry the child's stderr.
+// Until src/socket/handlers/project-add.ts exists this file fails to import.
 
-import { describe, it, after, afterEach } from 'node:test';
+import { describe, it, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { SocketServer } from '../../src/socket/server.ts';
+import { projectAddCall } from '../../src/socket/handlers/project-add.ts';
+import { ensureGitconfig } from '../../src/git/env.ts';
+import { paths, type Paths } from '../../src/daemon/paths.ts';
+import type { PeerCred } from '../../src/socket/protocol.ts';
+import { realClock } from '../../src/util/clock.ts';
 import { tmpDir } from '../helpers/tmp.ts';
-import { scaf, sh } from '../helpers/git-repo.ts';
+import { memoryStore } from '../helpers/store.ts';
+import { FLEET_UID, PEERS, loadHarnessConfig, staticSource } from '../helpers/socket-client.ts';
+import { scaf, sh, gitTry, gitAsync, commit, assertGitThroughFleetd, helperEnv, hooksDir } from '../helpers/git-repo.ts';
 
 const REPO = path.resolve(import.meta.dirname, '..', '..', '..');
 const FLEET = path.join(REPO, 'fleetd', 'src', 'cli', 'fleet.ts');
-const FIXTURE_ACCOUNT = path.join(REPO, 'fleetd', 'test', 'fixtures', 'config', 'basic', 'accounts', 'owner.json');
 const USER = os.userInfo().username;
-// Resolved here, so a child started in another cwd (the relative-path case) still finds tsx.
+// Resolved here, so a child started in another cwd still finds tsx.
 const TSX = import.meta.resolve('tsx');
+const GITCONFIG_BODY = '[user]\n\tname = Owner Person\n\temail = owner@home.invalid\n';
+
+before(() => { assertGitThroughFleetd(); });
 
 const children = new Set<ChildProcess>();
-function killAll(): void {
+const servers: (() => Promise<void>)[] = [];
+afterEach(async () => {
   for (const c of children) if (c.exitCode === null && c.signalCode === null) c.kill('SIGKILL');
   children.clear();
-}
-afterEach(killAll);
-after(killAll);
-
-interface Run { code: number | null; stdout: string; stderr: string }
-
-function run(c0: Ctx, args: string[], cwd = REPO): Promise<Run> {
-  const c = spawn(process.execPath, ['--import', TSX, FLEET, 'project', 'add', ...args], {
-    cwd, env: { PATH: `${c0.bin}:${process.env.PATH ?? '/usr/bin:/bin'}`, HOME: c0.home, LANG: process.env.LANG ?? 'C.UTF-8' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  children.add(c);
-  let stdout = '';
-  let stderr = '';
-  c.stdout!.on('data', (d) => (stdout += d));
-  c.stderr!.on('data', (d) => (stderr += d));
-  const killer = setTimeout(() => c.kill('SIGKILL'), 30_000);
-  return new Promise((resolve) => {
-    c.on('close', (code) => {
-      clearTimeout(killer);
-      children.delete(c);
-      resolve({ code, stdout, stderr });
-    });
-  });
-}
-
-function assertExit(r: Run, ...codes: number[]): void {
-  assert.ok(codes.includes(r.code ?? -1), `exit ${r.code}, want ${codes.join(' or ')}; stderr: ${r.stderr}`);
-  assert.ok(!/ERR_MODULE_NOT_FOUND|triggerUncaughtException|^\s+at /m.test(r.stderr), `crashed: ${r.stderr}`);
-  if (r.code !== 0) assert.ok(r.stderr.trim().length > 0, 'a failure with no message on stderr');
-}
+  for (const close of servers.splice(0)) await close();
+});
+after(() => { for (const c of children) c.kill('SIGKILL'); });
 
 interface Ctx {
-  root: string; home: string; state: string; config: string; checkout: string; head: string; gitconfig: string;
-  /** The fake getent's dir (first on the child's PATH), its call log, and the `fleet` user's home it reports. */
+  root: string; home: string; checkout: string; head: string; gitconfig: string;
   bin: string; getentCalls: string; fleetHome: string;
+  p: Paths; configDir: string; socket: string;
+  /** Connections fleetd saw; the peer each reports; the peer once a project_add has answered (if set). */
+  conns: number; peer: PeerCred; afterAdd?: PeerCred;
 }
 
-/**
- * `fleetUser`: whether the fake getent knows a `fleet` user (home `<root>/fleet-home`, holding the
- * default config dir with the owner's account). Without it, getent exits 2 like the real one does.
- */
-function setup(o: { origin?: string; fleetUser?: boolean } = {}): Ctx {
+/** `fleetUser`: the fake getent knows `fleet` (home `<root>/fleet-home`), and fleetd listens at its `run/fleetd.sock`. */
+async function setup(o: { origin?: string; fleetUser?: boolean } = {}): Promise<Ctx> {
   const root = tmpDir();
   const home = path.join(root, 'home');
   fs.mkdirSync(home);
   const gitconfig = path.join(home, '.gitconfig');
-  fs.writeFileSync(gitconfig, '[user]\n\tname = Owner Person\n\temail = owner@home.invalid\n');
-  // The invoker's own default config dir also holds the account, so a CLI that wrongly defaults to
-  // $HOME succeeds there and is caught by the location assertions, not by a missing account.
-  for (const d of [path.join(home, '.config', 'fleet'), path.join(root, 'config')]) {
-    fs.mkdirSync(path.join(d, 'accounts'), { recursive: true });
-    fs.copyFileSync(FIXTURE_ACCOUNT, path.join(d, 'accounts', 'owner.json'));
-  }
+  fs.writeFileSync(gitconfig, GITCONFIG_BODY);
   const fleetHome = path.join(root, 'fleet-home');
-  if (o.fleetUser) {
-    fs.mkdirSync(path.join(fleetHome, '.config', 'fleet', 'accounts'), { recursive: true });
-    fs.copyFileSync(FIXTURE_ACCOUNT, path.join(fleetHome, '.config', 'fleet', 'accounts', 'owner.json'));
-  }
   const bin = path.join(root, 'bin');
   fs.mkdirSync(bin);
   const getentCalls = path.join(root, 'getent-calls');
   const q = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
   fs.writeFileSync(path.join(bin, 'getent'), [
-    '#!/bin/sh',
-    `echo "$*" >> ${q(getentCalls)}`,
-    o.fleetUser
-      ? `if [ "$1" = passwd ] && [ "$2" = fleet ] && [ $# -eq 2 ]; then echo ${q(`fleet:x:9999:9999:fleet:${fleetHome}:/bin/sh`)}; exit 0; fi`
-      : '',
-    'exit 2',
-    '',
+    '#!/bin/sh', `echo "$*" >> ${q(getentCalls)}`,
+    o.fleetUser ? `if [ "$1" = passwd ] && [ "$2" = fleet ] && [ $# -eq 2 ]; then echo ${q(`fleet:x:9999:9999:fleet:${fleetHome}:/bin/sh`)}; exit 0; fi` : '',
+    'exit 2', '',
   ].join('\n'), { mode: 0o755 });
+
+  const cfg = loadHarnessConfig(root);
+  const configDir = path.join(root, 'config');
   const state = path.join(root, 'state');
-  const config = path.join(root, 'config');
+  fs.mkdirSync(state);
+  const socket = o.fleetUser ? path.join(fleetHome, 'run', 'fleetd.sock') : path.join(root, 'run', 'fleetd.sock');
+  const p = paths({ stateDir: state, configDir, socket, projects: path.join(state, 'projects') });
+  await ensureGitconfig(p);
   const r = scaf(path.join(root, 'src', 'widget'), { files: { 'a.txt': 'a\n' }, origin: o.origin });
-  return { root, home, state, config, checkout: r.dir, head: r.head, gitconfig, bin, getentCalls, fleetHome };
+  const c: Ctx = { root, home, checkout: r.dir, head: r.head, gitconfig, bin, getentCalls, fleetHome, p, configDir, socket, conns: 0, peer: PEERS.owner };
+  const store = memoryStore(realClock);
+  // Wrapped so a test can switch the peer once project_add has answered (the helper's stream comes after).
+  const add = projectAddCall({ paths: p, configDir, config: () => cfg });
+  const deps = {
+    store, config: staticSource(cfg), clock: realClock, fleetUid: FLEET_UID, dev: false,
+    peerCred: (): PeerCred => { c.conns++; return c.peer; },
+    calls: [{ ...add, handler: async (req: unknown, ctx: unknown) => {
+      const out = await add.handler(req as never, ctx as never);
+      if (c.afterAdd) c.peer = c.afterAdd;
+      return out;
+    } }],
+    gitStream: { paths: p, hooksDir: hooksDir() },
+  };
+  const server = new SocketServer(deps);
+  await server.listen(socket);
+  servers.push(async () => { await server.close().catch(() => undefined); store.close(); });
+  return c;
 }
 
-const dirs = (c: Ctx) => ['--state-dir', c.state, '--config-dir', c.config];
-const GITCONFIG_BODY = '[user]\n\tname = Owner Person\n\temail = owner@home.invalid\n';
+interface Run { code: number | null; stdout: string; stderr: string }
 
-function filesUnder(dir: string): string[] {
-  if (!fs.existsSync(dir)) return [];
-  return (fs.readdirSync(dir, { recursive: true }) as string[]).filter((f) => fs.statSync(path.join(dir, f)).isFile());
+function run(c: Ctx, args: string[], o: { env?: Record<string, string>; cwd?: string } = {}): Promise<Run> {
+  const child = spawn(process.execPath, ['--import', TSX, FLEET, 'project', 'add', ...args], {
+    cwd: o.cwd ?? REPO,
+    env: { PATH: [c.bin, path.dirname(process.execPath), process.env.PATH ?? '/usr/bin:/bin'].join(':'), HOME: c.home, LANG: process.env.LANG ?? 'C.UTF-8', ...o.env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  children.add(child);
+  let stdout = '';
+  let stderr = '';
+  child.stdout!.on('data', (d) => (stdout += d));
+  child.stderr!.on('data', (d) => (stderr += d));
+  const killer = setTimeout(() => child.kill('SIGKILL'), 60_000);
+  return new Promise((resolve) => {
+    child.on('close', (code) => { clearTimeout(killer); children.delete(child); resolve({ code, stdout, stderr }); });
+  });
 }
 
-function assertNothingWritten(c: Ctx, configBefore: string): void {
-  assert.deepEqual(filesUnder(path.join(c.config, 'projects')), [], 'a project file was written');
-  assert.deepEqual(filesUnder(path.join(c.state, 'projects')), [], 'a clone was created under the state dir');
-  assert.deepEqual(filesUnder(path.join(c.home, 'projects')), [], 'a clone was created under HOME');
-  assert.deepEqual(filesUnder(path.join(c.home, '.config', 'fleet', 'projects')), [], 'a project file was written under HOME');
-  assert.deepEqual(filesUnder(path.join(c.fleetHome, 'projects')), [], "a clone was created under the fleet user's home");
-  assert.deepEqual(filesUnder(path.join(c.fleetHome, '.config', 'fleet', 'projects')), [], "a project file was written under the fleet user's home");
-  assert.deepEqual(filesUnder(path.join(c.home, '.cache')), [], 'state was written under HOME');
-  assert.deepEqual(filesUnder(path.join(c.fleetHome, '.cache')), [], "state was written under the fleet user's home");
-  assert.equal(fs.readFileSync(path.join(c.checkout, '.git', 'config'), 'utf8'), configBefore, "the checkout's git config changed");
+function assertExit(r: Run, ...codes: number[]): void {
+  assert.ok(codes.includes(r.code ?? -1), `exit ${r.code}, want ${codes.join(' or ')}; stdout: ${r.stdout}; stderr: ${r.stderr}`);
+  assert.ok(!/ERR_MODULE_NOT_FOUND|triggerUncaughtException|^\s+at /m.test(r.stderr), `crashed: ${r.stderr}`);
+  if (r.code !== 0) assert.ok(r.stderr.trim().length > 0, 'a failure with no message on stderr');
+}
+
+const sock = (c: Ctx) => ['--socket', c.socket];
+const configOf = (c: Ctx) => fs.readFileSync(path.join(c.checkout, '.git', 'config'), 'utf8');
+const cloneOf = (c: Ctx, key: string) => path.join(c.p.projects, ...key.split('/'));
+const fileOf = (c: Ctx, key: string) => path.join(c.configDir, 'projects', `${key}.json`);
+const getentCalls = (c: Ctx) => (fs.existsSync(c.getentCalls) ? fs.readFileSync(c.getentCalls, 'utf8').split('\n').filter(Boolean) : []);
+
+function assertOwnerUntouched(c: Ctx): void {
   assert.equal(fs.readFileSync(c.gitconfig, 'utf8'), GITCONFIG_BODY, "the owner's ~/.gitconfig changed");
 }
 
-const configOf = (c: Ctx) => fs.readFileSync(path.join(c.checkout, '.git', 'config'), 'utf8');
-
-/** The fake getent's logged argument lines ([] when it never ran). */
-function getentCalls(c: Ctx): string[] {
-  try {
-    return fs.readFileSync(c.getentCalls, 'utf8').split('\n').filter(Boolean);
-  } catch {
-    return [];
-  }
-}
-
-describe('fleet project add', { timeout: 120_000 }, () => {
-  it('--state-dir and --config-dir: clone under <state>/projects, project file under <config>/projects (G42)', async () => {
-    const c = setup({ origin: 'https://github.com/Acme/widget.git' });
-    const r = await run(c, [c.checkout, '--account', 'owner', ...dirs(c)]);
-    assertExit(r, 0);
+describe('fleet project add', { timeout: 180_000 }, () => {
+  it('--socket: project file, clone holding the branch, remote fleet = fleet::<key>; a later plain push works', async () => {
+    const c = await setup({ origin: 'https://github.com/Acme/widget.git' });
     const key = 'GitHub/Acme/widget';
-    const clone = path.join(c.state, 'projects', key);
-    assert.equal(sh(clone, ['rev-parse', '--is-bare-repository']), 'true');
-    assert.equal(sh(clone, ['rev-parse', 'refs/heads/main']), c.head);
-    const proj = JSON.parse(fs.readFileSync(path.join(c.config, 'projects', `${key}.json`), 'utf8'));
+    sh(c.checkout, ['checkout', '-q', '-b', 'side']);
+    commit(c.checkout, { 's.txt': 's\n' }, 'side');
+    sh(c.checkout, ['checkout', '-q', 'main']);
+    const r = await run(c, [c.checkout, '--account', 'owner', ...sock(c)]);
+    assertExit(r, 0);
+    assert.match(r.stdout, new RegExp(`project ${key}: remote fleet = fleet::${key}, main pushed`));
+    const proj = JSON.parse(fs.readFileSync(fileOf(c, key), 'utf8'));
     assert.equal(proj.account, 'owner');
     assert.equal(proj.checkout, fs.realpathSync(c.checkout));
-    assert.equal(sh(c.checkout, ['remote', 'get-url', 'fleet']), clone);
-    assert.equal(fs.existsSync(path.join(c.home, 'projects')), false, 'a clone went under HOME despite --state-dir');
-    assert.ok(fs.existsSync(path.join(c.state, 'gitconfig')), '<state>/gitconfig not written under --state-dir');
-    assert.deepEqual(filesUnder(path.join(c.home, '.cache')), [], 'state went under HOME despite --state-dir');
-    assert.equal(fs.readFileSync(c.gitconfig, 'utf8'), GITCONFIG_BODY, "the owner's ~/.gitconfig changed");
+    assert.ok(typeof proj.forge_remote === 'string' && proj.forge_remote.startsWith('https://github.com/Acme/widget'), `forge_remote ${proj.forge_remote}`);
+    assert.equal(sh(cloneOf(c, key), ['rev-parse', 'refs/heads/main']), c.head);
+    assert.deepEqual(sh(cloneOf(c, key), ['for-each-ref', '--format=%(refname)']).split('\n'), ['refs/heads/main'], 'more than the current branch was pushed');
+    assert.equal(sh(c.checkout, ['config', '--get', 'remote.fleet.url']), `fleet::${key}`);
+    assert.equal(gitTry(c.checkout, ['config', '--get', 'remote.fleet.pushurl']).status, 1, 'a pushurl was set');
+
+    const next = commit(c.checkout, { 'b.txt': 'b\n' }, 'second');
+    const push = await gitAsync(c.checkout, ['push', '-q', 'fleet', 'main'], helperEnv(c.socket));
+    assert.equal(push.status, 0, push.stderr);
+    assert.equal(sh(cloneOf(c, key), ['rev-parse', 'refs/heads/main']), next, 'a plain git push fleet main does not work afterwards');
+    assertOwnerUntouched(c);
   });
 
-  it("without --state-dir or --config-dir: the fleet user's home (getent), never $HOME (G42 as amended)", async () => {
-    const c = setup({ fleetUser: true });
+  it('FLEET_SOCKET instead of --socket; no origin → local/<user>/<repo>', async () => {
+    const c = await setup();
+    const r = await run(c, [c.checkout, '--account', 'owner'], { env: { FLEET_SOCKET: c.socket } });
+    assertExit(r, 0);
+    const key = `local/${USER}/widget`;
+    assert.equal(sh(cloneOf(c, key), ['rev-parse', 'refs/heads/main']), c.head);
+    assert.equal(sh(c.checkout, ['config', '--get', 'remote.fleet.url']), `fleet::${key}`);
+  });
+
+  it("no --socket or FLEET_SOCKET: the fleet user's run/fleetd.sock (getent passwd fleet)", async () => {
+    const c = await setup({ fleetUser: true });
     const r = await run(c, [c.checkout, '--account', 'owner']);
     assertExit(r, 0);
-    assert.ok(getentCalls(c).includes('passwd fleet'), 'the fleet user was not looked up with getent passwd fleet');
-    const key = `local/${USER}/widget`;
-    const clone = path.join(c.fleetHome, 'projects', key);
-    assert.equal(sh(clone, ['rev-parse', 'refs/heads/main']), c.head);
-    const proj = JSON.parse(fs.readFileSync(path.join(c.fleetHome, '.config', 'fleet', 'projects', `${key}.json`), 'utf8'));
-    assert.equal(proj.account, 'owner');
-    assert.equal(proj.checkout, fs.realpathSync(c.checkout));
-    assert.equal(sh(c.checkout, ['remote', 'get-url', 'fleet']), clone);
-    assert.equal(fs.existsSync(path.join(c.home, 'projects')), false, "a clone went under the invoker's HOME");
-    assert.deepEqual(filesUnder(path.join(c.home, '.config', 'fleet', 'projects')), [], "a project file went under the invoker's HOME");
-    assert.ok(fs.existsSync(path.join(c.fleetHome, '.cache', 'fleet', 'gitconfig')), "the state dir is not the fleet user's ~/.cache/fleet");
-    assert.deepEqual(filesUnder(path.join(c.home, '.cache')), [], "state went under the invoker's HOME");
-    assert.equal(fs.readFileSync(c.gitconfig, 'utf8'), GITCONFIG_BODY, "the owner's ~/.gitconfig changed");
+    assert.ok(getentCalls(c).includes('passwd fleet'), `getent calls: ${getentCalls(c).join(' | ')}`);
+    assert.equal(sh(cloneOf(c, `local/${USER}/widget`), ['rev-parse', 'refs/heads/main']), c.head);
   });
 
   it('a relative path through a symlink is resolved against the cwd and realpath\'d (G33)', async () => {
-    const c = setup();
+    const c = await setup();
     const links = path.join(c.root, 'links');
     fs.mkdirSync(links);
     fs.symlinkSync(c.checkout, path.join(links, 'w'));
-    const r = await run(c, ['w', '--account', 'owner', ...dirs(c)], links);
-    assertExit(r, 0);
-    const proj = JSON.parse(fs.readFileSync(path.join(c.config, 'projects', 'local', USER, 'widget.json'), 'utf8'));
-    assert.equal(proj.checkout, fs.realpathSync(c.checkout));
+    assertExit(await run(c, ['w', '--account', 'owner', ...sock(c)], { cwd: links }), 0);
+    assert.equal(JSON.parse(fs.readFileSync(fileOf(c, `local/${USER}/widget`), 'utf8')).checkout, fs.realpathSync(c.checkout));
   });
 
-  it('--source and --org name the key', async () => {
-    const c = setup();
-    const r = await run(c, [c.checkout, '--account', 'owner', '--source', 'GitHub', '--org', 'Acme', ...dirs(c)]);
-    assertExit(r, 0);
-    assert.ok(fs.existsSync(path.join(c.config, 'projects', 'GitHub', 'Acme', 'widget.json')));
-    assert.equal(sh(path.join(c.state, 'projects', 'GitHub', 'Acme', 'widget'), ['rev-parse', 'refs/heads/main']), c.head);
-  });
-
-  it('re-running is idempotent: exit 0, the same project file and remote', async () => {
-    const c = setup();
-    assertExit(await run(c, [c.checkout, '--account', 'owner', ...dirs(c)]), 0);
-    const file = path.join(c.config, 'projects', 'local', USER, 'widget.json');
-    const bytes = fs.readFileSync(file, 'utf8');
+  it('a re-run is idempotent: already there, the clone not moved, file and checkout config unchanged', async () => {
+    const c = await setup();
+    const key = `local/${USER}/widget`;
+    assertExit(await run(c, [c.checkout, '--account', 'owner', ...sock(c)]), 0);
+    const bytes = fs.readFileSync(fileOf(c, key), 'utf8');
     const cfg = configOf(c);
-    assertExit(await run(c, [c.checkout, '--account', 'owner', ...dirs(c)]), 0);
-    assert.equal(fs.readFileSync(file, 'utf8'), bytes);
+    commit(c.checkout, { 'later.txt': 'later\n' }, 'later');
+    const r = await run(c, [c.checkout, '--account', 'owner', ...sock(c)]);
+    assertExit(r, 0);
+    assert.match(r.stdout, new RegExp(`project ${key}: remote fleet = fleet::${key}, main already there`));
+    assert.equal(fs.readFileSync(fileOf(c, key), 'utf8'), bytes);
     assert.equal(configOf(c), cfg, "the checkout's git config changed on a re-run");
+    assert.equal(sh(cloneOf(c, key), ['rev-parse', 'refs/heads/main']), c.head, "a re-run moved the clone's branch");
+  });
+
+  it('a push that fails after the project was created: exit 1, naming git push fleet <branch>', async () => {
+    const c = await setup();
+    c.afterAdd = PEERS.fleet; // project_add as the owner; the helper's stream then refused
+    const r = await run(c, [c.checkout, '--account', 'owner', ...sock(c)]);
+    assertExit(r, 1);
+    assert.match(r.stderr, /git push fleet main/);
+    assert.ok(fs.existsSync(fileOf(c, `local/${USER}/widget`)), 'the project was not created');
+    assert.equal(sh(c.checkout, ['config', '--get', 'remote.fleet.url']), `fleet::local/${USER}/widget`);
   });
 });
 
-describe('fleet project add: usage errors and refusals write nothing', { timeout: 120_000 }, () => {
+describe('fleet project add: refusals', { timeout: 180_000 }, () => {
+  /** A refusal decided before any call: no connection, the checkout's config untouched. */
+  function assertNoCall(c: Ctx, before: string): void {
+    assert.equal(c.conns, 0, `fleetd saw ${c.conns} connection(s)`);
+    assert.equal(configOf(c), before, "the checkout's git config changed");
+    assert.deepEqual(fs.existsSync(c.p.projects) ? fs.readdirSync(c.p.projects) : [], [], 'a clone was created');
+    assertOwnerUntouched(c);
+  }
+
   for (const [what, argsOf, keyword] of [
-    ['no --account', (c: Ctx) => [c.checkout, ...dirs(c)], /account/i],
-    ['--account with no value', (c: Ctx) => [c.checkout, ...dirs(c), '--account'], /account/i],
-    ['no checkout', (c: Ctx) => ['--account', 'owner', ...dirs(c)], /checkout/i],
-    ['an unknown flag', (c: Ctx) => [c.checkout, '--account', 'owner', '--bogus', ...dirs(c)], /--bogus/],
-    ['two checkouts', (c: Ctx) => [c.checkout, c.checkout, '--account', 'owner', ...dirs(c)], /argument|checkout/i],
+    ['no --account', (c: Ctx) => [c.checkout, ...sock(c)], /account/i],
+    ['--account with no value', (c: Ctx) => [c.checkout, ...sock(c), '--account'], /account/i],
+    ['no checkout', (c: Ctx) => ['--account', 'owner', ...sock(c)], /checkout/i],
+    ['an unknown flag', (c: Ctx) => [c.checkout, '--account', 'owner', '--bogus', ...sock(c)], /--bogus/],
+    ['two checkouts', (c: Ctx) => [c.checkout, c.checkout, '--account', 'owner', ...sock(c)], /argument|checkout/i],
+    ['--state-dir (gone: fleetd owns its dirs)', (c: Ctx) => [c.checkout, '--account', 'owner', '--state-dir', c.root, ...sock(c)], /--state-dir/],
+    ['--config-dir (gone)', (c: Ctx) => [c.checkout, '--account', 'owner', '--config-dir', c.root, ...sock(c)], /--config-dir/],
+    ['--socket with no value', (c: Ctx) => [c.checkout, '--account', 'owner', '--socket'], /socket/i],
   ] as const) {
     it(`${what} → exit 2`, async () => {
-      const c = setup();
+      const c = await setup();
       const before = configOf(c);
       const r = await run(c, argsOf(c));
       assertExit(r, 2);
-      assert.ok(!/unknown command/.test(r.stderr), `project add is not a command yet: ${r.stderr}`);
+      assert.ok(!/unknown command/.test(r.stderr), `project add is not a command: ${r.stderr}`);
       assert.match(r.stderr, keyword);
-      assertNothingWritten(c, before);
+      assertNoCall(c, before);
     });
   }
 
   it('a --source other than local|GitHub → exit 1 or 2', async () => {
-    const c = setup();
+    const c = await setup();
     const before = configOf(c);
-    const r = await run(c, [c.checkout, '--account', 'owner', '--source', 'gitlab', '--org', 'Acme', ...dirs(c)]);
+    const r = await run(c, [c.checkout, '--account', 'owner', '--source', 'gitlab', '--org', 'Acme', ...sock(c)]);
     assertExit(r, 1, 2);
-    assert.ok(!/unknown command/.test(r.stderr), `project add is not a command yet: ${r.stderr}`);
     assert.match(r.stderr, /source|gitlab/i);
-    assertNothingWritten(c, before);
+    assertNoCall(c, before);
   });
 
-  it('an existing fleet remote with another URL → exit 1', async () => {
-    const c = setup();
-    sh(c.checkout, ['remote', 'add', 'fleet', '/somewhere/else.git']);
+  it('no --socket, no FLEET_SOCKET and no fleet user → exit 1 after getent passwd fleet', async () => {
+    const c = await setup();
     const before = configOf(c);
-    const r = await run(c, [c.checkout, '--account', 'owner', ...dirs(c)]);
+    const r = await run(c, [c.checkout, '--account', 'owner']);
     assertExit(r, 1);
-    assert.match(r.stderr, /remote/i);
-    assertNothingWritten(c, before);
+    assert.match(r.stderr, /user|getent|socket/i);
+    assert.ok(getentCalls(c).includes('passwd fleet'), `getent calls: ${getentCalls(c).join(' | ')}`);
+    assertNoCall(c, before);
   });
 
-  for (const [what, argsOf] of [
-    ['no flags', (c: Ctx) => [c.checkout, '--account', 'owner']],
-    ['--state-dir alone (the config dir still defaults)', (c: Ctx) => [c.checkout, '--account', 'owner', '--state-dir', c.state]],
-    ['--config-dir alone (the state dir still defaults)', (c: Ctx) => [c.checkout, '--account', 'owner', '--config-dir', c.config]],
+  for (const [what, plant] of [
+    ['url', (c: Ctx) => sh(c.checkout, ['remote', 'add', 'fleet', '/somewhere/else.git'])],
+    ['pushurl', (c: Ctx) => {
+      sh(c.checkout, ['remote', 'add', 'fleet', `fleet::local/${USER}/widget`]);
+      sh(c.checkout, ['config', 'remote.fleet.pushurl', '/somewhere/else.git']);
+    }],
   ] as const) {
-    it(`${what} and no fleet user → exit 1 after getent passwd fleet`, async () => {
-      const c = setup();
+    it(`an existing fleet remote whose ${what} is not fleet::<key> → exit 1, no call`, async () => {
+      const c = await setup();
+      plant(c);
       const before = configOf(c);
-      const r = await run(c, argsOf(c));
+      const r = await run(c, [c.checkout, '--account', 'owner', ...sock(c)]);
       assertExit(r, 1);
-      assert.ok(!/unknown command/.test(r.stderr), `project add is not a command yet: ${r.stderr}`);
-      assert.match(r.stderr, /user|getent/i);
-      assert.ok(getentCalls(c).includes('passwd fleet'), `the fleet user was not looked up with getent passwd fleet: ${getentCalls(c).join(' | ')}`);
-      assertNothingWritten(c, before);
+      assert.match(r.stderr, /remote/i);
+      assertNoCall(c, before);
     });
   }
 
-  it('a directory that is not a git checkout → exit 1', async () => {
-    const c = setup();
+  it('a directory that is not a git checkout → exit 1, no call', async () => {
+    const c = await setup();
     const plain = path.join(c.root, 'plain');
     fs.mkdirSync(plain);
     const before = configOf(c);
-    const r = await run(c, [plain, '--account', 'owner', ...dirs(c)]);
+    const r = await run(c, [plain, '--account', 'owner', ...sock(c)]);
     assertExit(r, 1);
     assert.match(r.stderr, /not a git/i);
-    assertNothingWritten(c, before);
+    assertNoCall(c, before);
   });
 
-  it('an account with no accounts/<name>.json → exit 1', async () => {
-    const c = setup();
+  it("an account fleetd does not know → exit 1 with fleetd's message; no remote added", async () => {
+    const c = await setup();
     const before = configOf(c);
-    const r = await run(c, [c.checkout, '--account', 'nobody', ...dirs(c)]);
+    const r = await run(c, [c.checkout, '--account', 'nobody', ...sock(c)]);
     assertExit(r, 1);
-    assert.match(r.stderr, /account|nobody/i);
-    assertNothingWritten(c, before);
+    assert.match(r.stderr, /nobody/);
+    assert.ok(c.conns >= 1, 'the call never reached fleetd');
+    assert.equal(configOf(c), before, "the checkout's git config changed");
+    assert.equal(fs.existsSync(fileOf(c, `local/${USER}/widget`)), false);
   });
 });
