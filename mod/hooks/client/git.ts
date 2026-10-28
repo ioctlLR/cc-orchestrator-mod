@@ -1,6 +1,7 @@
 // The owner's push before create_task and the fast-forward after a `build` merge (DESIGN §2b "The
 // owner pushes", §4 Merge; STEP-4-PLAN 4f; G63, G68, G88, G115, G119–G121; BUILD-STATUS "Ruling
-// (L1 review, for 4f)"). Both run as the person, with $.process.run, in the person's checkout.
+// (L1 review, for 4f)"; G153, G160). Both run as the person, with $.process.run, in the person's
+// checkout.
 //
 // pushBeforeAssign: 4c's fleet_assign awaits it before create_task (seam 2). It pushes the
 // target of the attachment call() would send (socket.ts liveAttachment, G139) with the full refspec `refs/heads/<t>:refs/heads/<t>` from the session's
@@ -19,6 +20,16 @@
 // update-ref only of a branch checked out nowhere, both after the ancestor check (§4 Merge). A
 // failed fetch, worktree list, status, ref read, merge or update-ref moves nothing and reports
 // nothing (any ff_done closes the request in fleetd; its resend runs it again, G119).
+//
+// Push and `fetch fleet` reach fleetd through git-remote-fleet (the remote is `fleet::<key>`,
+// DESIGN §2b "Git through fleetd", G153). Each runs with `env` exactly { FLEET_SOCKET: <socket
+// option> } (set over the host's environment, so the rest is the person's), plus, with the
+// `helper` option (G160: the dir holding git-remote-fleet, a dev checkout's fleetd/bin),
+// PATH = `<helper>:<host PATH, else /usr/bin:/bin>`. Unset, the helper is on the person's PATH
+// (production) and PATH is left alone. The env is built from the options and the host alone,
+// never from a fleetd reply. A `helper` that is not absolute or holds ':' or a control character
+// refuses the push (nothing created) or the ff request (nothing reported, the person told once
+// per value) naming the option, before any git runs. The other commands get no env.
 //
 // The outcomes not yet reported live in the module: a reload loses them, and fleetd's resend of
 // the open request runs it again (a branch already moved fast-forwards to itself).
@@ -39,6 +50,8 @@ type FfResult = { outcome: FfOutcome; head?: string }
 let pending: FfDone[] = []
 /** The entries the last poll body carried as `ff_done`. */
 let carried: FfDone[] = []
+/** The bad `helper` value the person was last told about, so a resent request does not repeat it. */
+let toldHelper: string | undefined
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 const isId = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
@@ -65,10 +78,52 @@ function isBranchName(t: unknown): t is string {
   return t.split('/').every(part => part !== '' && !part.startsWith('.'))
 }
 
+/** The env of a push or `fetch fleet`: the variables set over the host's own environment (G153). */
+type NetEnv = Record<string, string>
+/** PATH's tail when the host has none: fleetd/src/cli/fleet.ts's fallback. */
+const FALLBACK_PATH = '/usr/bin:/bin'
+
+/**
+ * Why the `helper` option is refused, or undefined when it is usable: it must be absolute and hold
+ * no `:` (a PATH separator) and no control character (C0, DEL, C1). Unset is usable.
+ */
+function helperProblem(helper: string): string | undefined {
+  if (helper === '') return undefined
+  if (!helper.startsWith('/')) return 'is not an absolute path'
+  if (helper.includes(':')) return "holds a ':'"
+  if (/[\x00-\x1f\x7f-\x9f]/.test(helper)) return 'holds a control character'
+  return undefined
+}
+
+/** The `helper` option as set; '' when unset (a caller's options may lack the field). */
+const helperOf = (options: FleetOptions): string => (typeof options.helper === 'string' ? options.helper : '')
+
+/** The refusal of a bad `helper` option, naming it; the value itself is never echoed. */
+const helperRefusal = (why: string): string =>
+  `fleet: the mod's \`helper\` option (the directory holding git-remote-fleet) ${why}; set it to an absolute directory with no ':' or control characters, or leave it empty when git-remote-fleet is on your PATH`
+
+/**
+ * The env every push and `fetch fleet` runs with: FLEET_SOCKET from the `socket` option (a dev
+ * fleetd's is not the helper's default), and with the `helper` option PATH = `<helper>:<host PATH>`.
+ * Built from the options and the host alone, never from anything fleetd answered.
+ */
+async function netEnv($: EngineInterface, options: FleetOptions): Promise<{ env: NetEnv } | { refused: string }> {
+  const helper = helperOf(options)
+  const problem = helperProblem(helper)
+  if (problem !== undefined) return { refused: helperRefusal(problem) }
+  const env: NetEnv = { FLEET_SOCKET: options.socket }
+  if (helper === '') return { env }
+  let hostPath: string | undefined
+  try { hostPath = await $.env.get('PATH') } catch { hostPath = undefined }
+  env.PATH = `${helper}:${typeof hostPath === 'string' && hostPath !== '' ? hostPath : FALLBACK_PATH}`
+  return { env }
+}
+
 /** One git command in `dir`; undefined when git cannot start (or ran past its timeout). */
-async function git($: EngineInterface, dir: string, args: readonly string[], timeoutMs?: number): Promise<ProcessRunResult | undefined> {
+async function git($: EngineInterface, dir: string, args: readonly string[], timeoutMs?: number, env?: NetEnv): Promise<ProcessRunResult | undefined> {
   try {
-    return await $.process.run(['git', '-C', dir, ...args], timeoutMs === undefined ? undefined : { timeoutMs })
+    const init = { ...(timeoutMs === undefined ? {} : { timeoutMs }), ...(env === undefined ? {} : { env: { ...env } }) }
+    return await $.process.run(['git', '-C', dir, ...args], Object.keys(init).length === 0 ? undefined : init)
   } catch {
     return undefined
   }
@@ -88,13 +143,13 @@ let ffChain: Promise<void> = Promise.resolve()
  * The fast-forward of `target` in the checkout at `dir` to fleet's (§4 Merge), one at a time: the
  * push path's (a tool call) and a poll's (ffOnReply) never run git in a checkout at once.
  */
-async function fastForward($: EngineInterface, dir: string, target: string): Promise<FfResult | undefined> {
+async function fastForward($: EngineInterface, dir: string, target: string, env: NetEnv): Promise<FfResult | undefined> {
   const before = ffChain
   let release = (): void => undefined
   ffChain = new Promise<void>(resolve => { release = resolve })
   try {
     await before
-    return await fastForwardNow($, dir, target)
+    return await fastForwardNow($, dir, target, env)
   } finally {
     release()
   }
@@ -104,11 +159,11 @@ async function fastForward($: EngineInterface, dir: string, target: string): Pro
  * The fast-forward itself: fetch, then by where the target is checked out. Undefined when
  * something failed before an outcome was known: nothing moved, and nothing is to be reported.
  */
-async function fastForwardNow($: EngineInterface, dir: string, target: string): Promise<FfResult | undefined> {
+async function fastForwardNow($: EngineInterface, dir: string, target: string, env: NetEnv): Promise<FfResult | undefined> {
   const tracking = `refs/remotes/fleet/${target}`
   const local = `refs/heads/${target}`
 
-  const fetched = await git($, dir, ['fetch', 'fleet'], NETWORK_TIMEOUT_MS)
+  const fetched = await git($, dir, ['fetch', 'fleet'], NETWORK_TIMEOUT_MS, env)
   if (fetched?.exitCode !== 0) return undefined
   const head = await revParse($, dir, tracking)
   const moved = (outcome: FfOutcome): FfResult => (head === undefined ? { outcome } : { outcome, head })
@@ -156,7 +211,7 @@ async function fastForwardNow($: EngineInterface, dir: string, target: string): 
  * Pushes the attachment's target to fleet's clone before create_task (DESIGN §2b, G63). No
  * attachment, project or target: nothing runs, ok. Never rejects.
  */
-export async function pushBeforeAssign($: EngineInterface, _options: FleetOptions): Promise<{ ok: true } | { ok: false; message: string }> {
+export async function pushBeforeAssign($: EngineInterface, options: FleetOptions): Promise<{ ok: true } | { ok: false; message: string }> {
   try {
     const attachment = await liveAttachment($)
     if (attachment === null || !attachment.project || !attachment.target) return { ok: true }
@@ -164,11 +219,13 @@ export async function pushBeforeAssign($: EngineInterface, _options: FleetOption
     if (!isBranchName(target)) {
       return { ok: false, message: `fleet: the project's target ${JSON.stringify(target)} is not a branch name; nothing was created` }
     }
+    const net = await netEnv($, options)
+    if ('refused' in net) return { ok: false, message: `${net.refused}. Nothing was pushed or created.` }
     const cwd = await $.session.cwd()
     const refspec = `refs/heads/${target}:refs/heads/${target}`
     let r: ProcessRunResult
     try {
-      r = await $.process.run(['git', '-C', cwd, 'push', '--porcelain', 'fleet', refspec], { timeoutMs: NETWORK_TIMEOUT_MS })
+      r = await $.process.run(['git', '-C', cwd, 'push', '--porcelain', 'fleet', refspec], { timeoutMs: NETWORK_TIMEOUT_MS, env: { ...net.env } })
     } catch (err) {
       return { ok: false, message: `fleet: git could not push ${target} to the fleet, so nothing was created: ${quoteGit(reasonOf(err))}` }
     }
@@ -181,7 +238,7 @@ export async function pushBeforeAssign($: EngineInterface, _options: FleetOption
     }
 
     // Behind: the fleet's target has commits this checkout lacks (a `build` merge). Fast-forward first.
-    const ff = await fastForward($, cwd, target)
+    const ff = await fastForward($, cwd, target, net.env)
     if (ff?.outcome === 'ff' || ff?.outcome === 'not-checked-out-moved') return { ok: true }
     const how = ff?.outcome === 'dirty'
       ? `its tree has uncommitted changes, so it was not fast-forwarded; commit or stash them, then run \`git merge --ff-only refs/remotes/fleet/${target}\` where ${target} is checked out and assign again`
@@ -230,13 +287,24 @@ function requestsOf(data: Record<string, unknown>): Request[] {
  * one after the other, and its outcome kept for the next poll. The person is told when the
  * target was left as it was.
  */
-export async function ffOnReply($: EngineInterface, _options: FleetOptions, data: Record<string, unknown>): Promise<void> {
+export async function ffOnReply($: EngineInterface, options: FleetOptions, data: Record<string, unknown>): Promise<void> {
   const landed = new Set(carried.map(d => d.id))
   carried = []
   if (landed.size > 0) pending = pending.filter(d => !landed.has(d.id))
 
   const requests = requestsOf(data)
   if (requests.length === 0) return
+  // A bad `helper` option: no git at all and nothing reported (fleetd resends; a fixed option runs
+  // it). The person is told once per value, not on every poll that carries the request.
+  const net = await netEnv($, options)
+  if ('refused' in net) {
+    if (toldHelper !== helperOf(options)) {
+      toldHelper = helperOf(options)
+      $.ui.toast(`${net.refused}. A fast-forward after the fleet's merge waits until it is fixed.`)
+    }
+    return
+  }
+  toldHelper = undefined
   // fleetd names the checkout; git there runs its repo's config (remote.fleet.uploadpack,
   // core.fsmonitor) as the person. Only this session's own checkout, the git root of its cwd, is
   // trusted: a request naming any other path is skipped (fleetd resends it to a chat there).
@@ -246,7 +314,7 @@ export async function ffOnReply($: EngineInterface, _options: FleetOptions, data
     if (req.checkout !== root) continue
     if (pending.some(d => d.id === req.id)) continue   // run already; its outcome waits for a poll that lands
     try {
-      const r = await fastForward($, req.checkout, req.target)
+      const r = await fastForward($, req.checkout, req.target, net.env)
       if (r === undefined) continue   // nothing moved and nothing is known: fleetd resends it (G119)
       pending.push({ id: req.id, ...r })
       if (r.outcome === 'dirty') {

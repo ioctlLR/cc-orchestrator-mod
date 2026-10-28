@@ -47,6 +47,12 @@
       "title": "Git tools",
       "description": "Agent role: whether this agent gets the fleet_git_* tools.",
       "default": false
+    },
+    "helper": {
+      "type": "string",
+      "title": "git-remote-fleet dir",
+      "description": "Client role: the absolute directory holding git-remote-fleet (a dev checkout's fleetd/bin), put first on PATH for git push fleet and git fetch fleet, so it should hold nothing else. Empty means git-remote-fleet is on your PATH.",
+      "default": ""
     }
   }
 }

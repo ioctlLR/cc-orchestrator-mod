@@ -172,7 +172,7 @@ async function projectAddCmd(args: string[]): Promise<void> {
   }
   if (!data.branch_exists) {
     const ref = `refs/heads/${co.branch}`;
-    const env = { ...ownerBaseGitEnv(), FLEET_SOCKET: socket, PATH: [HELPER_BIN, process.env.PATH ?? '/usr/bin:/bin'].join(':') };
+    const env = { ...ownerBaseGitEnv(), FLEET_SOCKET: socket, PATH: [HELPER_BIN, process.env.PATH || '/usr/bin:/bin'].join(':') };
     // The helper is a transport of its own (`fleet`), which the depth set's protocol.allow=never refuses.
     const r = await ownerGit(co.top, ['push', '--porcelain', 'fleet', `${ref}:${ref}`], {
       env, timeoutMs: PUSH_TIMEOUT_MS, extraConfig: ['protocol.fleet.allow=always'],

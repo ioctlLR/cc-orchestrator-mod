@@ -1091,6 +1091,7 @@ describe('push and fetch reach fleetd through git-remote-fleet (N1–N4; G153, G
     ['holding an escape', '/opt/fleet\u001bbin'],
     ['holding a NUL', '/opt/fleet\u0000bin'],
     ['holding a DEL', '/opt/fleet\u007fbin'],
+    ['holding a C1 control', '/opt/fleet\u0085bin'],
   ]
   for (const [shape, helper] of BAD_HELPERS) {
     test(`N4 (G160): a helper ${shape}: the push is refused naming the option, no git runs, nothing is created`, { options: { ...CHAT, helper } }, async ($, on) => {

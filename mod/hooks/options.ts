@@ -20,6 +20,13 @@ export type FleetOptions = {
   attempt: number
   /** Agent role: whether the fleet_git_* tools are offered. */
   git: boolean
+  /**
+   * The absolute dir holding `git-remote-fleet`, put first on the PATH of the client's `git push
+   * fleet` and `git fetch fleet` (G160; a dev checkout's `fleetd/bin`). '' is unset: the helper is
+   * on the person's PATH (production). git.ts validates it before any git runs. Optional in the
+   * type, as absent reads as unset: readOptions always sets it.
+   */
+  helper?: string
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
@@ -49,5 +56,6 @@ export function readOptions(options: PluginOptions): FleetOptions {
     task: str(options.task),
     attempt: attemptOf(options.attempt),
     git: options.git === true,
+    helper: str(options.helper),
   }
 }

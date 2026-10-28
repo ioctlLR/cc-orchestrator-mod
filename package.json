@@ -7,6 +7,7 @@
   },
   "scripts": {
     "postinstall": "node scripts/vendor-esa.mjs",
-    "vendor-esa": "node scripts/vendor-esa.mjs"
+    "vendor-esa": "node scripts/vendor-esa.mjs",
+    "test:integration": "node --import tsx --test test/integration/*.int.test.ts"
   }
 }
