@@ -12,6 +12,8 @@ export interface TaskRow {
   parent: TaskId | null; seq: number; performer: Performer | null; agent_type: string | null; model: string | null;
   judge: 'project' | 'general' | null; state: TaskState; state_reason: string | null; trigger: unknown; attempt: number;
   failed_attempts: number; max_attempts: number; priority: number; worktree: string | null; branch: string | null;
+  /** The pipeline root's per-worktree admin dir (G154), beside worktree and branch; null elsewhere. */
+  git_dir: string | null;
   in_artifacts: string[]; out_artifacts: string[]; budget_active_ms: number; created_by: string; handoff: unknown;
   notes: unknown; carry_snapshot: boolean; rollback_to: string | null; created_at: number; updated_at: number;
   started_at: number | null; ended_at: number | null;
@@ -23,7 +25,7 @@ export interface NewTask {
   project?: ProjectKey | null; fn?: Fn | null; root?: TaskId; parent?: TaskId | null; seq?: number;
   performer?: Performer | null; agent_type?: string | null; model?: string | null;
   judge?: 'project' | 'general' | null; state?: TaskState; trigger?: unknown; priority?: number;
-  worktree?: string | null; branch?: string | null; in_artifacts?: string[]; out_artifacts?: string[];
+  worktree?: string | null; branch?: string | null; git_dir?: string | null; in_artifacts?: string[]; out_artifacts?: string[];
   handoff?: unknown; notes?: unknown; carry_snapshot?: boolean; rollback_to?: string | null;
   /** state_reason and the first task_events row's reason (null when omitted). */
   reason?: string;
@@ -39,7 +41,7 @@ const PATCHABLE: Record<string, string> = {
   project: 'project', template: 'template', node: 'node', fn: 'function', parent: 'parent', seq: 'seq',
   performer: 'performer', agent_type: 'agent_type', model: 'model', judge: 'judge', state_reason: 'state_reason',
   trigger: 'trigger', attempt: 'attempt', failed_attempts: 'failed_attempts', max_attempts: 'max_attempts',
-  priority: 'priority', worktree: 'worktree', branch: 'branch', in_artifacts: 'in_artifacts',
+  priority: 'priority', worktree: 'worktree', branch: 'branch', git_dir: 'git_dir', in_artifacts: 'in_artifacts',
   out_artifacts: 'out_artifacts', budget_active_ms: 'budget_active_ms', created_by: 'created_by',
   handoff: 'handoff', notes: 'notes', carry_snapshot: 'carry_snapshot', rollback_to: 'rollback_to',
   started_at: 'started_at', ended_at: 'ended_at',
@@ -70,6 +72,7 @@ function toTask(r: Raw): TaskRow {
     priority: Number(r.priority ?? 0),
     worktree: orNull(r.worktree),
     branch: orNull(r.branch),
+    git_dir: orNull(r.git_dir),
     in_artifacts: fromJson<string[]>(r.in_artifacts) ?? [],
     out_artifacts: fromJson<string[]>(r.out_artifacts) ?? [],
     budget_active_ms: r.budget_active_ms as number,
@@ -98,15 +101,15 @@ export class TaskRepo {
       const state = t.state ?? 'queued';
       const r = this.store.db.prepare(
         `INSERT INTO tasks (project, template, node, function, root, parent, seq, performer, agent_type, model,
-           judge, state, state_reason, trigger, attempt, failed_attempts, max_attempts, priority, worktree, branch,
+           judge, state, state_reason, trigger, attempt, failed_attempts, max_attempts, priority, worktree, branch, git_dir,
            in_artifacts, out_artifacts, budget_active_ms, created_by, handoff, notes, carry_snapshot, rollback_to,
            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         t.project ?? null, t.template, t.node, t.fn ?? null, t.root ?? null, t.parent ?? null, t.seq ?? 0,
         toJson(t.performer), t.agent_type ?? null, t.model ?? null, t.judge ?? null, state, t.reason ?? null,
         toJson(t.trigger),
-        t.max_attempts, t.priority ?? 0, t.worktree ?? null, t.branch ?? null,
+        t.max_attempts, t.priority ?? 0, t.worktree ?? null, t.branch ?? null, t.git_dir ?? null,
         toJson(t.in_artifacts ?? []), toJson(t.out_artifacts ?? []), t.budget_active_ms, t.created_by,
         toJson(t.handoff), toJson(t.notes), toBool(t.carry_snapshot), t.rollback_to ?? null, at, at,
       );

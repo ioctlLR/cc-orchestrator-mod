@@ -6,6 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { migrate, SCHEMA_VERSION } from '../../src/store/migrate.ts';
+import { SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4 } from '../../src/store/schema.sql.ts';
 import { TASK_STATES } from '../../src/domain.ts';
 
 type Row = Record<string, unknown>;
@@ -91,7 +92,7 @@ describe('store schema migrations (3a)', () => {
   it('migrates a fresh database to the current version, with every table and index', () => {
     const db = freshDb();
     try {
-      assert.equal(SCHEMA_VERSION, 4);   // 0b (STEP-2-PLAN §3): migration 2 adds effects; F1 (STEP-4-PLAN): 3 adds wakes; F2: 4 adds seen_cursors
+      assert.equal(SCHEMA_VERSION, 5);   // 0b (STEP-2-PLAN §3): migration 2 adds effects; F1 (STEP-4-PLAN): 3 adds wakes; F2: 4 adds seen_cursors; 2b: 5 adds tasks.git_dir (G154)
       assert.equal(pragmaValue(db, 'user_version', 'user_version'), SCHEMA_VERSION);
 
       const present = new Set(tableNames(db));
@@ -117,6 +118,28 @@ describe('store schema migrations (3a)', () => {
       assert.doesNotThrow(() => migrate(db));
       assert.equal(pragmaValue(db, 'user_version', 'user_version'), SCHEMA_VERSION);
       assert.equal(tableNames(db).length, tablesAfterFirst);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('takes a version 4 database with rows to version 5: tasks gain git_dir (NULL), the rows are kept (G154)', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec('PRAGMA foreign_keys = ON;');
+      for (const step of [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4]) db.exec(step);
+      db.exec('PRAGMA user_version = 4;');
+      db.prepare("INSERT INTO tasks (id, root, state, worktree, branch) VALUES (1, 1, 'running', '/w/1', 'fleet/1')").run();
+      insertPipeline(db, 1);
+      assert.ok(!all(db, 'PRAGMA table_info(tasks)').some((c) => c['name'] === 'git_dir'), 'harness: version 4 has no git_dir');
+      migrate(db);
+      assert.equal(pragmaValue(db, 'user_version', 'user_version'), SCHEMA_VERSION);
+      assert.deepEqual({ ...one(db, 'SELECT id, root, state, worktree, branch, git_dir FROM tasks') }, {
+        id: 1, root: 1, state: 'running', worktree: '/w/1', branch: 'fleet/1', git_dir: null,
+      });
+      assert.equal(count(db, 'pipelines'), 1);
+      db.prepare("UPDATE tasks SET git_dir = '/c/worktrees/1' WHERE id = 1").run();
+      assert.equal(one(db, 'SELECT git_dir FROM tasks')?.['git_dir'], '/c/worktrees/1');
     } finally {
       db.close();
     }

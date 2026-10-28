@@ -464,3 +464,10 @@ CREATE TABLE seen_cursors (
   updated_at INTEGER
 );
 `;
+
+// SCHEMA_V5 (STEP-2-PLAN.md §3 2b; G154): tasks.git_dir, the pipeline root's per-worktree admin dir
+// (`<clone>/worktrees/<name>`, the name git picked), beside its worktree and branch. NULL on every
+// other task and on a root with no worktree yet.
+export const SCHEMA_V5: string = `
+ALTER TABLE tasks ADD COLUMN git_dir TEXT;
+`;

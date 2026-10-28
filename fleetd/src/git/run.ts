@@ -32,6 +32,9 @@ export const DEPTH_CONFIG: readonly string[] = [
   'status.submoduleSummary=false',
   'fetch.recurseSubmodules=false',
   'submodule.recurse=false',
+  // A branch name `worktree add` or `checkout` cannot find locally is DWIMed from a remote-tracking
+  // ref with tracking set up, which writes `branch.<n>.*` (outside G98's allowlist): never tracking.
+  'branch.autoSetupMerge=false',
 ];
 
 const DEPTH_ARGS: readonly string[] = DEPTH_CONFIG.flatMap((kv) => ['-c', kv]);

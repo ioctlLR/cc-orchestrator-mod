@@ -486,3 +486,106 @@ describe('nothing from the clone runs during ensure (G43, G98)', { timeout: 60_0
     assert.equal(record(fx.store, c2).worktree, null);
   });
 });
+
+// Implementation review 1 (2b): a `worktree add` killed mid-checkout, locked entries, a leaf the
+// worker swapped, and git's DWIM of a vanished branch.
+describe('review 1: locked entries, swapped leaves, no tracking (2b impl review 1)', { timeout: 60_000 }, () => {
+  /** A worktree of `branch` at the root's path as a killed `worktree add` leaves it: locked, no index, a partial tree. */
+  function killedAdd(fx: Fx, root: TaskId, branch: string, from = 'main'): string {
+    const w = wtPath(fx, root);
+    sh(fx.clone, ['worktree', 'add', '-q', '--no-track', '-b', branch, w, from]);
+    const admin = adminFor(fx.clone, w)!;
+    fs.writeFileSync(path.join(admin, 'locked'), 'initializing');
+    fs.rmSync(path.join(admin, 'index'));
+    fs.rmSync(path.join(w, 'README.md'));
+    assert.match(sh(fx.clone, ['worktree', 'list', '--porcelain']), /^locked initializing$/m, 'harness: git lists it locked');
+    return w;
+  }
+
+  it('no record, a locked half checkout at the start commit: removed and added again, clean and whole', async () => {
+    const fx = fixture();
+    const { spec } = seedSpec(fx);
+    killedAdd(fx, spec, `fleet/spec/${spec}`);
+    const rec = await fx.wt.ensureSpec(spec);
+    await assertWorktree(fx, spec, rec, `fleet/spec/${spec}`, fx.head);
+    assert.equal(fs.readFileSync(path.join(rec.worktree, 'README.md'), 'utf8'), 'hello\n');
+    assert.ok(!fs.existsSync(path.join(rec.gitDir, 'locked')), 'unlocked');
+    assert.deepEqual(adminDirs(fx.clone), [path.basename(rec.gitDir)]);
+  });
+
+  it('no record, a locked half checkout whose branch moved: refused naming the lock, nothing written', async () => {
+    const fx = fixture();
+    const side = advance(fx, { 'side.txt': 's\n' }, 'side');
+    const { spec } = seedSpec(fx);
+    killedAdd(fx, spec, `fleet/spec/${spec}`, side);
+    const before = { refs: refs(fx.clone), admin: adminDirs(fx.clone), tree: tree(fx.p.worktrees), list: sh(fx.clone, ['worktree', 'list', '--porcelain']) };
+    await assert.rejects(fx.wt.ensureSpec(spec), /locked/);
+    assert.deepEqual({ refs: refs(fx.clone), admin: adminDirs(fx.clone), tree: tree(fx.p.worktrees), list: sh(fx.clone, ['worktree', 'list', '--porcelain']) }, before);
+    assert.equal(record(fx.store, spec).worktree, null);
+  });
+
+  it('no record, a locked entry whose dir is gone: added again, and a second ensure returns the record', async () => {
+    const fx = fixture();
+    const { spec } = seedSpec(fx);
+    const w = wtPath(fx, spec);
+    sh(fx.clone, ['worktree', 'add', '-q', '--no-track', '-b', `fleet/spec/${spec}`, w, 'main']);
+    sh(fx.clone, ['worktree', 'lock', w]);
+    fs.rmSync(w, { recursive: true, force: true });
+    const rec = await fx.wt.ensureSpec(spec);
+    await assertWorktree(fx, spec, rec, `fleet/spec/${spec}`, fx.head);
+    assert.deepEqual(await fx.wt.ensureSpec(spec), rec);
+    assert.deepEqual(registered(fx.clone).map((x) => x.prunable), [false]);
+  });
+
+  it('a record whose dir is gone and whose admin entry is locked: re-added at the branch head', async () => {
+    const fx = fixture();
+    const { spec } = seedSpec(fx);
+    const a = await fx.wt.ensureSpec(spec);
+    const gate = commit(a.worktree, { 'gate.txt': 'gated\n' }, 'stand-in for a gate commit');
+    fs.writeFileSync(path.join(a.gitDir, 'locked'), 'held');
+    fs.rmSync(a.worktree, { recursive: true, force: true });
+    const b = await fx.wt.ensureSpec(spec);
+    await assertWorktree(fx, spec, b, a.branch, gate);
+    assert.deepEqual(adminDirs(fx.clone), [path.basename(b.gitDir)]);
+  });
+
+  const swaps: { name: string; swap: (fx: Fx, rec: WorktreeRecord) => void; err: (fx: Fx, rec: WorktreeRecord) => RegExp }[] = [
+    { name: 'the recorded leaf replaced by a symlink to another dir', swap: (fx, rec) => {
+      const elsewhere = path.join(fx.root, 'elsewhere');
+      fs.mkdirSync(elsewhere);
+      fs.rmSync(rec.worktree, { recursive: true, force: true });
+      fs.symlinkSync(elsewhere, rec.worktree);
+    }, err: (_fx, rec) => new RegExp(rec.worktree.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')) },
+    { name: 'the recorded leaf replaced by a dangling symlink', swap: (fx, rec) => {
+      fs.rmSync(rec.worktree, { recursive: true, force: true });
+      fs.symlinkSync(path.join(fx.root, 'nowhere'), rec.worktree);
+    }, err: (_fx, rec) => new RegExp(rec.worktree.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')) },
+    { name: "the admin dir's gitdir naming another worktree", swap: (fx, rec) => {
+      fs.writeFileSync(path.join(rec.gitDir, 'gitdir'), `${path.join(fx.root, 'other', '.git')}\n`);
+    }, err: (_fx, rec) => new RegExp(rec.gitDir.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')) },
+  ];
+  for (const row of swaps) {
+    it(`a recorded root with ${row.name}: refused, not returned`, async () => {
+      const fx = fixture();
+      const { spec } = seedSpec(fx);
+      const a = await fx.wt.ensureSpec(spec);
+      row.swap(fx, a);
+      const before = { refs: refs(fx.clone), admin: adminDirs(fx.clone) };
+      await assert.rejects(fx.wt.ensureSpec(spec), row.err(fx, a));
+      assert.deepEqual({ refs: refs(fx.clone), admin: adminDirs(fx.clone) }, before);
+      assert.deepEqual(record(fx.store, spec), a, 'the record is kept');
+    });
+  }
+
+  it("fleetd's git never sets up tracking: a branch DWIMed from a remote-tracking ref writes no branch.* key", async () => {
+    const fx = fixture();
+    sh(fx.clone, ['config', 'remote.origin.url', fx.src]);
+    sh(fx.clone, ['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*']);
+    sh(fx.clone, ['update-ref', 'refs/remotes/origin/feature', fx.head]);
+    const ce = gitEnv(fx.p, { gitDir: fx.clone });
+    await git(ce, ['worktree', 'add', '-q', path.join(fx.root, 'dwim'), 'feature']);
+    assert.equal(sh(fx.clone, ['rev-parse', 'refs/heads/feature']), fx.head, 'harness: git DWIMed the local branch');
+    assertNoBranchKeys(fx.clone);
+    await ok(ce, ['rev-parse', 'HEAD']);
+  });
+});
