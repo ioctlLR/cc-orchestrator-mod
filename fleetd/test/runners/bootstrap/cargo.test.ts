@@ -22,6 +22,7 @@
 //   - .cargo/config.toml's precedence over fleetd's env is unchecked (G146), so what is pinned is: policy
 //     reports `<worktree>/.cargo/config.toml` or `<worktree>/.cargo/config` as a `config` finding (an ask
 //     before the fetch), and nothing of such a file reaches argv or env.
+//   - preflight (review 1): the same config finding, judged before the resolve; nothing of the file is read.
 //   - readOnlyCache: { tmpfs: [], ro: [c.cache] } (DESIGN's read-only cache; whether cargo's
 //     `.package-cache` lock allows it is checked at deploy, G143's per-tool check).
 //   - policy, from Cargo.lock `[[package]]` entries: `source = "git+..."` → git; a `registry+` or `sparse+`
@@ -159,6 +160,15 @@ describe('cargo: policy (.cargo/config.toml unchecked, G146)', () => {
       { name: 'private', source: 'sparse+https://crates.example.test/index/' },
     ]);
     assert.deepEqual(kinds(await cargo.policy(c)), ['git:forked', 'index:private']);
+  });
+
+  it('preflight(): the repo config, before the resolve (review 1: a rustc-wrapper runs under cargo update)', async () => {
+    const c = ctx();
+    assert.deepEqual(await cargo.preflight!(c), []);
+    fs.mkdirSync(path.join(c.worktree, '.cargo'));
+    fs.symlinkSync('/dev/zero', path.join(c.worktree, '.cargo', 'config.toml'));
+    const f = await cargo.preflight!(c);
+    assert.deepEqual(f.map((x: PolicyFinding) => `${x.kind}:${x.package}`), ['config:.cargo/config.toml'], 'by existence: a link counts, nothing is read');
   });
 
   for (const file of ['.cargo/config.toml', '.cargo/config']) {

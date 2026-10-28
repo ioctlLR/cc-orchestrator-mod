@@ -24,6 +24,9 @@
 //     with `rebuild <pkg>`, hosts exactly its merge.json hosts, offline not true.
 //   - A planted repo `.npmrc` (registry, ignore-scripts, allow-git, min-release-age, the exclude) changes
 //     no effective value [§4 "never from the repo"].
+//   - Review 1: the exclude value holds a space (no one can publish it) and no glob metacharacter; a rebuild's
+//     flags end with `--`, the packages after it; a lockfile that is not a regular file (a FIFO, a symlink) is
+//     refused at once, never read.
 //   - readOnlyCache: { tmpfs: [], ro: [c.cache] } (G143 names only uv and pnpm as needing a tmpfs root).
 //   - policy, from package-lock.json v3 `packages` (the "" root entry skipped; the package is the name after
 //     the last `node_modules/`): `resolved` git+/git:/github: → git; an http(s) URL off registry.npmjs.org →
@@ -37,6 +40,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { MergeConfig } from '../../../src/config/types.ts';
@@ -184,6 +188,22 @@ describe('npm: resolve, fetch, build argv and env', () => {
     }
   });
 
+  it('review 1: the exclude value is unpublishable (a space) with no glob metacharacter', () => {
+    const ex = setting(npm.resolve(ctx())[0]!, 'min-release-age-exclude')!;
+    assert.match(ex, /\s/);
+    assert.doesNotMatch(ex, /[*?[\]{}!]/);
+  });
+
+  it('review 1: a rebuild ends its flags with `--`; only package names follow', () => {
+    const c = ctx({ build_scripts: ['esbuild', 'puppeteer'], network_exceptions: [{ package: 'puppeteer', hosts: ['h:443'] }] });
+    for (const s of npm.build(c)) {
+      const dd = s.argv.indexOf('--');
+      assert.ok(dd > s.argv.indexOf('rebuild'), s.name);
+      assert.deepEqual(s.argv.slice(dd + 1), positionals(s, 'rebuild'), `${s.name}: nothing but the packages after --`);
+      assert.ok(s.argv.slice(0, dd).every((a, i) => i <= s.argv.indexOf('rebuild') || a.startsWith('-')), `${s.name}: only flags before --`);
+    }
+  });
+
   it('readOnlyCache: the cache read-only, no tmpfs', () => {
     const c = ctx();
     assert.deepEqual(npm.readOnlyCache(c), { tmpfs: [], ro: [c.cache] });
@@ -222,6 +242,17 @@ describe('npm: policy from package-lock.json', () => {
     assert.deepEqual(kinds(await npm.policy(c)), [
       'build-script:d', 'build-script:esbuild', 'git:a', 'git:b', 'path:out', 'url:c',
     ]);
+  });
+
+  // Review 1: one guarded reader; a FIFO or a link to /dev/zero never blocks the daemon.
+  it('a FIFO or a /dev/zero link as package-lock.json is refused at once', { timeout: 5000 }, async () => {
+    const c = ctx();
+    const lockPath = path.join(c.worktree, 'package-lock.json');
+    assert.equal(spawnSync('mkfifo', [lockPath]).status, 0, 'harness: mkfifo');
+    await assert.rejects(npm.policy(c), /not a regular file/);
+    fs.rmSync(lockPath);
+    fs.symlinkSync('/dev/zero', lockPath);
+    await assert.rejects(npm.policy(c), /symlink/);
   });
 
   it('every finding carries a detail', async () => {

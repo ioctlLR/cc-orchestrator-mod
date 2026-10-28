@@ -102,6 +102,10 @@ export interface Ecosystem {
   /** Script line, cache as readOnlyCache: install and run the listed packages' build code offline. */
   build(c: EcoCtx): Step[];
   readOnlyCache(c: EcoCtx): CacheLayout;
+  /** Before the resolve: findings about repo files the resolve itself would read and act on (cargo's
+   * .cargo/config.toml, whose rustc-wrapper runs under `cargo update`). Judged like policy(); a finding
+   * approved here is not asked again when policy() reports it too. */
+  preflight?(c: EcoCtx): Promise<PolicyFinding[]>;
   /** After resolve, before fetch. */
   policy(c: EcoCtx): Promise<PolicyFinding[]>;
   /** After the fetch, before downloads and the build: findings only the fetched files show (pnpm: the store

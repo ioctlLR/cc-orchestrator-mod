@@ -44,6 +44,10 @@
 //     pyproject.toml `[[tool.uv.index]]` or `[tool.uv]` index-url/extra-index-url, uv.toml `[[index]]`,
 //     index-url or extra-index-url.
 //
+//   - Review 1: repo files go through the guarded reader (a FIFO or a link refused at once, a size cap); the
+//     TOML reader refuses `__proto__`/`constructor`/`prototype` keys and nesting past its depth cap; an sdist
+//     URL whose basename is not a plain sdist file name is never downloaded and is a url finding.
+//
 // Left open: where fleetd's downloads of the build backend's wheels come from (the report's G-item), the
 // link mode, workspace members, how the TOML is parsed (fleetd has no TOML dependency).
 //
@@ -51,6 +55,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { MergeConfig } from '../../../src/config/types.ts';
@@ -285,4 +290,55 @@ describe('uv: policy from the repo config (indexes, ruled 2026-10-28)', () => {
       for (const x of f) assert.match(x.package, /^https:\/\//);
     });
   }
+});
+
+// Review 1 regressions: the TOML reader (no prototype pollution, a depth and a size cap), the guarded reader,
+// an sdist URL with no plain file name.
+describe('uv: review 1', () => {
+  it('a `__proto__` table or dotted key is refused and pollutes nothing', async () => {
+    const c = ctx();
+    fs.writeFileSync(path.join(c.worktree, 'uv.lock'), '[__proto__]\nengineer = true\n');
+    await assert.rejects(uv.policy(c), /__proto__/);
+    fs.writeFileSync(path.join(c.worktree, 'uv.lock'), '[[package]]\nname = "x"\n__proto__.polluted = "yes"\n');
+    await assert.rejects(uv.policy(c), /__proto__/);
+    for (const k of ['constructor', 'prototype']) {
+      fs.writeFileSync(path.join(c.worktree, 'uv.lock'), `[${k}]\nx = 1\n`);
+      await assert.rejects(uv.policy(c), new RegExp(k));
+    }
+    assert.equal(({} as Record<string, unknown>).engineer, undefined);
+    assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  });
+
+  it('deep nesting is a parse error, not a stack overflow', async () => {
+    const c = ctx();
+    fs.writeFileSync(path.join(c.worktree, 'uv.lock'), `a = ${'['.repeat(20_000)}`);
+    await assert.rejects(uv.policy(c), /nesting deeper/);
+  });
+
+  it('a lockfile over the size cap is refused, unparsed', async () => {
+    const c = ctx();
+    fs.writeFileSync(path.join(c.worktree, 'uv.lock'), Buffer.alloc(33 * 1024 * 1024, 0x20));
+    await assert.rejects(uv.policy(c), /cap/);
+  });
+
+  it('a pyproject.toml linked to /dev/zero, or a FIFO, is refused at once', { timeout: 5000 }, async () => {
+    const c = ctx();
+    const py = path.join(c.worktree, 'pyproject.toml');
+    fs.rmSync(py);
+    fs.symlinkSync('/dev/zero', py);
+    await assert.rejects(uv.policy(c), /symlink/);
+    assert.throws(() => uv.resolve(c), /symlink/);
+    fs.rmSync(py);
+    assert.equal(spawnSync('mkfifo', [py]).status, 0, 'harness: mkfifo');
+    await assert.rejects(uv.policy(c), /not a regular file/);
+  });
+
+  it('an sdist URL with no plain file name is never downloaded, and policy names it url', async () => {
+    const c = ctx();
+    for (const bad of ['https://files.pythonhosted.org/packages/ab/', 'https://files.pythonhosted.org/packages/ab/..', 'https://files.pythonhosted.org/packages/ab/%2E%2E']) {
+      lock(c, SDIST_ONLY.replace('https://files.pythonhosted.org/packages/ab/cd/tinydep-0.1.tar.gz', bad));
+      assert.deepEqual(await uv.downloads!(c), [], bad);
+      assert.ok(kinds(await uv.policy(c)).includes('url:tinydep'), bad);
+    }
+  });
 });

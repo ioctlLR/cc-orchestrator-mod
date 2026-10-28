@@ -41,6 +41,12 @@ export interface LineSpec {
   command: string[];
   /** The HOME made an empty tmpfs. */
   home: string;
+  /**
+   * Dirs made an empty tmpfs among the mounts, before every bind inside them, so a read-only dir bound inside
+   * lands on top (G143's cache layout, G220). A missing one is skipped; one that is or covers the cwd, an rw
+   * bind or the home is refused.
+   */
+  tmpfs?: string[];
 }
 
 export interface NetSpec extends LineSpec {
@@ -107,8 +113,55 @@ function validate(s: LineSpec): LineSpec {
     if (!st.isDirectory()) throw new Error(`sandbox masked path ${m} is not a directory`);
   }
   if (s.command.length === 0) throw new Error('sandbox command is empty');
+  const cwd = real(s.cwd);
+  const rw = s.rw.map((p) => source('rw bind', p));
+  // A tmpfs that is or covers the cwd, a writable bind or the home would hide them (G220).
+  const tmpfs = (s.tmpfs ?? []).map((t) => {
+    absolute('tmpfs', t);
+    const r = real(t);
+    const hidden = [['cwd', cwd], ...rw.map((p) => ['rw bind', p]), ...homeBinds.filter((b) => b.rw).map((b) => ['rw home bind', b.path]),
+      ...homes.map((h) => ['home', h])];
+    for (const [what, p] of hidden) if (within(p!, r)) throw new Error(`sandbox tmpfs ${t} (${r}) is or covers the ${what} ${p}`);
+    return r;
+  });
   // A resolved bind inside a mask is refused by ESA's maskMounts (it resolves the masks too).
-  return { ...s, cwd: real(s.cwd), ro: s.ro.map((p) => source('ro bind', p)), rw: s.rw.map((p) => source('rw bind', p)), homeBinds };
+  return { ...s, cwd, ro: s.ro.map((p) => source('ro bind', p)), rw, homeBinds, ...(s.tmpfs !== undefined ? { tmpfs } : {}) };
+}
+
+/** How many arguments each mount flag ESA's bwrapArgs emits takes. */
+const ARITY: Readonly<Record<string, number>> = {
+  '--die-with-parent': 0, '--unshare-all': 0, '--share-net': 0, '--unshare-user-try': 0, '--new-session': 0,
+  '--ro-bind': 2, '--bind': 2, '--dev-bind': 2, '--ro-bind-try': 2, '--bind-try': 2, '--symlink': 2,
+  '--dev': 1, '--proc': 1, '--tmpfs': 1, '--remount-ro': 1, '--dir': 1, '--mqueue': 1,
+};
+const BINDS = new Set(['--ro-bind', '--bind', '--dev-bind', '--ro-bind-try', '--bind-try', '--symlink']);
+
+/**
+ * ESA's mounts with each existing tmpfs dir added just before the first bind whose destination is inside it
+ * (binds come depth-sorted, so every later bind inside it lands on top too); after all the mounts when none is.
+ */
+function withTmpfs(mountArgv: string[], tmpfs: readonly string[] | undefined): string[] {
+  const dirs = (tmpfs ?? []).filter((t) => fs.existsSync(t));
+  if (dirs.length === 0) return mountArgv;
+  const ops: { at: number; flag: string; dest?: string }[] = [];
+  for (let i = 0; i < mountArgv.length;) {
+    const flag = mountArgv[i]!;
+    const n = ARITY[flag];
+    if (n === undefined) throw new Error(`bwrapArgs gave a mount flag fleetd does not know: ${flag}`);
+    ops.push({ at: i, flag, ...(n > 0 ? { dest: mountArgv[i + n] } : {}) });
+    i += 1 + n;
+  }
+  const firstInside = (t: string) => ops.find((o) => BINDS.has(o.flag) && o.dest !== undefined && within(o.dest, t))?.at ?? mountArgv.length;
+  // A tmpfs goes no later than any tmpfs inside it, and before it at the same place (outer first).
+  const depth = (p: string) => p.split(path.sep).filter(Boolean).length;
+  const inserts = dirs.map((t) => ({ t, at: Math.min(...dirs.filter((u) => within(u, t)).map(firstInside)) }))
+    .sort((a, b) => a.at - b.at || depth(a.t) - depth(b.t));
+  const out: string[] = [];
+  for (let i = 0; i <= mountArgv.length; i++) {
+    for (const x of inserts) if (x.at === i) out.push('--tmpfs', x.t);
+    if (i < mountArgv.length) out.push(mountArgv[i]!);
+  }
+  return out;
 }
 
 /**
@@ -152,7 +205,7 @@ function envArgs(env: Record<string, string>): string[] {
 /** A script run: no network (not even the proxy), the given env only. */
 export function scriptLine(spec: LineSpec): string[] {
   const s = validate(spec);
-  return [...mounts(s, [], []), '--new-session', '--chdir', s.cwd, '--clearenv', ...envArgs(s.env), '--', ...s.command];
+  return [...withTmpfs(mounts(s, [], []), s.tmpfs), '--new-session', '--chdir', s.cwd, '--clearenv', ...envArgs(s.env), '--', ...s.command];
 }
 
 /** A run whose only route out is the egress proxy, through the forwarder on 127.0.0.1:<port>. */
@@ -174,7 +227,7 @@ export function netLine(spec: NetSpec): string[] {
   const url = `http://127.0.0.1:${spec.port}`;
   const env = { ...s.env, HTTPS_PROXY: url, https_proxy: url, HTTP_PROXY: url, http_proxy: url };
   return [
-    ...mounts(s, extraRo, [{ src: spec.proxySocket, dest: SANDBOX_PROXY_SOCKET }]),
+    ...withTmpfs(mounts(s, extraRo, [{ src: spec.proxySocket, dest: SANDBOX_PROXY_SOCKET }]), s.tmpfs),
     '--new-session', '--chdir', s.cwd, '--clearenv', ...envArgs(env),
     '--', node, FORWARDER, String(spec.port), SANDBOX_PROXY_SOCKET, '--', ...s.command,
   ];

@@ -84,6 +84,8 @@ export interface RunSpec {
   ro?: string[];
   rw?: string[];
   homeBinds?: { path: string; rw: boolean }[];
+  /** Dirs made an empty tmpfs before the ro binds inside them (G143's cache layout), passed to the LineSpec (G220). */
+  tmpfs?: string[];
 }
 
 export interface RunResult {
@@ -508,6 +510,7 @@ export class ScriptRunner {
         env: { PATH: d.path ?? DEFAULT_PATH, HOME: d.home, ...(s.env ?? {}) },
         command: [...s.command],
         home: d.home,
+        ...(s.tmpfs !== undefined ? { tmpfs: [...s.tmpfs] } : {}),
       };
       let argv: string[];
       if (s.line === 'net') {

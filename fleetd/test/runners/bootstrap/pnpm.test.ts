@@ -26,6 +26,7 @@
 //     dangerously-allow-all-builds=true (a yaml allow-list survives a flag one, so the list is fleetd's
 //     argv; c.approved packages are rebuilt as if listed); then one `rebuild <pkg>` per listed network exception with hosts exactly its hosts. Positional
 //     args of a rebuild are exactly the packages (flags in the `--k=v` form). No rebuild when nothing listed.
+//   - Review 1: a rebuild's flags end with `--`, the packages after it (pnpm's `--` handling is unverified).
 //   - A planted pnpm-workspace.yaml (minimumReleaseAge 0, dangerouslyAllowAllBuilds, ignoreScripts false,
 //     onlyBuiltDependencies, storeDir, sideEffectsCache) changes no flag value and nothing of it is in argv.
 //   - readOnlyCache (G143): tmpfs [c.cache], ro [<cache>/v10/files, <cache>/v10/index] (pnpm writes
@@ -163,6 +164,15 @@ describe('pnpm: steps (G145)', () => {
     assert.deepEqual(positionals(net!, 'rebuild'), ['puppeteer']);
     assert.deepEqual(net!.hosts, ['storage.googleapis.com:443']);
     assert.equal(new Set([install!.name, rebuild!.name, net!.name]).size, 3, 'distinct report names');
+  });
+
+  it('review 1: a rebuild ends its flags with `--`; only package names follow', () => {
+    const c = ctx({ build_scripts: ['esbuild', 'puppeteer'], network_exceptions: [{ package: 'puppeteer', hosts: ['h:443'] }] });
+    for (const s of pnpm.build(c).slice(1)) {
+      const dd = s.argv.indexOf('--');
+      assert.ok(dd > s.argv.indexOf('rebuild'), s.name);
+      assert.deepEqual(s.argv.slice(dd + 1), positionals(s, 'rebuild'), `${s.name}: nothing but the packages after --`);
+    }
   });
 
   it('build: an approved package is rebuilt as if listed', () => {

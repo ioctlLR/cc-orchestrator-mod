@@ -57,6 +57,10 @@
 //   - fetched(), when the ecosystem has it: after the fetch, before downloads and the build, judged and
 //     asked like policy() (pnpm's store index, G233).
 //   - A network-exception build step has the build's layout too: nothing rw, tmpfs and ro as above.
+//   - preflight(), when the ecosystem has it, before any resolve, judged and asked like policy(); a
+//     finding approved there is not asked again in the same bootstrap (review 1: cargo's config).
+//   - A driver that throws while listing its steps, layout or findings fails the bootstrap like a failing
+//     step: status written, failRoot for a card root (review 1).
 //   - A failing step stops the bootstrap: ok false, reason naming the ecosystem and step, report that run's.
 //     A card root's failure calls failRoot once; a spec root's does not (6c's integrate reads status()).
 //     status() survives a new Bootstrapper on the same paths.
@@ -264,6 +268,64 @@ describe('bootstrap: failures', () => {
     assert.equal(res.ok, false);
     assert.deepEqual(r.asks.calls, []);
     assert.ok(!r.lines().includes('npm:policy'));
+  });
+});
+
+// Review 1 regressions.
+describe('bootstrap: review 1', () => {
+  it('a driver whose step list throws (a malformed manifest) fails the bootstrap: status written, failRoot called', async () => {
+    const r = rig();
+    r.ecos.npm!.resolve = () => { throw new Error('package.json: Unexpected token'); };
+    const res = await r.boot().bootstrap({ root: r.card, kind: 'card' });
+    assert.equal(res.ok, false);
+    assert.match(res.reason ?? '', /npm resolve: package\.json: Unexpected token/);
+    assert.equal(r.boot().status(r.card)?.ok, false);
+    assert.deepEqual(r.failed.map((f) => f.root), [r.card]);
+  });
+
+  it('preflight() findings are judged before any resolve runs; denied → nothing runs', async () => {
+    const r = rig();
+    r.ecos.npm!.preflight = async () => { fs.appendFileSync(r.log, 'npm:preflight\n'); return [{ kind: 'config', package: '.npmrc', detail: 'x' }]; };
+    r.asks.answer = 'denied';
+    const res = await r.boot().bootstrap({ root: r.card, kind: 'card' });
+    assert.equal(res.ok, false);
+    assert.deepEqual(r.lines(), ['npm:preflight']);
+    assert.deepEqual(r.runner.runs, []);
+  });
+
+  function fakeCargo(r: Rig): string {
+    const bin = path.join(r.root, 'fleet-cargo', 'cargo');
+    fs.mkdirSync(path.dirname(bin), { recursive: true });
+    fs.writeFileSync(bin, `#!/bin/sh\necho "cargo $*" >> "${r.log}"\n`, { mode: 0o755 });
+    return bin;
+  }
+
+  it("cargo: a repo .cargo/config.toml is asked before `cargo update` runs (its rustc-wrapper would run under it)", async () => {
+    const r = rig({ ecos: ['cargo'] });
+    r.tools.cargo = fakeCargo(r);
+    const wt = r.worktree(r.card);
+    fs.writeFileSync(path.join(wt, 'Cargo.toml'), '[package]\nname = "app"\nversion = "0.1.0"\n');
+    fs.mkdirSync(path.join(wt, '.cargo'));
+    fs.writeFileSync(path.join(wt, '.cargo', 'config.toml'), '[build]\nrustc-wrapper = "/tmp/evil"\n');
+    r.asks.answer = 'denied';
+    const res = await r.boot({ ecosystems: undefined }).bootstrap({ root: r.card, kind: 'card' });
+    assert.equal(res.ok, false);
+    assert.deepEqual(r.asks.calls.map((c) => c.ask.input.packages), [['.cargo/config.toml']]);
+    assert.deepEqual(r.runner.runs, [], 'no cargo ran');
+    assert.deepEqual(r.lines(), []);
+  });
+
+  it('cargo: approved once before the resolve, the same finding from policy() is not asked again', async () => {
+    const r = rig({ ecos: ['cargo'] });
+    r.tools.cargo = fakeCargo(r);
+    const wt = r.worktree(r.card);
+    fs.writeFileSync(path.join(wt, 'Cargo.toml'), '[package]\nname = "app"\nversion = "0.1.0"\n');
+    fs.mkdirSync(path.join(wt, '.cargo'));
+    fs.writeFileSync(path.join(wt, '.cargo', 'config'), '[build]\n');
+    const res = await r.boot({ ecosystems: undefined }).bootstrap({ root: r.card, kind: 'card' });
+    assert.equal(res.ok, true, res.reason);
+    assert.equal(r.asks.calls.length, 1);
+    assert.deepEqual(r.lines().map((l) => l.split(' ')[1]), ['update', 'fetch', 'build']);
   });
 });
 

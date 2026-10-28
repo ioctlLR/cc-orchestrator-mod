@@ -22,6 +22,8 @@
 //   - A file-write call (policy/classify.ts's: pi's write/edit `path`, Claude's Write/Edit `file_path`, per
 //     the watched backend) to an input triggers on its successful `result` (the file is not written at the
 //     `call`); an isError result triggers nothing. A path outside the worktree never matches.
+//   - Inputs are read through the guarded reader (review 1): a FIFO or a link never blocks feed() and stands
+//     as unreadable, a change.
 //   - After any bash `result`, an input whose content changed since the baseline triggers (G51); unchanged,
 //     nothing. The baseline is retaken after every resync.
 //   - A trigger: handle.hold({ keepLease: true }); then the attempt's `held` WorkerEvent (ESA's hold()
@@ -47,6 +49,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AttemptHandle, WorkerEvent } from '../../../src/backends/types.ts';
@@ -150,6 +153,17 @@ describe('resync triggers', () => {
     assert.equal(f.calls.length, 1);
     await bash(f, 'ls');
     assert.equal(f.calls.length, 1, 'the resync took a new baseline');
+  });
+
+  it('review 1: an input replaced by a FIFO never blocks feed(); it counts as changed', { timeout: 5000 }, async () => {
+    const f = fx();
+    const p = path.join(f.wt, 'package.json');
+    fs.rmSync(p);
+    assert.equal(spawnSync('mkfifo', [p]).status, 0, 'harness: mkfifo');
+    await bash(f, 'mkfifo package.json');
+    assert.equal(f.calls.length, 1);
+    await bash(f, 'ls');
+    assert.equal(f.calls.length, 1, 'unchanged since the resync');
   });
 
   it('a write-triggered resync also resets the baseline for bash', async () => {

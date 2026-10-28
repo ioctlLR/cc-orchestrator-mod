@@ -22,6 +22,7 @@
 //   - .python-version: every non-comment line must match. packageManager `<name>@<version>[+hash]`: the
 //     fleet must have that manager with the same major version (the fleet's runs; nothing is downloaded);
 //     no version is a refusal.
+//   - A file fleetd cannot read safely (a FIFO, a symlink, over the cap: review 1) is a refusal naming it.
 //   - Each refusal names its file and what it wants. The Bootstrapper checks every ecosystem before any
 //     run: a refusal → nothing runs, one issue for the engineer account (on the second person's project
 //     too) with kind 'toolchain', root, and a text naming each file and want; ok false with a reason naming
@@ -33,6 +34,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { EcoName, FleetToolchains, Tools } from '../../../src/runners/bootstrap/eco.ts';
@@ -84,6 +86,14 @@ describe('checkToolchains', () => {
   it('a tool the fleet lacks for a listed ecosystem: merge.json, naming the tool', () => {
     const out = check({}, ['pnpm', 'npm'], { node: '/n/node', npm: '/n/npm' });
     assert.deepEqual(out.map((x) => [x.file, x.wants]), [['merge.json', 'pnpm']]);
+  });
+
+  it('review 1: a FIFO or a /dev/zero link as .nvmrc is a refusal at once, never read', { timeout: 5000 }, () => {
+    const wt = fs.realpathSync(tmpDir('fleetd-tc-'));
+    assert.equal(spawnSync('mkfifo', [path.join(wt, '.nvmrc')]).status, 0, 'harness: mkfifo');
+    fs.symlinkSync('/dev/zero', path.join(wt, '.python-version'));
+    const out = checkToolchains({ worktree: wt, ecosystems: [{ name: 'npm', tools: [] }, { name: 'uv', tools: [] }], tools: TOOLS, fleet: FLEET });
+    assert.deepEqual(files(out), ['.nvmrc', '.python-version']);
   });
 
   it('each refusal names what the file wants', () => {
