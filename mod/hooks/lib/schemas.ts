@@ -10,7 +10,7 @@
 //       fleet_assign   project, template, task, input, deps, priority, judge, max_attempts, rounds,
 //                      active_ms; required [input] (template/task NOT schema-required)
 //       fleet_status   none            fleet_unseen   none          (no `root`: STEP-4-PLAN's is stale)
-//       fleet_result   task            fleet_answer   question, text (both required)
+//       fleet_result   task, artifact (task required)   fleet_answer   question, text (both required)
 //       fleet_cancel   id              fleet_retry    id
 //       fleet_parcel_send   to, note, files, text, links, git; required [note]
 //       fleet_parcel_list   box (enum in|out)
@@ -18,6 +18,8 @@
 //  3. Every id (fleet_result.task, fleet_answer.question, fleet_cancel.id, fleet_retry.id,
 //     fleet_parcel_read/import.parcel, fleet_assign.deps items) is { type: 'integer', minimum: 1 }.
 //     fleet_answer.text and fleet_parcel_send.note are { type: 'string', minLength: 1 }.
+//     fleet_result.artifact is { type: 'string', minLength: 1, maxLength: 4096 }, fleetd's `result`
+//     schema (a spill's basename such as `out-7.txt` included, so not ports/artifacts.ts's name rule).
 //     fleet_assign.judge is an enum ['project', 'general']. fleet_assign.input has NO `type`
 //     (a string, an object or an array is valid; fleetd's create_task takes z.unknown()).
 //  4. validateToolInput(name, input): null when valid, else a one-line message that names the
@@ -58,6 +60,8 @@ export const TOOL_NAMES: readonly string[] = [
 const idSchema: Record<string, unknown> = { type: 'integer', minimum: 1 }
 const nonEmptyString: Record<string, unknown> = { type: 'string', minLength: 1 }
 const nonNegInt: Record<string, unknown> = { type: 'integer', minimum: 0 }
+/** fleet_result.artifact's longest name, as fleetd's `result` takes it (z.string().min(1).max(4096)). */
+const ARTIFACT_MAX = 4096
 
 export const TOOL_SCHEMAS: Record<string, JsonSchemaObject> = {
   fleet_assign: {
@@ -91,6 +95,7 @@ export const TOOL_SCHEMAS: Record<string, JsonSchemaObject> = {
     type: 'object',
     properties: {
       task: idSchema,
+      artifact: { type: 'string', minLength: 1, maxLength: ARTIFACT_MAX },
     },
     required: ['task'],
     additionalProperties: false,
@@ -248,6 +253,11 @@ function validateIdField(name: string, input: Record<string, unknown>): string |
   const v = input[field]
   if (!isPositiveInt(v)) {
     return `${field} must be a positive integer`
+  }
+  // fleet_result.artifact is an optional string of 1 to ARTIFACT_MAX characters (JS length, as zod counts)
+  if (name === 'fleet_result' && input.artifact !== undefined
+    && (typeof input.artifact !== 'string' || input.artifact.length < 1 || input.artifact.length > ARTIFACT_MAX)) {
+    return `artifact must be a string of 1 to ${ARTIFACT_MAX} characters`
   }
   // fleet_parcel_import.project is optional string
   if (name === 'fleet_parcel_import' && input.project !== undefined && typeof input.project !== 'string') {
