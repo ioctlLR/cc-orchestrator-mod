@@ -1,0 +1,28 @@
+#!/bin/sh
+# fleetd's pre-receive (DESIGN §2b "Git through fleetd"; REMOTE-HELPER-2026-10-20 decision 3). Every
+# receive-pack fleetd runs for git_stream has core.hooksPath pointing here, so no hook of the clone's
+# own runs. All or nothing: any ref outside refs/heads/, any refs/heads/fleet/* (fleetd's own branches)
+# or any delete refuses the whole push. The accepted lines (`<old> <new> <ref>`) are appended to
+# $FLEET_REF_LOG when it is set, for fleetd's log. Non-fast-forwards and deletes are refused by
+# receive-pack's own -c set as well (receive.denyNonFastforwards, receive.denyDeletes).
+lines=''
+nl='
+'
+refused=0
+while read -r old new ref; do
+  case "$ref" in
+    refs/heads/fleet|refs/heads/fleet/*) echo "fleet: $ref is fleetd's own branch; nobody pushes to it" >&2; refused=1 ;;
+    refs/heads/?*) ;;
+    *) echo "fleet: $ref is outside refs/heads/; only branches are pushed to fleet" >&2; refused=1 ;;
+  esac
+  case "$new" in
+    *[!0]*) ;;
+    *) echo "fleet: deleting $ref is refused" >&2; refused=1 ;;
+  esac
+  lines="$lines$old $new $ref$nl"
+done
+[ "$refused" -eq 0 ] || exit 1
+if [ -n "${FLEET_REF_LOG:-}" ]; then
+  printf '%s' "$lines" >> "$FLEET_REF_LOG" || exit 1
+fi
+exit 0

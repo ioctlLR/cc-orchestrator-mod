@@ -7,6 +7,8 @@ export interface PathArgs {
   stateDir: string;
   configDir: string;
   socket: string;
+  /** The bare clones' root (G42); absent, `<state>/projects`. The no-flag default `~/projects` is set by parseArgs. */
+  projects?: string;
 }
 
 export interface Paths {
@@ -24,6 +26,10 @@ export interface Paths {
   parcels: string;
   pkg: string;
   routerKey: string;
+  /** The bare clones' root: clone of project <key> at `<projects>/<key>` (G42). */
+  projects: string;
+  /** fleetd's global git config, GIT_CONFIG_GLOBAL for every git it runs (G43). */
+  gitconfig: string;
   /** The egress proxy's runDir (its sockets are <egressRun>/egress/<id>.sock): under the state dir and outside the
    * socket dir and the config dir, which sandboxes mask (a bind inside a mask fails closed). It is also kept apart
    * from <state>/egress, G75's refused-log dir, by that ruling (not a mask). */
@@ -49,6 +55,8 @@ export function paths(args: PathArgs): Paths {
     parcels: path.join(state, 'parcels'),
     pkg: path.join(state, 'pkg'),
     routerKey: path.join(config, 'router.key'),
+    projects: args.projects === undefined ? path.join(state, 'projects') : path.resolve(args.projects),
+    gitconfig: path.join(state, 'gitconfig'),
     egressRun: path.join(state, 'proxy'),
   };
 }

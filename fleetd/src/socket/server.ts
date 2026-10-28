@@ -15,6 +15,11 @@
 // - Idle connections close after IDLE_TIMEOUT_MS; at most MAX_CONNECTIONS are open.
 // - An error that is not a CallError is logged and answered as a bare 500: its text can carry a
 //   path or a key.
+// - `git_stream` (2a rework, DESIGN §2b "Git through fleetd") is an HTTP Upgrade, handled on the
+//   server's 'upgrade' event, where #onRequest does not run: the route, the peer, the allowlist and
+//   git rights are checked again there before the socket goes to git/stream.ts. The upgraded socket
+//   leaves the server's idle timeout (setTimeout(0)); the stream has its own idle timer and byte cap.
+//   close() kills every live stream before it closes the server.
 
 import fs from 'node:fs';
 import http from 'node:http';
@@ -28,9 +33,10 @@ import type { AttachmentRow } from '../store/attachments.ts';
 import type { Clock, TimerHandle } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import {
-  ACTING_CALLS, CallError, LATER_CALLS, MAX_BODY_BYTES, STATUS, authorizePeer, isActingCall,
+  ACTING_CALLS, CallError, LATER_CALLS, MAX_BODY_BYTES, STATUS, authorizePeer, hasGitRights, isActingCall, oneLine, schemaMessage,
   type BuiltinSpec, type CallSpec, type ErrCode, type ErrExtra, type HandlerCtx, type PeerCred,
 } from './protocol.ts';
+import { GitStreams, refuseUpgrade, type GitStreamDeps } from '../git/stream.ts';
 import { attachCall } from './handlers/attach.ts';
 import { detachCall } from './handlers/detach.ts';
 import { pollWakesCall } from './handlers/wakes.ts';
@@ -48,7 +54,13 @@ export interface ServerDeps {
   calls: CallSpec<any, any>[];
   /** Connection limits; the defaults are production's (tests shorten them). */
   limits?: { idleTimeoutMs?: number; maxConnections?: number };
+  /** The `git_stream` Upgrade route; absent, an upgrade is answered 404. */
+  gitStream?: GitStreamDeps;
 }
+
+/** The Upgrade route's call name and protocol token. */
+const GIT_STREAM = 'git_stream';
+const GIT_UPGRADE = 'fleet-git';
 
 /** A connection idle this long (no byte, or between requests past keep-alive) is closed. */
 export const IDLE_TIMEOUT_MS = 30_000;
@@ -62,6 +74,7 @@ interface Route {
   name: string;
   acting: boolean;
   envelope: boolean;
+  gitRights?: boolean;
   later?: number;
   precheck?: (body: Readonly<Record<string, unknown>>) => void;
   schema?: ZodType<unknown>;
@@ -70,17 +83,6 @@ interface Route {
 
 const ROUTE = /^\/v1\/([^/?#]+)$/;
 const CALL_NAME = /^[a-z][a-z0-9_]*$/;
-const MAX_MESSAGE = 300;
-
-/** One line, bounded: the band shows it as is. */
-function oneLine(s: string): string {
-  const t = s.replace(/[\r\n\t]+/g, ' ').replace(/[\u0000-\u001f\u007f]/g, '').trim();
-  return t.length > MAX_MESSAGE ? `${t.slice(0, MAX_MESSAGE - 1)}…` : (t || 'error');
-}
-
-function schemaMessage(issues: readonly { path: readonly PropertyKey[]; message: string }[]): string {
-  return issues.map((i) => `${i.path.length ? i.path.map(String).join('.') : 'body'}: ${i.message}`).join('; ');
-}
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -91,6 +93,9 @@ export class SocketServer {
   readonly #routes = new Map<string, Route>();
   readonly #peers = new WeakMap<net.Socket, PeerCred>();
   readonly #http: http.Server;
+  readonly #streams: GitStreams | undefined;
+  /** Every upgraded socket not yet closed: they hold the server open, so close() destroys them. */
+  readonly #upgraded = new Set<net.Socket>();
   #socketPath: string | undefined;
   #socketIno: number | undefined;
   #sweeper: TimerHandle | undefined;
@@ -99,7 +104,7 @@ export class SocketServer {
   constructor(deps: ServerDeps) {
     this.#deps = deps;
     const builtins: BuiltinSpec<any, any>[] = [attachCall(deps), detachCall(deps), pollWakesCall(deps)];
-    const reserved = new Set<string>([...builtins.map((b) => b.name), ...Object.keys(LATER_CALLS)]);
+    const reserved = new Set<string>([...builtins.map((b) => b.name), ...Object.keys(LATER_CALLS), GIT_STREAM]);
     for (const b of builtins) {
       this.#routes.set(b.name, {
         name: b.name, acting: b.acting, envelope: b.envelope, precheck: b.precheck, schema: b.schema,
@@ -118,9 +123,10 @@ export class SocketServer {
         throw new Error(`socket call table: ${c.name} is an acting call (DESIGN §2b) and must be registered acting: true`);
       }
       if (typeof c.handler !== 'function' || !c.schema) throw new Error(`socket call table: ${c.name} needs a schema and a handler`);
+      if (c.gitRights && !c.acting) throw new Error(`socket call table: ${c.name} needs git rights and must be registered acting: true`);
       this.#routes.set(c.name, {
-        name: c.name, acting: c.acting, envelope: true, schema: c.schema as ZodType<unknown>,
-        handler: c.handler as Route['handler'],
+        name: c.name, acting: c.acting, envelope: c.envelope !== false, gitRights: c.gitRights === true,
+        schema: c.schema as ZodType<unknown>, handler: c.handler as Route['handler'],
       });
     }
 
@@ -142,6 +148,15 @@ export class SocketServer {
       }
     });
     this.#http.on('clientError', (_err, socket) => { socket.destroy(); });
+    this.#streams = deps.gitStream === undefined ? undefined : new GitStreams(deps.gitStream);
+    this.#http.on('upgrade', (req: http.IncomingMessage, socket: net.Socket, head: Buffer) => {
+      try {
+        this.#onUpgrade(req, socket, head);
+      } catch (error) {
+        log('error', 'socket: upgrade failed', { error });
+        socket.destroy();
+      }
+    });
   }
 
   /** Create the socket dir if missing (0750), replace a stale socket, bind under a umask holding
@@ -187,7 +202,7 @@ export class SocketServer {
     }
   }
 
-  /** Stop accepting, end open connections, clear the sweeper and unlink the socket. */
+  /** Stop accepting, kill live git streams, end open connections, clear the sweeper and unlink the socket. */
   async close(): Promise<void> {
     if (this.#sweeper !== undefined) {
       this.#deps.clock.clearTimeout(this.#sweeper);
@@ -196,10 +211,14 @@ export class SocketServer {
     const was = this.#state;
     this.#state = 'closed';
     if (was !== 'listening') return;
+    // Upgraded sockets still hold the server open: the streams go first.
+    const streams = this.#streams?.close();
+    for (const sock of this.#upgraded) sock.destroy();
     await new Promise<void>((resolve) => {
       this.#http.close(() => resolve());
       this.#http.closeAllConnections();
     });
+    await streams;
     const p = this.#socketPath;
     if (p !== undefined) {
       try {
@@ -245,6 +264,11 @@ export class SocketServer {
 
     // 1. method and path; 2. the call.
     const m = req.method === 'POST' ? ROUTE.exec(req.url ?? '') : null;
+    if (m?.[1] === GIT_STREAM) {
+      req.pause();
+      this.#fail(res, 'bad_request', `${GIT_STREAM} needs Upgrade: ${GIT_UPGRADE}`, {}, true);
+      return;
+    }
     const route = m ? this.#routes.get(m[1]!) : undefined;
     if (!route) {
       // Answered without reading the body, and the connection closed: a 404 never drains.
@@ -268,10 +292,13 @@ export class SocketServer {
     const auth = authorizePeer(peer, cfg.accounts.values(), this.#deps.fleetUid, this.#deps.dev);
     const ctx: HandlerCtx = { peer: { ...peer }, ...(auth.ok ? { actingAccount: auth.account } : {}) };
 
-    // 5. the peer allowlist, acting calls only.
+    // 5. the peer allowlist, acting calls only; then git rights, for the calls that need them.
     if (route.acting && !auth.ok) {
-      this.#fail(res, 'forbidden_peer', auth.reason === 'fleet-uid'
-        ? "fleetd's own uid may not make this call" : 'this uid is not an account of this fleet', { reason: auth.reason });
+      this.#fail(res, 'forbidden_peer', refusalMessage(auth.reason), { reason: auth.reason });
+      return;
+    }
+    if (route.gitRights && !(auth.ok && hasGitRights(cfg.accounts.get(auth.account)))) {
+      this.#fail(res, 'forbidden_peer', noGitRights(auth.ok ? auth.account : undefined));
       return;
     }
 
@@ -303,6 +330,34 @@ export class SocketServer {
         this.#fail(res, 'internal', 'internal error');
       }
     }
+  }
+
+  /**
+   * The `git_stream` Upgrade (#onRequest does not run for it): route and Upgrade header (400), the
+   * peer read at 'connection' (none: destroyed), the allowlist (403 with its reason), git rights
+   * (403), then git/stream.ts takes the socket.
+   */
+  #onUpgrade(req: http.IncomingMessage, socket: net.Socket, head: Buffer): void {
+    socket.pause();
+    socket.setTimeout(0);
+    socket.on('error', () => undefined);
+    const peer = this.#peers.get(socket);
+    if (!peer || this.#state !== 'listening') { socket.destroy(); return; }
+    this.#upgraded.add(socket);
+    socket.once('close', () => this.#upgraded.delete(socket));
+    const streams = this.#streams;
+    if (streams === undefined) { refuseUpgrade(socket, 'not_found', 'no such call'); return; }
+    const m = req.method === 'POST' ? ROUTE.exec(req.url ?? '') : null;
+    const upgrade = String(req.headers.upgrade ?? '').toLowerCase();
+    if (m?.[1] !== GIT_STREAM || upgrade !== GIT_UPGRADE) {
+      refuseUpgrade(socket, 'bad_request', `the only upgrade is POST /v1/${GIT_STREAM} with Upgrade: ${GIT_UPGRADE}`);
+      return;
+    }
+    const cfg = this.#deps.config.current();
+    const auth = authorizePeer(peer, cfg.accounts.values(), this.#deps.fleetUid, this.#deps.dev);
+    if (!auth.ok) { refuseUpgrade(socket, 'forbidden_peer', refusalMessage(auth.reason), { reason: auth.reason }); return; }
+    if (!hasGitRights(cfg.accounts.get(auth.account))) { refuseUpgrade(socket, 'forbidden_peer', noGitRights(auth.account)); return; }
+    streams.open(socket, req, head, auth.account);
   }
 
   /** Answer an error; with `close`, answer with `connection: close` and destroy the connection once flushed. */
@@ -338,6 +393,14 @@ export class SocketServer {
       res.end(text);
     }
   }
+}
+
+function refusalMessage(reason: 'fleet-uid' | 'not-an-account'): string {
+  return reason === 'fleet-uid' ? "fleetd's own uid may not make this call" : 'this uid is not an account of this fleet';
+}
+
+function noGitRights(account: string | undefined): string {
+  return `${account === undefined ? 'this uid' : `the account ${account}`} has no git rights (only the engineer's account has)`;
 }
 
 /**

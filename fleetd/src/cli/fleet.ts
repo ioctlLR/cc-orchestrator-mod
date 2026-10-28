@@ -1,8 +1,18 @@
 #!/usr/bin/env -S node --import tsx
-// fleet: the operator CLI that writes fleet files directly (DESIGN §2b, §8). Step 1 has one command:
+// fleet: the operator CLI that writes fleet files directly (DESIGN §2b, §8).
 //
 //   fleet router-key set [--config-dir <dir>]
+//   fleet project add <checkout> --account <a> [--source local|GitHub --org <o>] [--socket <path>]
 //
+// project add (2a, reworked for the G133 ruling; DESIGN §2b Projects and "Git through fleetd"): run by
+// the owner, a client of fleetd. It reads the checkout (src/git/checkout.ts) and decides the key,
+// refuses a `fleet` remote other than `fleet::<key>` before any call, asks fleetd to create the project
+// (`project_add`), then in the checkout adds the remote `fleet` = `fleet::<key>` if missing and, when
+// fleetd's clone lacks the branch, pushes it through bin/git-remote-fleet. The owner's git never runs
+// in a `fleet` directory. The socket: --socket, else FLEET_SOCKET, else the fleet user's
+// (`getent passwd fleet`). Exit 0 ok, 2 usage, 1 refusal.
+//
+// router-key set:
 // Reads the router client key from stdin (a TTY: prompted on stderr with echo off, ended at Enter;
 // otherwise read to EOF), trims it and writes <config>/router.key mode 0600 by atomic rename. The config
 // dir defaults to $HOME/.config/fleet; a missing one is created, each level 0750 (G32). It makes no
@@ -12,8 +22,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { atomicWrite } from '../util/atomic-write.ts';
+import { checkKeyFlags, ownerGit, projectKeyFor, readCheckout } from '../git/checkout.ts';
+import { ownerBaseGitEnv } from '../git/env.ts';
+import { signalLiveGit } from '../git/run.ts';
+import { SocketError, callFleetd, fleetSocket, replyMessage } from './socket-client.ts';
 
-const USAGE = 'usage: fleet router-key set [--config-dir <dir>]';
+const USAGE = [
+  'usage: fleet router-key set [--config-dir <dir>]',
+  '       fleet project add <checkout> --account <a> [--source local|GitHub --org <o>] [--socket <path>]',
+].join('\n');
 const MAX_KEY_BYTES = 64 * 1024;
 
 class UsageError extends Error {}
@@ -193,11 +210,129 @@ async function routerKeySet(args: string[]): Promise<void> {
   process.stdout.write(`router key written to ${file}\n`);
 }
 
+const PROJECT_ADD_FLAGS = ['--account', '--source', '--org', '--socket'] as const;
+type ProjectAddFlag = typeof PROJECT_ADD_FLAGS[number];
+/** Flags of the pre-rework command, gone now that fleetd owns its dirs. */
+const GONE_FLAGS = ['--state-dir', '--config-dir'];
+
+/** The helper's shim dir (bin/git-remote-fleet), first on the push's PATH. */
+const HELPER_BIN = path.resolve(import.meta.dirname, '..', '..', 'bin');
+/** The first push of a project can be big: its own limit, not git()'s two minutes. */
+const PUSH_TIMEOUT_MS = 60 * 60_000;
+
+async function projectAddCmd(args: string[]): Promise<void> {
+  const values: Partial<Record<ProjectAddFlag, string>> = {};
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    const eq = a.indexOf('=');
+    const name = a.startsWith('--') && eq > 0 ? a.slice(0, eq) : a;
+    if ((PROJECT_ADD_FLAGS as readonly string[]).includes(name)) {
+      const v = name !== a ? a.slice(eq + 1) : args[++i];
+      if (v === undefined || v === '') throw new UsageError(`${name} needs a value`);
+      if (values[name as ProjectAddFlag] !== undefined) throw new UsageError(`${name} given twice`);
+      values[name as ProjectAddFlag] = v;
+    } else if (GONE_FLAGS.includes(name)) {
+      throw new UsageError(`${name} is gone: fleetd owns its dirs (give --socket to reach another fleetd)`);
+    } else if (a === '--') {
+      positional.push(...args.slice(i + 1));
+      break;
+    } else if (a.startsWith('-') && a !== '-') {
+      throw new UsageError(`unknown flag ${a}`);
+    } else {
+      positional.push(a);
+    }
+  }
+  if (positional.length === 0) throw new UsageError('project add needs a checkout');
+  if (positional.length > 1) throw new UsageError(`project add takes one checkout, got ${positional.length} arguments`);
+  const account = values['--account'];
+  if (account === undefined) throw new UsageError('project add needs --account <name>');
+  const flags = {
+    ...(values['--source'] !== undefined ? { source: values['--source'] } : {}),
+    ...(values['--org'] !== undefined ? { org: values['--org'] } : {}),
+  };
+
+  // Each git runs in its own process group (run.ts spawnCollect), so the terminal's Ctrl-C reaches only
+  // this process: pass it on, then exit as the shell expects (128 + the signal number).
+  const SIGNALS: Record<string, number> = { SIGINT: 2, SIGHUP: 1, SIGTERM: 15 };
+  for (const sig of Object.keys(SIGNALS)) {
+    process.once(sig as NodeJS.Signals, () => {
+      signalLiveGit(sig as NodeJS.Signals);
+      process.exit(128 + SIGNALS[sig]!);
+    });
+  }
+
+  // ---- decided on the owner's side, before any call to fleetd ----
+  let socket: string;
+  let co: Awaited<ReturnType<typeof readCheckout>>;
+  let k: ReturnType<typeof projectKeyFor>;
+  try {
+    checkKeyFlags(flags);
+    socket = values['--socket'] !== undefined ? path.resolve(values['--socket']) : fleetSocket();
+    co = await readCheckout(path.resolve(positional[0]!));
+    k = projectKeyFor(flags, co);
+  } catch (error) {
+    if (error instanceof Error && !(error as NodeJS.ErrnoException).code) throw new Refusal(error.message);
+    throw error;
+  }
+  const key = `${k.source}/${k.org}/${k.repo}`;
+  const remote = `fleet::${key}`;
+  const other = [...co.fleetUrls, ...co.fleetPushUrls].filter((u) => u !== remote);
+  if (other.length > 0) {
+    throw new Refusal(`the checkout already has a remote fleet with URL ${other.join(', ')}, not ${remote}; fix or remove it first`);
+  }
+  if (co.fleetUrls.length === 0 && co.fleetPushUrls.length > 0) {
+    throw new Refusal('the checkout already has a remote fleet with a pushurl but no url; fix or remove it first');
+  }
+
+  // ---- fleetd creates the project ----
+  let reply;
+  try {
+    reply = await callFleetd(socket, 'project_add', {
+      source: k.source, org: k.org, repo: k.repo, account, checkout: co.top, object_format: co.format, branch: co.branch,
+      ...(k.forgeRemote !== undefined ? { forge_remote: k.forgeRemote } : {}),
+    });
+  } catch (error) {
+    if (error instanceof SocketError) throw new Refusal(error.message);
+    throw error;
+  }
+  if (reply.status !== 200 || reply.json?.ok !== true) throw new Refusal(replyMessage(reply));
+  const data = reply.json.data as { key?: unknown; remote?: unknown; branch_exists?: unknown };
+  if (data?.key !== key || data.remote !== remote || typeof data.branch_exists !== 'boolean') {
+    throw new Refusal(`fleetd's answer to project_add is not for ${key}: ${JSON.stringify(data)}`);
+  }
+
+  // ---- the checkout's remote, then the branch through the helper ----
+  if (co.fleetUrls.length === 0) {
+    const r = await ownerGit(co.top, ['remote', 'add', 'fleet', remote]);
+    if (r.code !== 0) {
+      throw new Refusal(`project ${key} exists, but adding the remote fleet failed: ${r.stderr.trim()}; add it with git remote add fleet ${remote}`);
+    }
+  }
+  if (!data.branch_exists) {
+    const ref = `refs/heads/${co.branch}`;
+    const env = { ...ownerBaseGitEnv(), FLEET_SOCKET: socket, PATH: [HELPER_BIN, process.env.PATH ?? '/usr/bin:/bin'].join(':') };
+    // The helper is a transport of its own (`fleet`), which the depth set's protocol.allow=never refuses.
+    const r = await ownerGit(co.top, ['push', '--porcelain', 'fleet', `${ref}:${ref}`], {
+      env, timeoutMs: PUSH_TIMEOUT_MS, extraConfig: ['protocol.fleet.allow=always'],
+    });
+    if (r.code !== 0) {
+      const why = r.stderr.trim().split('\n').filter(Boolean).slice(-3).join('; ');
+      throw new Refusal(`project ${key} exists and the checkout's remote fleet is ${remote}, but pushing ${co.branch} failed (${why}); push it with git push fleet ${co.branch}`);
+    }
+  }
+  process.stdout.write(`project ${key}: remote fleet = ${remote}, ${co.branch} ${data.branch_exists ? 'already there' : 'pushed'}\n`);
+}
+
 async function main(argv: string[]): Promise<number> {
   const [cmd, sub, ...rest] = argv;
   try {
     if (cmd === 'router-key' && sub === 'set') {
       await routerKeySet(rest);
+      return 0;
+    }
+    if (cmd === 'project' && sub === 'add') {
+      await projectAddCmd(rest);
       return 0;
     }
     throw new UsageError(cmd === undefined ? 'no command' : `unknown command ${[cmd, sub].filter(Boolean).join(' ')}`);

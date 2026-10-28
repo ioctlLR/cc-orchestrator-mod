@@ -325,6 +325,44 @@ describe('projectCreate: conflicts (409) leave what is there', { timeout: 60_000
   });
 });
 
+// Impl review 1 regressions: a `.git` in an existing clone, a symlinked level under <projects>, and
+// two concurrent calls for one key.
+describe('projectCreate: impl review 1', { timeout: 60_000 }, () => {
+  for (const [what, plant] of [
+    ['a .git dir', (clone: string) => bareRepo(path.join(clone, '.git'))],
+    ['a .git gitfile', (clone: string) => fs.writeFileSync(path.join(clone, '.git'), `gitdir: ${clone}\n`)],
+  ] as const) {
+    it(`an existing clone holding ${what}: 409, left as it was`, async () => {
+      const c = await setup();
+      await create(c);
+      fs.rmSync(fileOf(c));
+      plant(cloneOf(c));
+      const before = filesUnder(cloneOf(c));
+      await refusedWith(create(c), 'conflict', /\.git/);
+      assert.deepEqual(filesUnder(cloneOf(c)), before);
+      assert.equal(fs.existsSync(fileOf(c)), false);
+    });
+  }
+
+  it('a symlinked org dir under <projects>: 409, nothing written through it', async () => {
+    const c = await setup();
+    await create(c);
+    const target = path.dirname(cloneOf(c));
+    fs.symlinkSync(target, path.join(path.dirname(target), 'o2'));
+    const before = fs.readdirSync(target);
+    await refusedWith(create(c, { org: 'o2', repo: 'other' }), 'conflict', /o2/);
+    assert.deepEqual(fs.readdirSync(target), before, 'a clone was created through the symlink');
+    assert.equal(fs.existsSync(fileOf(c, 'local/o2/other')), false);
+  });
+
+  it('two concurrent calls for one key: both answer the same, one clone', async () => {
+    const c = await setup();
+    const [a, b] = await Promise.all([create(c), create(c)]);
+    assert.deepEqual(a, b);
+    await assertFleetClone(c, cloneOf(c), 'sha1', 'main');
+  });
+});
+
 describe('projectCreate: bad fields (400) write nothing', { timeout: 60_000 }, () => {
   const BAD_BRANCHES = ['', 'a..b', 'a:b', 'a*b', 'a?b', 'a[b', 'a\\b', 'a^b', 'a~b', 'a b', 'a\tb', '-a', 'a.lock', 'a@{b', 'a/', '/a', 'a//b', 'a/.b'];
   const ROWS: [string, Record<string, unknown>, RegExp][] = [

@@ -7,6 +7,7 @@
 
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import type { Engine } from 'external-subagents/core';
 import { parseArgs } from './daemon/args.ts';
 import { paths } from './daemon/paths.ts';
@@ -14,6 +15,7 @@ import { acquireDaemonLock } from './daemon/lock.ts';
 import { Lifecycle } from './daemon/lifecycle.ts';
 import type { ConfigSource } from './config/types.ts';
 import { getentResolver } from './config/users.ts';
+import { ensureGitconfig } from './git/env.ts';
 import { watchConfig } from './config/watch.ts';
 import { createCitationValidator, type TreeView } from './policy/citations.ts';
 import { PolicyGate } from './policy/gate.ts';
@@ -21,6 +23,7 @@ import { makeEngine } from './router/esa-config.ts';
 import { RouterMonitor } from './router/monitor.ts';
 import { readRouterKey } from './router/router-key.ts';
 import { buildCalls } from './socket/handlers/index.ts';
+import { projectAddCall } from './socket/handlers/project-add.ts';
 import { peerCred } from './socket/peer.ts';
 import { SocketServer } from './socket/server.ts';
 import { Store } from './store/store.ts';
@@ -37,6 +40,9 @@ const SWEEP_MS = 10_000;
 
 /** Config files read only at start (the ESA engine's router URL and profiles, the monitor's cadences). */
 const RESTART_FILES = new Set(['endpoints.json', 'esa-profiles.json']);
+
+/** fleetd's own git hooks (git_stream's core.hooksPath): shipped with fleetd, outside every clone. */
+const GIT_HOOKS_DIR = path.resolve(import.meta.dirname, '..', 'assets', 'git-hooks');
 
 /** No git tree exists before step 2: every path is absent, so a citation cannot validate. */
 const NO_TREE: TreeView = { rev: '', lineCount: () => null, blob: () => null, blobAt: () => null };
@@ -61,6 +67,9 @@ async function main(): Promise<number> {
     process.stderr.write(`fleetd already running (lock ${p.lock})\n`);
     return EXIT_LOCK_HELD;
   }
+
+  // GIT_CONFIG_GLOBAL for every git fleetd runs (G43); nothing else writes it.
+  ensureGitconfig(p);
 
   // ESA's engine must read the router key from fleetd's own file, and this variable would win.
   delete process.env.ESA_ROUTER_API_KEY;
@@ -159,10 +168,14 @@ async function main(): Promise<number> {
   lc.register({
     name: 'socket',
     start: async () => {
-      const calls = buildCalls({
-        engine, gate, monitor, keyStatus: () => readRouterKey(p.routerKey), store, config, dev: args.dev,
+      const calls = [
+        ...buildCalls({ engine, gate, monitor, keyStatus: () => readRouterKey(p.routerKey), store, config, dev: args.dev }),
+        projectAddCall({ paths: p, configDir: p.configDir, config }),
+      ];
+      server = new SocketServer({
+        store, config: source, clock, peerCred, fleetUid, dev: args.dev, calls,
+        gitStream: { paths: p, hooksDir: GIT_HOOKS_DIR },
       });
-      server = new SocketServer({ store, config: source, clock, peerCred, fleetUid, dev: args.dev, calls });
       await server.listen(p.socket);
     },
     stop: async () => { await server?.close(); },

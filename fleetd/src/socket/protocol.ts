@@ -39,6 +39,19 @@ export type Err = {
 /** Extra fields an error may carry next to code and message. */
 export interface ErrExtra { server_protocol?: number; reason?: RefusalReason }
 
+const MAX_MESSAGE = 300;
+
+/** An error message as it goes on the wire: one line, bounded (the band shows it as is). */
+export function oneLine(s: string): string {
+  const t = s.replace(/[\r\n\t]+/g, ' ').replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  return t.length > MAX_MESSAGE ? `${t.slice(0, MAX_MESSAGE - 1)}…` : (t || 'error');
+}
+
+/** A zod failure as a bad_request message. */
+export function schemaMessage(issues: readonly { path: readonly PropertyKey[]; message: string }[]): string {
+  return issues.map((i) => `${i.path.length ? i.path.map(String).join('.') : 'body'}: ${i.message}`).join('; ');
+}
+
 /** A handler's answerable failure: answered with its code, at the code's status, and its message. */
 export class CallError extends Error {
   readonly code: ErrCode;
@@ -77,7 +90,16 @@ export interface CallSpec<Req, Res> {
   schema: ZodType<Req>;
   /** §2b allowlisted: refused (403) to a peer authorizePeer refuses. */
   acting: boolean;
+  /** false: the call carries no envelope (an acting CLI call with no attachment: project_add). */
+  envelope?: false;
+  /** Only an account with git rights (`engineer: true`, DESIGN §2b "Git through fleetd") may make it; needs acting. */
+  gitRights?: true;
   handler: Handler<Req, Res>;
+}
+
+/** The account's git rights (DESIGN §2b "Git through fleetd"; REMOTE-HELPER decision 2): the engineer's only. */
+export function hasGitRights(account: ResolvedAccount | undefined): boolean {
+  return account?.engineer === true;
 }
 
 /** What the built-in calls (attach, detach, poll_wakes) are made from. */
@@ -86,15 +108,15 @@ export interface BuiltinDeps {
 }
 
 /** A call the server registers itself (handlers/): a CallSpec plus where it sits in the check order. */
-export interface BuiltinSpec<Req, Res> extends CallSpec<Req, Res> {
+export interface BuiltinSpec<Req, Res> extends Omit<CallSpec<Req, Res>, 'envelope'> {
   /** false only for attach, which has no envelope. */
   envelope: boolean;
   /** Runs at the envelope's place in the check order (attach: its protocol, 426). Throws CallError. */
   precheck?: (body: Readonly<Record<string, unknown>>) => void;
 }
 
-/** The calls that act for a person (DESIGN §2b; key status G10). */
-export const ACTING_CALLS = ['approve', 'deny', 'grants', 'revoke', 'token'] as const;
+/** The calls that act for a person (DESIGN §2b; key status G10; project_add, 2a). `git_stream` is an Upgrade route with the same checks (server.ts). */
+export const ACTING_CALLS = ['approve', 'deny', 'grants', 'revoke', 'token', 'project_add'] as const;
 export type ActingCall = typeof ACTING_CALLS[number];
 
 /** Calls registered in step 1 but answered 501 until the build step named here implements them

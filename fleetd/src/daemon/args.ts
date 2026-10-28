@@ -1,5 +1,6 @@
 // args: fleetd's command line (STEP-1-PLAN §1 "Daemon entry", G2, G9; DESIGN §8).
-// Pure: `env.home` is the running user's home; process.env is never read here. User-supplied
+// Pure: `env.home` is the running user's home (for `fleet project add`, the `fleet` user's, G77);
+// process.env is never read here. User-supplied
 // paths are taken as given (the shell expands `~`).
 
 import path from 'node:path';
@@ -8,6 +9,8 @@ export interface Args {
   stateDir: string;
   configDir: string;
   socket: string;
+  /** The bare clones' root (G42): `~/projects`, or `<state-dir>/projects` with --state-dir. */
+  projects: string;
   dev: boolean;
 }
 
@@ -19,6 +22,7 @@ export interface ArgsError {
 export const USAGE = [
   'usage: fleetd [--state-dir <dir>] [--config-dir <dir>] [--socket <path>] [--dev]',
   '  --state-dir <dir>   state (db, daemon lock, ESA state, ...); default ~/.cache/fleet',
+  '                      (the bare clones are ~/projects, or <state-dir>/projects with --state-dir)',
   '  --config-dir <dir>  config; default ~/.config/fleet',
   '  --socket <path>     socket; default ~/run/fleetd.sock, or <state-dir>/run/fleetd.sock with --state-dir',
   '  --dev               dev fleetd running as the owner (G9)',
@@ -54,5 +58,6 @@ export function parseArgs(argv: readonly string[], env: { home: string }): Args 
   const configDir = values['--config-dir'] ?? path.join(env.home, '.config', 'fleet');
   const socket = values['--socket']
     ?? (stateGiven !== undefined ? path.join(stateGiven, 'run', 'fleetd.sock') : path.join(env.home, 'run', 'fleetd.sock'));
-  return { stateDir, configDir, socket, dev };
+  const projects = stateGiven !== undefined ? path.join(stateGiven, 'projects') : path.join(env.home, 'projects');
+  return { stateDir, configDir, socket, projects, dev };
 }

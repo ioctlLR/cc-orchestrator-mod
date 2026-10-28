@@ -1,0 +1,217 @@
+// run: fleetd's git runner (STEP-2-PLAN §2.3, §3 2a; G43 as amended by G98; DESIGN §4 "Commits and
+// snapshots": never relying on the worktree's .git file).
+//
+// Before every command, git() lists the config git would read for this git dir (`git config
+// --show-origin --list -z`, under the same built env and `-c` set, which runs nothing) and refuses the
+// command when any entry comes from somewhere other than the command line, `<state>/gitconfig` or the
+// repo's common `config`, or when the repo's config holds a key fleetd does not write. Nothing is
+// cached: the check runs on every call. The `-c` set below stays as depth behind it.
+
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export interface GitEnv { gitDir: string; workTree?: string; env: Record<string, string> }
+
+/**
+ * Depth behind the config check: no hooks, no fsmonitor, file and https transports only, no submodules.
+ * The exec-capable transports are named as well as covered by `protocol.allow`: a repo's
+ * `protocol.<name>.allow=always` beats `protocol.allow=never` alone, while a `-c` beats both (2a impl
+ * review 3: a `protocol.git.allow` plus `core.gitProxy` planted between the listing and the command).
+ */
+export const DEPTH_CONFIG: readonly string[] = [
+  'core.hooksPath=/dev/null',
+  'core.fsmonitor=false',
+  'protocol.allow=never',
+  'protocol.git.allow=never',
+  'protocol.ssh.allow=never',
+  'protocol.ext.allow=never',
+  'protocol.file.allow=always',
+  'protocol.https.allow=always',
+  'diff.ignoreSubmodules=all',
+  'status.submoduleSummary=false',
+  'fetch.recurseSubmodules=false',
+  'submodule.recurse=false',
+];
+
+const DEPTH_ARGS: readonly string[] = DEPTH_CONFIG.flatMap((kv) => ['-c', kv]);
+
+/** core.<key> fleetd's clones and git itself write, any value. */
+const CORE_KEYS = new Set(['filemode', 'bare', 'logallrefupdates', 'ignorecase', 'symlinks', 'precomposeunicode']);
+/**
+ * Value-pinned keys (owner's ruling 2026-10-20 18:15), compared as git lists the stored value.
+ * `core.sharedrepository` is not among them: it is refused at any value (REMOTE-HELPER decision 4,
+ * ruled 2026-10-23), since fleetd's clones are `git init --bare` with no `--shared` (DESIGN §2b).
+ */
+const PINNED: Readonly<Record<string, readonly string[]>> = {
+  'receive.denynonfastforwards': ['true'],
+  'core.repositoryformatversion': ['0', '1'],
+  'extensions.objectformat': ['sha1', 'sha256'],
+};
+
+/** Whether a key (as git lists it: section and name lowercased) with this value may sit in a repo's config. */
+export function repoKeyAllowed(key: string, value: string | undefined): boolean {
+  if (Object.hasOwn(PINNED, key)) return value !== undefined && PINNED[key]!.includes(value);
+  const core = /^core\.([^.]+)$/.exec(key);
+  if (core) return CORE_KEYS.has(core[1]!);
+  const remote = /^remote\..+\.(url|fetch|pushurl)$/.exec(key);
+  if (!remote) return false;
+  if (remote[1] === 'fetch') return true;
+  return value !== undefined && (value.startsWith('https://github.com/') || path.isAbsolute(value));
+}
+
+interface Raw { stdout: string; stderr: string; code: number | null; signal: NodeJS.Signals | null }
+
+/** The default limit on one git command (the listing and the command each get it). */
+export const GIT_TIMEOUT_MS = 120_000;
+
+/** Every git spawnCollect started that has not ended yet. */
+const live = new Set<ChildProcess>();
+
+/**
+ * Sends `signal` to the process group of every live git. Each git runs in its own process group, so a
+ * terminal's Ctrl-C reaches only the process that spawned it; a CLI passes the signal on with this.
+ */
+export function signalLiveGit(signal: NodeJS.Signals): void {
+  for (const child of live) {
+    try {
+      if (child.pid !== undefined) process.kill(-child.pid, signal);
+    } catch {
+      child.kill(signal);
+    }
+  }
+}
+
+/**
+ * Spawns git with `stdio` piped, collects its output, and rejects (after SIGKILL) when it outlives
+ * `timeoutMs`. Shared with fleetd's `git init` (project-create.ts) and the owner's git on its own
+ * checkout (checkout.ts, the CLI's push), which have no GitEnv.
+ */
+export function spawnCollect(
+  args: readonly string[], opts: { cwd: string; env: Record<string, string>; input?: string; timeoutMs: number; label: string },
+): Promise<Raw> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', [...args], {
+      cwd: opts.cwd,
+      env: opts.env,
+      stdio: [opts.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+      // Its own process group, so a timeout kills git's children too (upload-pack, index-pack, helpers).
+      detached: true,
+    });
+    live.add(child);
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      // Reject now: a grandchild (a helper, ssh) may keep the pipes open after git is killed.
+      timedOut = true;
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        child.kill('SIGKILL');
+      }
+      child.stdout!.destroy();
+      child.stderr!.destroy();
+      reject(new Error(`git ${opts.label} timed out after ${opts.timeoutMs} ms and was killed`));
+    }, opts.timeoutMs);
+    child.stdout!.on('data', (d: Buffer) => out.push(d));
+    child.stderr!.on('data', (d: Buffer) => err.push(d));
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      live.delete(child);
+      if (!timedOut) reject(e);
+    });
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      live.delete(child);
+      if (timedOut) return;
+      resolve({ stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), code, signal });
+    });
+    if (opts.input !== undefined && child.stdin) {
+      // git may exit before reading all of it (EPIPE): the exit code is what counts.
+      child.stdin.on('error', () => {});
+      child.stdin.end(opts.input);
+    }
+  });
+}
+
+function spawnGit(e: GitEnv, args: readonly string[], input: string | undefined, timeoutMs: number): Promise<Raw> {
+  const env: Record<string, string> = { ...e.env, GIT_DIR: e.gitDir };
+  if (e.workTree !== undefined) {
+    env.GIT_WORK_TREE = e.workTree;
+  } else {
+    // No work tree given: none at all, rather than git taking the cwd as one.
+    delete env.GIT_WORK_TREE;
+    env.GIT_IMPLICIT_WORK_TREE = '0';
+  }
+  return spawnCollect([...DEPTH_ARGS, ...args], { cwd: e.workTree ?? e.gitDir, env, ...(input !== undefined ? { input } : {}), timeoutMs, label: args.join(' ') });
+}
+
+function realOr(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+/** The repo's common git dir: `<gitDir>/commondir` resolved against the git dir, else the git dir. */
+function commonDir(gitDir: string): string {
+  try {
+    const rel = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim();
+    if (rel !== '') return path.resolve(gitDir, rel);
+  } catch {
+    // not a linked worktree's git dir
+  }
+  return gitDir;
+}
+
+/** Refusal reasons for the config git would read under `e`; [] when it may run. Rejects when git refuses the listing. */
+async function configProblems(e: GitEnv, timeoutMs: number): Promise<string[]> {
+  const r = await spawnGit(e, ['config', '--show-origin', '--list', '-z'], undefined, timeoutMs);
+  if (r.code !== 0) {
+    throw new Error(`git: refusing to run in ${e.gitDir}: its config cannot be listed (exit ${r.code ?? r.signal}): ${r.stderr.trim()}`);
+  }
+  const cwd = e.workTree ?? e.gitDir;
+  const stateConfig = e.env.GIT_CONFIG_GLOBAL === undefined ? undefined : realOr(e.env.GIT_CONFIG_GLOBAL);
+  const repoConfig = realOr(path.join(commonDir(e.gitDir), 'config'));
+  const fields = r.stdout.split('\0');
+  const problems: string[] = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const origin = fields[i]!;
+    const entry = fields[i + 1]!;
+    const nl = entry.indexOf('\n');
+    const key = nl < 0 ? entry : entry.slice(0, nl);
+    const value = nl < 0 ? undefined : entry.slice(nl + 1);
+    if (origin === 'command line:') continue;
+    const file = origin.startsWith('file:') ? realOr(path.resolve(cwd, origin.slice('file:'.length))) : undefined;
+    if (file !== undefined && file === stateConfig) continue;
+    if (file !== undefined && file === repoConfig) {
+      if (!repoKeyAllowed(key, value)) problems.push(`${key} (from ${origin}) is not a key fleetd writes`);
+      continue;
+    }
+    problems.push(`${key} comes from ${origin}, which fleetd does not read`);
+  }
+  return problems;
+}
+
+/**
+ * Runs `git <args>` on the given git dir (and work tree) under the env `e`, after the config check.
+ * A code in `okCodes` (default [0]) resolves; any other exit, a refused config or a failed listing
+ * rejects with an Error whose message carries git's stderr or the refused entries. Each of the
+ * listing and the command is killed after `timeoutMs` (default GIT_TIMEOUT_MS), and the call rejects.
+ */
+export async function git(
+  e: GitEnv, args: string[], o: { input?: string; okCodes?: number[]; timeoutMs?: number } = {},
+): Promise<{ stdout: string; code: number }> {
+  const timeoutMs = o.timeoutMs ?? GIT_TIMEOUT_MS;
+  const problems = await configProblems(e, timeoutMs);
+  if (problems.length > 0) throw new Error(`git: refusing to run in ${e.gitDir}: ${problems.join('; ')}`);
+  const r = await spawnGit(e, args, o.input, timeoutMs);
+  const okCodes = o.okCodes ?? [0];
+  if (r.code === null || !okCodes.includes(r.code)) {
+    const how = r.code === null ? `was killed by ${r.signal}` : `exited ${r.code}`;
+    throw new Error(`git ${args.join(' ')} ${how}: ${r.stderr.trim()}`);
+  }
+  return { stdout: r.stdout, code: r.code };
+}

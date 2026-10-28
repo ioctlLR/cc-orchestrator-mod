@@ -263,6 +263,70 @@ describe("push rules: fleetd's -c set and pre-receive", { timeout: 120_000 }, ()
   }
 });
 
+// Impl review 1 regressions: receive-pack has no --strict and enters `<clone>/.git` before
+// `<clone>`, so a planted `.git` (a dir or a gitfile) would get a push the G98 check never saw; a
+// symlinked level under <projects> would send a stream to another clone; `refs/heads/fleet` (no
+// slash) is fleetd's too.
+describe('impl review 1: the clone path and refs/heads/fleet', { timeout: 120_000 }, () => {
+  /** A bare decoy with an alternate and a marker-writing core.alternateRefsCommand. */
+  function decoyAt(w: World, at: string): string {
+    sh(w.root, ['init', '-q', '--bare', at]);
+    const alt = path.join(w.root, 'decoy-alt.git');
+    sh(w.root, ['init', '-q', '--bare', alt]);
+    fs.mkdirSync(path.join(at, 'objects', 'info'), { recursive: true });
+    fs.writeFileSync(path.join(at, 'objects', 'info', 'alternates'), `${path.join(alt, 'objects')}\n`);
+    sh(at, ['config', 'core.alternateRefsCommand', markerScript(path.join(w.root, 'decoy-arc.sh'), w.marker, 'decoy-alternate-refs')]);
+    return at;
+  }
+
+  for (const [what, plant] of [
+    ['a .git directory', (w: World) => decoyAt(w, path.join(w.clone, '.git'))],
+    ['a .git gitfile', (w: World) => {
+      const d = decoyAt(w, path.join(w.root, 'decoy.git'));
+      fs.writeFileSync(path.join(w.clone, '.git'), `gitdir: ${d}\n`);
+      return d;
+    }],
+  ] as const) {
+    it(`${what} in the clone: refused (409) for both services, nothing runs, no ref moves anywhere`, async () => {
+      const w = await world();
+      const decoy = plant(w);
+      // Control: a push by path enters the .git and runs the decoy's command.
+      sh(w.checkout, ['push', '-q', w.clone, 'HEAD:refs/heads/control']);
+      assert.ok(markerLines(w.marker).includes('decoy-alternate-refs'), 'control: the decoy does not run on a push by path');
+      fs.rmSync(w.marker);
+      sh(w.checkout, ['branch', 'b5']);
+      const r = await g(w, w.checkout, ['push', '-q', 'fleet', 'b5']);
+      assert.notEqual(r.status, 0, 'the push was accepted');
+      assert.match(r.stderr, /fatal: fleet: .*\.git/);
+      for (const service of ['receive-pack', 'upload-pack']) {
+        const raw = await openStream(w.socket, { project: w.key, service, protocol: null });
+        assert.equal(raw.status, 409, `${service}: ${raw.head}`);
+        assert.equal(raw.json?.error?.code, 'conflict');
+      }
+      assert.equal(refOf(w, 'refs/heads/b5'), null);
+      assert.equal(gitTry(decoy, ['rev-parse', '--verify', '-q', 'refs/heads/b5']).status, 1, 'the push reached the decoy');
+      assert.deepEqual(servingGit(w.clone), []);
+      assert.deepEqual(markerLines(w.marker), [], `the decoy ran: ${markerLines(w.marker).join(', ')}`);
+    });
+  }
+
+  it('a symlinked org dir under <projects>: refused (409), no git spawned', async () => {
+    const w = await world();
+    fs.symlinkSync(path.dirname(w.clone), path.join(path.dirname(path.dirname(w.clone)), 'o2'));
+    const key = w.key.replace('local/o/', 'local/o2/');
+    const raw = await openStream(w.socket, { project: key, service: 'upload-pack', protocol: null });
+    assert.equal(raw.status, 409, raw.head);
+    assert.equal(raw.json?.error?.code, 'conflict');
+    assert.deepEqual(servingGit(w.clone), []);
+  });
+
+  it('refs/heads/fleet (no slash) is refused', async () => {
+    const w = await world();
+    assert.notEqual((await g(w, w.checkout, ['push', '-q', 'fleet', 'HEAD:refs/heads/fleet'])).status, 0);
+    assert.equal(refOf(w, 'refs/heads/fleet'), null);
+  });
+});
+
 describe('refusals', { timeout: 120_000 }, () => {
   it('reach git as fatal: fleet: <message>, exit 128', async () => {
     const w = await world();

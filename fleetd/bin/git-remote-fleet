@@ -1,0 +1,13 @@
+#!/bin/sh
+# git-remote-fleet: git's remote helper for `fleet::<key>` remotes (src/cli/git-remote-fleet.ts; DESIGN
+# §2b "Git through fleetd"). git runs it in the checkout, so everything is found from this file's own
+# real location, never the cwd: the helper's source beside it and tsx by absolute path.
+self=$(readlink -f -- "$0") || { echo 'fatal: fleet: cannot resolve the git-remote-fleet shim' >&2; exit 128; }
+fleetd=$(dirname -- "$(dirname -- "$self")")
+for loader in "$fleetd/node_modules/tsx/dist/loader.mjs" "$fleetd/../node_modules/tsx/dist/loader.mjs"; do
+  if [ -f "$loader" ]; then
+    exec node --import "$loader" "$fleetd/src/cli/git-remote-fleet.ts" "$@"
+  fi
+done
+echo "fatal: fleet: tsx is not installed beside $fleetd" >&2
+exit 128
