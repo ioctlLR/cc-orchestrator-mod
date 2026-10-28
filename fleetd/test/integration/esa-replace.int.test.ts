@@ -50,6 +50,7 @@ import { tmpDir } from '../helpers/tmp.ts';
 import { copyBasic } from '../helpers/config-tree.ts';
 import { fleetClone } from '../helpers/git-repo.ts';
 import { fsTreeView } from '../helpers/tree-view.ts';
+import { treeHashStub } from '../helpers/tree-hash.ts';
 import { cardAt, latest, run, setup, type H } from '../templates/harness-4d.ts';
 import { FakeMonitor, MODEL, SpyGate } from '../esa/backend-rig.ts';
 
@@ -100,7 +101,7 @@ function fleetd(h: H, config: Config, wt: string, p: ReturnType<typeof paths>) {
   const pool = new LeasePool({ esa, clock: h.clock });
   pools.add(pool);
   const backend = new EsaBackend({ esa, leases: pool, gate, engine: h.engine, store: h.store,
-    monitor: new FakeMonitor() as unknown as RouterMonitor, config: () => h.cfg, paths: p, clock: h.clock, emit: () => {} });
+    monitor: new FakeMonitor() as unknown as RouterMonitor, config: () => h.cfg, paths: p, clock: h.clock, emit: () => {}, ...treeHashStub() });
   const why = () => `\nESA jobs: ${JSON.stringify(esa.list().map((j) => ({ id: j.id, state: j.state, error: j.error, q: j.question })))}`;
   return { esa, acts, gate, backend, why };
 }

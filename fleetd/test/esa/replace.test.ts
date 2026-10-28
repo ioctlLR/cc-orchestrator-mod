@@ -99,6 +99,7 @@ import type { LaunchSpec } from '../../src/backends/types.ts';
 import type { DelegateSpec, ReplyResponse } from 'external-subagents/core';
 import { fsTreeView } from '../helpers/tree-view.ts';
 import { tmpDir } from '../helpers/tmp.ts';
+import { treeHashStub } from '../helpers/tree-hash.ts';
 import { run } from '../templates/harness-4d.ts';
 import { FILE, FakeEsaEngine, MODEL, REV, SpyGate, launchTests, plain, rig, settle, type Launched, type Rig } from './backend-rig.ts';
 
@@ -138,7 +139,7 @@ async function restarted(r: Rig) {
     citations: createCitationValidator(), tree: () => fsTreeView(r.dirs.worktree, REV) });
   const backend = new EsaBackend({ esa: esa.asEngine(), leases: new LeasePool({ esa: esa.asEngine(), clock: r.h.clock }), gate,
     engine: r.h.engine, store: r.h.store, monitor: r.monitor as unknown as RouterMonitor, config: () => r.h.cfg, paths: r.p,
-    clock: r.h.clock, emit: () => {} });
+    clock: r.h.clock, emit: () => {}, ...treeHashStub() });
   return { esa, gate, backend };
 }
 

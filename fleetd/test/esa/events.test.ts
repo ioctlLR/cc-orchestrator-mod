@@ -386,11 +386,12 @@ describe('through the backend (W: wiring into src/esa/backend.ts)', () => {
     assert.ok(new LedgerRepo(r.h.store).forAttempt(l.attemptId).every((x: LedgerRow) => x.ended_at !== null), 'no open span');
   });
 
-  it('T1: three parallel reads answered b, a, c fill their own rows (only the call id tells them apart)', async () => {
+  it('T1: three parallel reads answered b, a, c fill their own rows, matched by call id', async () => {
     const r = rig();
     const l = await launchTests(r);
     r.esa.event(l.job, { type: 'session_start', conversation_id: 'c-1' });
-    const [a, b, c] = [r.esa.call(l.job, 'read', { path: FILE }), r.esa.call(l.job, 'read', { path: FILE }), r.esa.call(l.job, 'read', { path: FILE })];
+    // Distinct paths, so three alike never trip 7b's sequence rule; the rows are still matched by call id alone.
+    const [a, b, c] = [r.esa.call(l.job, 'read', { path: FILE }), r.esa.call(l.job, 'read', { path: 'src/b.ts' }), r.esa.call(l.job, 'read', { path: 'src/c.ts' })];
     await Promise.all([a.verdict, b.verdict, c.verdict]);
     const out = (callId: string, text: string) => r.esa.event(l.job, { type: 'tool_result', tool: 'read', call_id: callId, result: { content: [{ type: 'text', text }] }, is_error: false, duration_ms: 2 });
     out(b.callId, 'b');

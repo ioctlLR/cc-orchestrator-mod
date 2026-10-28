@@ -47,9 +47,10 @@
 //   (agent_type, model) is null unless set by that rule.
 // - seq: each new task of a pipeline gets 1 + the highest seq in it (root 0, first node 1).
 // - Defaults (§4 Record): pipeline round_limits = policy.defaults.rounds, then the template's
-//   `rounds`, then the request's `rounds`, key by key; node tasks' max_attempts, priority and
-//   budget_active_ms = the request's max_attempts / priority / active_ms, else policy.defaults.
-//   (An agent type's own active_ms is not pinned here: the tests use types without one.)
+//   `rounds`, then the request's `rounds`, key by key; node tasks' max_attempts and priority = the
+//   request's max_attempts / priority, else policy.defaults; budget_active_ms = the request's
+//   active_ms when given, else null (G326: stored only when given; the budget's precedence,
+//   explicit > the agent type's > policy.json's, is 7c's activeBudgetMs, test/watch/active-time.test.ts).
 // - assign({ template }) creates the root and the first node only (queued, deps = req.deps), and
 //   writes the request's input as the root's artifact named by the template's `input`
 //   (ports.writeArtifact). assign({ task: <type> }) creates the root and one produce node
@@ -323,7 +324,7 @@ describe('assign({ template })', () => {
     assert.deepEqual(h.store.pipelines.get(root)?.round_limits, { test: 2, review: 6, qa: 7 });
     const a = one(h.store, root, 'a');
     assert.equal(a.max_attempts, 4);
-    assert.equal(a.budget_active_ms, 111_000);
+    assert.equal(a.budget_active_ms, null, 'G326: no active_ms in the request, none stored (not policy\'s 111_000)');
     assert.equal(a.priority, 3);
   });
 

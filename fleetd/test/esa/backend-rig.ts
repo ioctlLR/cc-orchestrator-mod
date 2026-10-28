@@ -39,6 +39,8 @@ import type { TaskId } from '../../src/domain.ts';
 import { FakeEsa } from '../helpers/fake-shared-lease.ts';
 import { fsTreeView } from '../helpers/tree-view.ts';
 import { tmpDir } from '../helpers/tmp.ts';
+import { treeHashStub } from '../helpers/tree-hash.ts';
+import type { TreeHashFn } from '../../src/watch/loops.ts';
 import { BASIC_CONFIG } from '../helpers/config-tree.ts';
 import { cardAt, latest, setup, type H } from '../templates/harness-4d.ts';
 
@@ -209,7 +211,8 @@ export interface Rig {
   dirs: { worktree: string; artifacts: string; exchange: string; gitDir: string };
 }
 
-export function rig(): Rig {
+/** `treeHash`: the backend's 7b dep (default treeHashStub's fresh hash per call, test/helpers/tree-hash.ts). */
+export function rig(o: { treeHash?: TreeHashFn } = {}): Rig {
   const h = setup();
   const root = fs.realpathSync(tmpDir('fleetd-esa-backend-'));
   const dirs = {
@@ -240,6 +243,7 @@ export function rig(): Rig {
     esa: esa.asEngine(), leases: pool, gate, engine: h.engine, store: h.store,
     monitor: monitor as unknown as RouterMonitor, config: () => h.cfg, paths: p, clock: h.clock,
     emit: (e: WorkerEvent) => { worker.push(structuredClone(e)); },
+    ...(o.treeHash !== undefined ? { treeHash: o.treeHash } : treeHashStub()),
   });
   return { h, esa, pool, gate, monitor, backend, p, worker, handled, dirs };
 }

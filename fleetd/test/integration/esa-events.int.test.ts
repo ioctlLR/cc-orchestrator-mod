@@ -52,6 +52,7 @@ import { tmpDir } from '../helpers/tmp.ts';
 import { copyBasic } from '../helpers/config-tree.ts';
 import { fleetClone } from '../helpers/git-repo.ts';
 import { fsTreeView } from '../helpers/tree-view.ts';
+import { treeHashStub } from '../helpers/tree-hash.ts';
 import { cardAt, latest, setup } from '../templates/harness-4d.ts';
 import { FakeMonitor, MODEL, SpyGate } from '../esa/backend-rig.ts';
 
@@ -137,7 +138,7 @@ async function world(o: { parkAfterMs?: number; implementer?: boolean } = {}) {
   const worker: WorkerEvent[] = [];
   const backend = new EsaBackend({
     esa, leases: pool, gate, engine: h.engine, store: h.store, monitor: new FakeMonitor() as unknown as RouterMonitor,
-    config: () => h.cfg, paths: p, clock: h.clock, emit: (e: WorkerEvent) => { worker.push(e); },
+    config: () => h.cfg, paths: p, clock: h.clock, emit: (e: WorkerEvent) => { worker.push(e); }, ...treeHashStub(),
   });
   const base = h.cfg.agents.get(o.implementer ? 'implementer' : 'test-writer')!;
   const type = o.implementer ? { ...base, profile: 'flash' } : base;

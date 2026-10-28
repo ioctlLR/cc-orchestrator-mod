@@ -11,8 +11,9 @@
 //   appends one task_events row at clock.now(). On an unknown id it throws.
 // - update sets updated_at too, and refuses a patch that carries `state` (setState is the only
 //   way to change state, so every change has an event).
-// - NewTask requires max_attempts and budget_active_ms (no store default; the engine fills them
-//   from policy.json, plan §3 4c); insert stores what it is given.
+// - NewTask requires max_attempts (no store default; the engine fills it from policy.json, plan §3
+//   4c) and budget_active_ms, which is null unless fleet_assign or create_task gave active_ms (G326);
+//   insert stores what it is given.
 // - readyCandidates: a `queued` task is a candidate when no dep is still open, i.e. every dep is
 //   in TERMINAL (done, failed, cancelled; G20 makes a cancelled dep dep-failed like a failed
 //   one), and the pipeline of its own root does not have waiting_reapproval. So deps [failed,
