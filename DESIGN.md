@@ -724,6 +724,11 @@ Measured on Claude Code 2.1.295 to 2.1.302 (SPIKE.md, whose §7 holds the 2026-1
 - `claude setup-token` gives a one-year token with subscription limits for headless use, through an interactive browser sign-in; `ANTHROPIC_API_KEY` overrides `CLAUDE_CODE_OAUTH_TOKEN`.
 - `-p` silently ignores `--remote-control`.
 
+Git through fleetd (2026-10-27, SPIKE.md §13, git 2.53, one uid; the two-uid check waits on the `fleet` user):
+
+- A `connect`-only `git-remote-fleet` carries clone, fetch, ls-remote and push over an HTTP `Upgrade` on a Unix socket, with half-close both ways, at path-remote speed (200 MiB push 6.6 s). Git runs it as `git-remote-fleet fleet <key>` and speaks protocol v0 through `connect`, never setting `GIT_PROTOCOL`.
+- `-c core.hooksPath=` on receive-pack's command line beats a repo's `core.hooksPath` and its `hooks/`. A push killed in quarantine moves no ref and adds no object, but leaves `objects/tmp_objdir-incoming-*` until `git prune`.
+
 Sandbox (2026-10-09, SPIKE.md §5): bubblewrap 0.11.1 runs under this distribution's AppArmor profile although unprivileged user namespaces are restricted; with the repo's git dir mounted read-only, `git status`, `diff` and `log` work and `git update-ref` fails.
 
 fleetd's socket (2026-10-20, SPIKE.md §8):
