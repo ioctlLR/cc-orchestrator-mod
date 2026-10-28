@@ -90,6 +90,21 @@ export function bareRepo(dir: string): string {
   return dir;
 }
 
+/**
+ * A bare clone at `clone` shaped like fleetd's (project-create.ts: `init --bare --template=`, no hooks
+ * dir, `receive.denyNonFastforwards=true`), holding `branch` (default main) pushed from a fresh
+ * checkout at `srcDir` with `files`. Built with plain git, so G98's check accepts it (2b, 2c).
+ */
+export function fleetClone(clone: string, srcDir: string, o: { branch?: string; files?: Record<string, string> } = {}): { clone: string; src: string; head: string } {
+  const branch = o.branch ?? 'main';
+  fs.mkdirSync(clone, { recursive: true });
+  sh(clone, ['init', '-q', '--bare', '--template=', `--initial-branch=${branch}`]);
+  sh(clone, ['config', 'receive.denyNonFastforwards', 'true']);
+  const s = scaf(srcDir, { branch, files: o.files ?? { 'README.md': 'hello\n', 'src/a.txt': 'a\n' } });
+  sh(s.dir, ['push', '-q', clone, branch]);
+  return { clone, src: s.dir, head: s.head };
+}
+
 /** A shell script at `file` that appends `tag` to `marker` and exits `code`; returns `file`. */
 export function markerScript(file: string, marker: string, tag: string, code = 0): string {
   fs.mkdirSync(path.dirname(file), { recursive: true });
