@@ -14,7 +14,8 @@
 import type { AccountName, TaskId } from '../domain.ts';
 import type { TaskRow } from '../store/tasks.ts';
 
-export interface IssueSpec { account: AccountName; kind: string; root?: TaskId; title: string; text: string }
+/** Exactly one of `root` and `standalone_key` (a key of its own, e.g. `unit-test-config:<project>`): the store upserts by either. */
+export interface IssueSpec { account: AccountName; kind: string; root?: TaskId; standalone_key?: string; title: string; text: string }
 
 export interface Ports {
   /** §4 Commits: at a gate's accept (4d). */

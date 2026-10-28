@@ -4,7 +4,8 @@
 //
 // It creates the bare clone `<projects>/<key>` (`git init --bare --template= --object-format=<f>
 // --initial-branch=<b>`, no `--shared`; every dir it creates 0700, whatever the umask) and sets
-// `receive.denyNonFastforwards=true` in its config, then writes `<config>/projects/<key>.json` (0640,
+// `receive.denyNonFastforwards=true` in its config and `* !merge` in its `info/attributes` (G335,
+// worktrees.ts ensureMergeAttributes; a kept clone gets it at its next worktree ensure), then writes `<config>/projects/<key>.json` (0640,
 // each dir it creates 0750, atomically). The owner's checkout is never read: `checkout` is stored as
 // the CLI gives it (its realpath, G33). Every refusal is decided before anything is written, and is a
 // CallError: `bad_request` for a bad field or an unknown account, `conflict` for an existing project
@@ -26,6 +27,7 @@ import { dotGitProblem, realPathProblem } from './clone-path.ts';
 import { baseGitEnv, gitEnv } from './env.ts';
 import { SOURCES, branchProblem, partProblem, repoProblem } from './names.ts';
 import { DEPTH_CONFIG, GIT_TIMEOUT_MS, git, spawnCollect } from './run.ts';
+import { ensureMergeAttributes } from './worktrees.ts';
 
 export interface ProjectCreateReq {
   source: string;
@@ -187,6 +189,7 @@ async function createClone(p: Paths, key: string, parts: string[], format: strin
   ], { cwd: path.dirname(clone), env: baseGitEnv(p), timeoutMs: GIT_TIMEOUT_MS, label: 'init --bare' });
   if (r.code !== 0) throw new Error(`git init --bare ${clone} exited ${r.code ?? r.signal}: ${r.stderr.trim()}`);
   await git(gitEnv(p, { gitDir: clone }), ['config', 'receive.denyNonFastforwards', 'true']);
+  ensureMergeAttributes(clone);
 }
 
 /** The calls in progress, by key: each waits for the one before it. */

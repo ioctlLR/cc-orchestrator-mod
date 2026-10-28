@@ -25,6 +25,9 @@
 // - `branch.autoSetupMerge=false` is in run.ts's -c set: a branch that vanished between the check
 //   and the add would otherwise be DWIMed from a remote-tracking ref with tracking.
 // - One ensure at a time per root (ensureCard's nested ensureSpec takes the spec's turn).
+// - G335: every ensure that returns a record (the no-git fast path included) writes `* !merge` to
+//   `<clone>/info/attributes` before returning, when it is not there (ensureMergeAttributes; a clone
+//   made before G335 gets it at its next ensure, a new one at project-create).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -37,6 +40,7 @@ import { dotGitProblem, realPathProblem } from './clone-path.ts';
 import { gitEnv } from './env.ts';
 import { branchProblem, partProblem, repoProblem } from './names.ts';
 import { git, type GitEnv } from './run.ts';
+import { atomicWrite } from '../util/atomic-write.ts';
 
 export interface WorktreeRecord { worktree: string; branch: string; gitDir: string }
 
@@ -228,6 +232,7 @@ export class GitWorktrees implements Worktrees {
       // a real dir (not a symlink steering GIT_WORK_TREE) and the admin dir's `gitdir` names it.
       if (!fs.lstatSync(wt).isDirectory()) throw new Error(`task ${task.id}: its worktree ${wt} is not a directory`);
       checkAdminDir(task.id, where.clone, rec);
+      ensureMergeAttributes(where.clone);
       return rec;
     }
     const listed = await worktreeList(where.env);
@@ -299,8 +304,50 @@ export class GitWorktrees implements Worktrees {
   #record(id: TaskId, clone: string, worktree: string, branch: string): WorktreeRecord {
     const rec: WorktreeRecord = { worktree, branch, gitDir: adminDirOf(clone, worktree) };
     this.#d.store.tasks.update(id, { worktree: rec.worktree, branch: rec.branch, git_dir: rec.gitDir });
+    ensureMergeAttributes(clone);
     return rec;
   }
+}
+
+/** What `<clone>/info/attributes` holds (G335): no merge attribute of the repo's steers fleetd's merges. */
+export const MERGE_ATTRIBUTES = '* !merge\n';
+
+/**
+ * G335 (ruled): writes MERGE_ATTRIBUTES to `<clone>/info/attributes` unless it is there already. It beats
+ * every in-tree `.gitattributes` and applies in the clone's linked worktrees (git reads it from the common
+ * dir), so a `merge=union` a card commits cannot silence the next card's conflict; never a
+ * `-c merge.<driver>.driver` override. Called at clone creation (project-create.ts) and by every ensure
+ * (for a clone made before G335). `info` is made 0700; an `info` or `attributes` that is not a real dir
+ * or file is refused.
+ */
+export function ensureMergeAttributes(clone: string): void {
+  const info = path.join(clone, 'info');
+  const file = path.join(info, 'attributes');
+  let st: fs.Stats | undefined;
+  try {
+    st = fs.lstatSync(info);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  if (st === undefined) {
+    try {
+      fs.mkdirSync(info, { mode: 0o700 });
+      fs.chmodSync(info, 0o700);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+  }
+  if (!fs.lstatSync(info).isDirectory()) throw new Error(`the clone ${clone}: ${info} is not a directory`);
+  let cur: string | undefined;
+  try {
+    const f = fs.lstatSync(file);
+    if (!f.isFile()) throw new Error(`the clone ${clone}: ${file} is not a regular file`);
+    cur = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  if (cur === MERGE_ATTRIBUTES) return;
+  atomicWrite(file, MERGE_ATTRIBUTES, 0o644);
 }
 
 /** The force flags `worktree add` needs at a path whose dir is gone: one over a stale entry, two over a locked one. */
