@@ -6,11 +6,15 @@
 // Timers are module variables: a reload drops the old environment's timers and runs session.start
 // again, which starts them over. The timer callbacks run on the `$` of the dispatch that made them;
 // each tick is a dispatch of its own and reads $.state fresh.
+//
+// A tool that needs an attachment before its call (fleet_assign, G147) attaches through
+// attachForTool, which is establish itself: the same attach, then polling started and the retry
+// timer cleared, or on a failure what establish does there, exactly as at start or on a retry tick.
 import type { EngineInterface, On, Timer } from 'claude-code'
 import type { FleetOptions } from '../options.ts'
 import {
   attachSession, attachmentOf, call, detachSession, readFleetState, rememberAttachment, resetSocket,
-  setConnection, UNCONFIGURED_MESSAGE,
+  setConnection, UNCONFIGURED_MESSAGE, type Attachment, type CallResult,
 } from './socket.ts'
 import { wakesBody, wakesOnReply } from './wakes.ts'
 import { ffBody, ffOnReply } from './git.ts'
@@ -124,8 +128,8 @@ async function retryTick($: EngineInterface, options: FleetOptions): Promise<voi
   } catch { /* the next tick tries again */ }
 }
 
-/** Attaches this session and starts the poll timer, or the retry while it cannot. */
-async function establish($: EngineInterface, options: FleetOptions, gen: number): Promise<void> {
+/** Attaches this session and starts the poll timer, or the retry while it cannot; the attach's result. */
+async function establish($: EngineInterface, options: FleetOptions, gen: number): Promise<CallResult<Attachment>> {
   establishing = true
   let r: Awaited<ReturnType<typeof attachSession>>
   try {
@@ -135,17 +139,30 @@ async function establish($: EngineInterface, options: FleetOptions, gen: number)
   }
   if (gen !== generation) {
     // The session ended (or the client stopped) while this attach was out: undo a late attachment.
-    if (r.ok) await detachSession($, options, r.data.sessionId)
-    return
+    if (r.ok) {
+      await detachSession($, options, r.data.sessionId)
+      return { ok: false, code: 'internal', message: 'fleet: the session ended while it attached' }
+    }
+    return r
   }
   if (r.ok) {
     $.ui.status(undefined)   // a refusal line (perhaps from before a reload) does not outlive an attach
     startPolling($, options, r.data.pollIntervalMs, gen)
-    return
+    return r
   }
-  if (r.code === 'protocol' || r.code === 'unconfigured') { stopAll(); return }
-  if (r.code === 'unreachable') { startRetry($, options, RETRY_DOWN_MS, gen); return }
+  if (r.code === 'protocol' || r.code === 'unconfigured') { stopAll(); return r }
+  if (r.code === 'unreachable') { startRetry($, options, RETRY_DOWN_MS, gen); return r }
   showRefusal($, options, r.message, gen)
+  return r
+}
+
+/**
+ * A tool's attach when nothing is attached for this session (fleet_assign, G147): establish's
+ * attach, so a success is remembered, polled and ends the retry, and a failure does what establish does (the retry kept, or
+ * sped up when unreachable, or everything stopped on a 426 or with no socket).
+ */
+export async function attachForTool($: EngineInterface, options: FleetOptions): Promise<CallResult<Attachment>> {
+  return establish($, options, generation)
 }
 
 /** Session start (and every hot reload): reuse a live attachment of this session id, else attach. */

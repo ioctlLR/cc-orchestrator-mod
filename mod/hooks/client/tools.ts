@@ -4,29 +4,41 @@
 // hook on that name, which checks its arguments with L1's validateToolInput and makes one fleetd call
 // through ./socket.ts's call(). The rules are pinned in tools.test.ts's header.
 //
-// Every answer, success or refusal, is `{ result: <text> }` (G106); a refusal's text is call()'s
-// message as it stands, so no number appears in it but those in that message (no task id invented).
+// A success is `{ result: <text> }`; a failure is `{ deny: <text> }`, which the model reads as an
+// error result (G106 as ruled 2026-10-23): fleetd's refusals, unreachable, unconfigured, a 426
+// stop, an answer that is not fleetd's envelope, invalid arguments, a refused push, a refused
+// attach before fleet_assign, and a mod-side error. A failure's text is the plain reason (call()'s
+// message as it stands, or the mod's own) and then whether a retry would help (socket.ts
+// retryStance), in words that share none of orchestrator mode's (mode.ts); no number appears in it
+// but those in that message (no task id invented). "fleetd took the assignment but its answer
+// carried no root id" is a success: the task was created, and an error would invite a duplicate.
 // The body is the tool's arguments exactly, less the call's envelope (G108); the mod adds no
 // `project` (fleetd defaults it from the attachment, G109). fleet_cancel and fleet_retry send `task`.
 //
 // fleet_assign (seam 2, amended): unconfigured, then unreachable as the poll last wrote the
-// connection (a 426 stop too), each answered with no push; then git.ts's pushBeforeAssign
-// (which pushes only for a live attachment with a project and target) runs before create_task, and its refusal is the answer, with nothing sent.
+// connection (a 426 stop too), each answered with no attach and no push; then, when nothing is
+// attached for this session (liveAttachment null: the start attach failed and no retry has
+// landed), one attach first (G147), whose failure is the answer with nothing pushed or created;
+// then git.ts's pushBeforeAssign (which pushes only for a live attachment with a project and
+// target) runs before create_task, and its refusal is the answer, with nothing sent.
 // There is no approve, merge or token tool (DESIGN §10): those are a person's.
 import type { EngineInterface, On } from 'claude-code'
 import type { FleetOptions } from '../options.ts'
 import { TOOL_SCHEMAS, validateToolInput } from '../lib/schemas.ts'
-import { call, readFleetState, UNCONFIGURED_MESSAGE, type CallResult } from './socket.ts'
+import {
+  call, failureText, liveAttachment, readFleetState, UNCONFIGURED_MESSAGE, withStance, type CallResult,
+} from './socket.ts'
+import { attachForTool } from './attach.ts'
 import { pushBeforeAssign } from './git.ts'
 
-type Answer = { result: string }
+type Answer = { result: string } | { deny: string }
 type Args = Record<string, unknown>
 
 const TOOLS = ['fleet_assign', 'fleet_status', 'fleet_result', 'fleet_answer', 'fleet_cancel', 'fleet_retry'] as const
 type FleetTool = (typeof TOOLS)[number]
 
-/** fleet_result's answer to fleetd's 501 until STEP-2-PLAN 8c builds `result`. */
-const RESULT_LATER = "fleet_result is available once fleetd's step 2 lands; until then fleet_status gives the counts, and the digests in this chat say what finished."
+/** fleet_result's failure on fleetd's 501 until STEP-2-PLAN 8c builds `result`. */
+const RESULT_LATER = "fleet_result is available once fleetd's step 2 lands, so retrying will not help until then; meanwhile fleet_status gives the counts, and the digests in this chat say what finished."
 
 const DESCRIPTIONS: Record<FleetTool, string> = {
   fleet_assign:
@@ -78,11 +90,13 @@ function argsOf(e: object): Args {
   return args
 }
 
-/** What a tool answers when its hook fails (the `.catch`): the call never falls through to core. */
-const failed = (name: FleetTool): Answer => ({ result: `fleet: ${name} could not complete in the mod` })
+const ok = (text: string): Answer => ({ result: text })
 
-/** A refusal: call()'s message (fleetd's own, or the mod's), and nothing else (G106). */
-const refused = (r: CallResult<unknown> & { ok: false }): Answer => ({ result: r.message })
+/** What a tool answers when its hook fails (the `.catch`): the call never falls through to core. */
+const failed = (name: FleetTool): Answer => ({ deny: withStance(`fleet: ${name} could not complete in the mod`, 'retrying may help') })
+
+/** A failed call: call()'s message (fleetd's own, or the mod's) and the retry stance (G106). */
+const refused = (r: CallResult<unknown> & { ok: false }): Answer => ({ deny: failureText(r) })
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
@@ -92,7 +106,7 @@ async function runTool($: EngineInterface, options: FleetOptions, name: FleetToo
   try {
     const args = argsOf(e)
     const invalid = validateToolInput(name, args)
-    if (invalid !== null) return { result: `${name}: ${invalid}` }
+    if (invalid !== null) return { deny: withStance(`${name}: ${invalid}`, 'retrying with the same arguments will not help') }
     switch (name) {
       case 'fleet_assign': return await assign($, options, args)
       case 'fleet_status': return await status($, options)
@@ -109,22 +123,33 @@ async function runTool($: EngineInterface, options: FleetOptions, name: FleetToo
 // --- fleet_assign ---
 
 async function assign($: EngineInterface, options: FleetOptions, args: Args): Promise<Answer> {
-  if (options.socket === '') return { result: UNCONFIGURED_MESSAGE }   // before any push
+  if (options.socket === '') return refused({ ok: false, code: 'unconfigured', message: UNCONFIGURED_MESSAGE })   // before any push
   const { connection } = await readFleetState($)
-  // fleetd down (as the poll last found it) or a 426 stop: answered before any push (seam 2).
-  if (connection?.state === 'down') return { result: connection.message ?? `fleet: fleetd is not reachable at ${options.socket}` }
-  if (connection?.state === 'protocol') return { result: connection.message ?? 'fleetd refused this client: update the fleet mod or fleetd' }
-  // With no live attachment it runs nothing; it reads the attachment as call() does (G139).
+  // fleetd down (as the poll last found it) or a 426 stop: answered before any attach or push (seam 2).
+  if (connection?.state === 'down') {
+    return refused({ ok: false, code: 'unreachable', message: connection.message ?? `fleet: fleetd is not reachable at ${options.socket}` })
+  }
+  if (connection?.state === 'protocol') {
+    return refused({ ok: false, code: 'protocol', message: connection.message ?? 'fleetd refused this client: update the fleet mod or fleetd' })
+  }
+  // Nothing attached for this session, here or in the module (G139): attach first, so the push
+  // below has a target and create_task goes out pushed (G147). attach.ts's own path: the new
+  // attachment is the module's newest (the push and create_task's call() both read it), and it is
+  // polled, with the retry timer cleared, as after a start or retry attach.
+  if (await liveAttachment($) === null) {
+    const a = await attachForTool($, options)
+    if (!a.ok) return refused(a)
+  }
   const pushed = await pushBeforeAssign($, options)
-  if (!pushed.ok) return { result: pushed.message }
+  if (!pushed.ok) return { deny: withStance(pushed.message, 'retrying will not help until what stopped the push is put right') }
   const r = await call<unknown>($, options, 'create_task', args)
   if (!r.ok) return refused(r)
   const root = isObject(r.data) ? r.data.root : undefined
   if (!isId(root)) {
-    return { result: "fleetd took the assignment but its answer carried no root id; fleet_status shows what is queued and running." }
+    return ok("fleetd took the assignment but its answer carried no root id; fleet_status shows what is queued and running.")
   }
   const what = typeof args.template === 'string' ? `the ${args.template} template` : `the agent type ${String(args.task)}`
-  return { result: `Assigned to the fleet with ${what}: the root task id is ${root}. fleet_status follows it; the fleet reports back in this chat.` }
+  return ok(`Assigned to the fleet with ${what}: the root task id is ${root}. fleet_status follows it; the fleet reports back in this chat.`)
 }
 
 // --- fleet_status ---
@@ -150,21 +175,21 @@ async function status($: EngineInterface, options: FleetOptions): Promise<Answer
   const endpoint = isObject(d.endpoint) && typeof d.endpoint.state === 'string' ? d.endpoint.state : undefined
   if (endpoint !== undefined) lines.push(`Local endpoint: ${endpoint}.`)
   if (d.dev === true) lines.push('This is a dev fleetd.')
-  return { result: lines.join('\n') }
+  return ok(lines.join('\n'))
 }
 
 // --- fleet_result ---
 
 async function result($: EngineInterface, options: FleetOptions, args: Args): Promise<Answer> {
   const r = await call<unknown>($, options, 'result', { task: args.task })
-  if (!r.ok) return r.code === 'not_implemented' ? { result: RESULT_LATER } : refused(r)
+  if (!r.ok) return r.code === 'not_implemented' ? { deny: RESULT_LATER } : refused(r)
   const d = r.data
-  if (!isObject(d)) return { result: `The result of task ${String(args.task)}: ${JSON.stringify(d)}` }
+  if (!isObject(d)) return ok(`The result of task ${String(args.task)}: ${JSON.stringify(d)}`)
   const lines = [`The result of task ${String(args.task)}:`]
   if (typeof d.summary === 'string') lines.push(d.summary)
   const { summary: _s, ...rest } = d
   if (Object.keys(rest).length > 0) lines.push(JSON.stringify(rest, null, 2))
-  return { result: lines.join('\n') }
+  return ok(lines.join('\n'))
 }
 
 // --- fleet_answer, fleet_cancel, fleet_retry ---
@@ -172,17 +197,17 @@ async function result($: EngineInterface, options: FleetOptions, args: Args): Pr
 async function answer($: EngineInterface, options: FleetOptions, args: Args): Promise<Answer> {
   const r = await call<unknown>($, options, 'answer', { question: args.question, text: args.text })
   if (!r.ok) return refused(r)
-  return { result: `Question ${String(args.question)} is answered; the fleet carries on with it.` }
+  return ok(`Question ${String(args.question)} is answered; the fleet carries on with it.`)
 }
 
 async function cancel($: EngineInterface, options: FleetOptions, args: Args): Promise<Answer> {
   const r = await call<unknown>($, options, 'cancel', { task: args.id })
   if (!r.ok) return refused(r)
-  return { result: `Pipeline ${String(args.id)} is cancelled.` }
+  return ok(`Pipeline ${String(args.id)} is cancelled.`)
 }
 
 async function retry($: EngineInterface, options: FleetOptions, args: Args): Promise<Answer> {
   const r = await call<unknown>($, options, 'retry', { task: args.id })
   if (!r.ok) return refused(r)
-  return { result: `Task ${String(args.id)} is queued to run again.` }
+  return ok(`Task ${String(args.id)} is queued to run again.`)
 }

@@ -556,6 +556,29 @@ describe('review follow-ups', () => {
     expect(w.fleetd.requests.slice(n).map(r => r.call)).toEqual(['poll_wakes', 'attach', 'attach'])
   })
 
+  // G147 follow-up: fleet_assign's own attach (tools.ts, after a refused start attach) leaves the
+  // module as a start or retry attach does: remembered, the retry timer cleared, polling started.
+  test('after a refused start attach, fleet_assign’s attach is the one polled, and the retry timer attaches nothing more (G147)', { options: CHAT }, async ($, on) => {
+    const w = world($, on)
+    w.fleetd.queue('attach', err('forbidden_peer', 'account guest is not one of this fleet’s accounts'))
+    w.fleetd.answer('create_task', ok({ root: 42 }))
+    await w.start(START)
+    expect(w.fleetd.of('attach').map(r => r.status)).toEqual([403])
+    expect(w.fleetd.of('poll_wakes')).toEqual([])
+    w.state.commit()
+    const r = await $.tool.call({ tool: 'mcp__fleet__fleet_assign', tool_use_id: 'tu-a', template: 'spec', input: 'x' } as never) as { result?: unknown }
+    expect(String(r.result)).toMatch(/\b42\b/)
+    expect(w.fleetd.of('attach')).toHaveLength(2)
+    const id = w.fleetd.attachments.at(-1)
+    expect(w.fleetd.of('create_task').map(att)).toEqual([id])
+    await w.advance(65_000)                                // past two of the refused retry's 30 s ticks
+    expect(w.fleetd.of('attach')).toHaveLength(2)          // no attach from the retry timer
+    const polls = w.fleetd.of('poll_wakes')
+    expect(polls.length).toBeGreaterThanOrEqual(Math.floor(65_000 / INTERVAL) - 1)
+    for (const p of polls) expect(att(p)).toBe(id)
+    expect(lastStatus(w)).toBeUndefined()                 // the refusal line is cleared, as an attach clears it
+  })
+
   test('a poll_interval_ms under a second polls once a second', { options: CHAT }, async ($, on) => {
     const w = world($, on, { poll_interval_ms: 10 })
     await w.start(START)

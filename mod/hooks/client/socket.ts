@@ -5,6 +5,8 @@
 // call() never rejects. Its codes are fleetd's, passed through verbatim, plus three of the mod's
 // own: `unconfigured` (no socket set), `unreachable` (the fetch was refused) and `bad_response`
 // (an answer that is not fleetd's envelope). Every message is one line of plain text.
+// failureText() is how a tool words a failed call for its `{ deny }` (G106): the message, then
+// retryStance()'s words on whether calling again would help.
 //
 // The attachment lives in $.state (fleet.attachment), which outlives a hot reload. A dispatch reads
 // $.state at one moment, so a re-attach made by another dispatch (a poll tick beside a tool call)
@@ -54,6 +56,35 @@ export function attachmentOf(sessionId: string): Attachment | undefined {
 export const UNCONFIGURED_MESSAGE = "fleet: no fleetd socket is set; set the fleet mod's `socket` setting to fleetd's socket path"
 
 const oneLine = (s: string): string => s.replace(/\s*[\r\n]+\s*/g, ' ').trim()
+
+/**
+ * Whether calling again would help, in the mod's own words, by a failure's code (G106): a retry
+ * may help when fleetd was not reached or failed in itself; otherwise not until something changes.
+ * No digits and none of orchestrator mode's wording (tools.test.ts W1, W2, T8).
+ */
+export function retryStance(code: string): string {
+  switch (code) {
+    case 'unreachable': return 'retrying may help once fleetd is reachable again'
+    case 'internal':
+    case 'bad_response':
+    case 'reattach': return 'retrying may help'
+    case 'unconfigured': return 'retrying will not help until the socket setting is set'
+    case 'protocol': return 'retrying will not help until the fleet mod or fleetd is updated'
+    default: return 'retrying the same call will not help until that changes'
+  }
+}
+
+/** A reason and a retry stance as one text: the reason exactly as given, then the stance. */
+export function withStance(reason: string, stance: string): string {
+  return /[.!?]$/.test(reason)
+    ? `${reason} ${stance.charAt(0).toUpperCase()}${stance.slice(1)}.`
+    : `${reason}; ${stance}.`
+}
+
+/** A failed call's text for a tool's `{ deny }` (G106): call()'s message as it stands, then the stance. */
+export function failureText(r: { code: string; message: string }): string {
+  return withStance(r.message, retryStance(r.code))
+}
 
 function unreachable(socket: string, reason: unknown): CallErr {
   // The engine's wording of a refused fetch names `$.http.fetch`; keep only its errno, if any.

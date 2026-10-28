@@ -1,5 +1,5 @@
-// Wakes, digests and compaction (DESIGN §0, §2 chat sessions, §7; STEP-4-PLAN 4e; G66, G67, G72,
-// G87, G88, G100, G102, G114–G117). The poll is attach.ts's: it merges wakesBody($) into
+// Wakes, digests and compaction (DESIGN §0, §2 chat sessions, §7; STEP-4-PLAN 4e; G67, G72, G87,
+// G88, G100, G102, G114–G117, G142). The poll is attach.ts's: it merges wakesBody($) into
 // poll_wakes' body and, on a good reply only, awaits wakesOnReply($, options, data) (G115).
 //
 // Delivery is at least once: the digest wakes of a reply become one $.prompt.submit turn (L1's
@@ -8,7 +8,9 @@
 // poll after poll, so a wake that is submitted (or in the submit still out) is never submitted
 // again; the memory is a set, not a high-water mark (G114: a rerouted wake may have a lower id).
 // One submit is out at a time, never awaited, so the poll keeps its interval while a turn runs.
-// A draft in the prompt box defers the turn (G66); after DEFER_TOAST_MS one toast says so.
+// A draft in the prompt box changes nothing (G142, replacing G66's deferral): the turn starts at
+// once and the draft stays in the box, unsent and untouched (SPIKE §9); the box is never read or
+// filled here. `deferred` in fleet.wakes is always 0 (nothing is held back).
 //
 // Module variables start over on a hot reload; `submitted` outlives it in $.state (fleet.wakes)
 // and is read back at the first good reply, so a reload's wakes are acked within two polls.
@@ -17,9 +19,6 @@ import type { EngineInterface, On, PluginState } from 'claude-code'
 import type { FleetOptions } from '../options.ts'
 import { formatDigestTurn, type Wake } from '../lib/digest.ts'
 import { call } from './socket.ts'
-
-/** How long a draft may hold the news back before one toast says so (G66). */
-export const DEFER_TOAST_MS = 30 * 60_000
 
 /** What every main-conversation compaction is told to keep (DESIGN §7 "Chat compaction"). */
 export const COMPACT_INSTRUCTIONS =
@@ -39,11 +38,6 @@ let inFlight: Set<number> | undefined
 let carried: number[] = []
 /** Whether $.state's `submitted` (a reload's) has been read into `submitted`. */
 let hydrated = false
-/** How many wakes a draft holds back now (G66), as last written. */
-let deferred = 0
-/** When the current deferral began; undefined when nothing is deferred. */
-let deferredSince: number | undefined
-let toasted = false
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 const isId = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
@@ -61,7 +55,8 @@ function digestsOf(data: Record<string, unknown>): Wake[] {
 }
 
 async function writeWakes($: EngineInterface): Promise<void> {
-  const v: FleetWakes = { submitted: [...submitted].sort((a, b) => a - b), deferred }
+  // `deferred` stays in the shape (mod/types) but nothing is held back since G142.
+  const v: FleetWakes = { submitted: [...submitted].sort((a, b) => a - b), deferred: 0 }
   await $.state.set(WAKES, v)
 }
 
@@ -91,34 +86,10 @@ async function submitDigest($: EngineInterface, text: string, ids: Set<number>):
   } catch { /* a state write refused as the session ends; the ids are held in the module */ }
 }
 
-/** A draft holds the wakes back: count them; after DEFER_TOAST_MS, one toast (G66). */
-async function deferDigest($: EngineInterface, count: number): Promise<void> {
-  const now = await $.clock.now()
-  deferredSince ??= now
-  if (deferred !== count) {
-    deferred = count
-    await writeWakes($)
-  }
-  if (!toasted && now - deferredSince >= DEFER_TOAST_MS) {
-    toasted = true
-    $.ui.toast('fleet: news from fleetd has waited 30 min behind your draft; send or clear it to read the news')
-  }
-}
-
-/** Nothing is held back by a draft any more. */
-async function endDeferral($: EngineInterface): Promise<void> {
-  deferredSince = undefined
-  toasted = false
-  if (deferred !== 0) {
-    deferred = 0
-    await writeWakes($)
-  }
-}
-
 /**
  * A good poll reply: the acks it answered are done; its digest wakes not yet delivered become one
- * turn, unless a submit is still out or a draft is in the box. Returns promptly: the submit is
- * started, never awaited.
+ * turn, unless a submit is still out (a draft in the box does not hold it, G142). Returns promptly:
+ * the submit is started, never awaited.
  */
 export async function wakesOnReply($: EngineInterface, options: FleetOptions, data: Record<string, unknown>): Promise<void> {
   if (!hydrated) {
@@ -138,19 +109,9 @@ export async function wakesOnReply($: EngineInterface, options: FleetOptions, da
   if (inFlight !== undefined) return
   const done = new Set(acked)
   const candidates = digestsOf(data).filter(w => !submitted.has(w.id) && !done.has(w.id))
-  if (candidates.length === 0) {
-    await endDeferral($)
-    return
-  }
-
-  const box = await $.prompt.read()
-  if (box.text !== '') {
-    await deferDigest($, candidates.length)
-    return
-  }
+  if (candidates.length === 0) return
   const turn = formatDigestTurn(candidates)
   if (turn === null) return
-  await endDeferral($)
   const ids = new Set(turn.delivered)
   inFlight = ids
   void submitDigest($, turn.text, ids)

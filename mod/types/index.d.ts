@@ -17,8 +17,8 @@ export type FleetAttachment = {
 
 /**
  * submitted: ids whose digest turn entered (the submit resolved) and whose ack fleetd has not yet
- * answered 200; a set, not a high-water mark (G114). deferred: how many digest wakes a draft holds
- * back now (G66).
+ * answered 200; a set, not a high-water mark (G114). deferred: always 0 since G142 (digests no
+ * longer wait behind a draft); kept in the shape for step 6's readers (G149 proposes dropping it).
  */
 export type FleetWakes = { submitted: number[]; deferred: number }
 

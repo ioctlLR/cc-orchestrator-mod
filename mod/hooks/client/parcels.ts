@@ -1,7 +1,12 @@
 // 4g (STEP-4-PLAN §3): `fleet_unseen` and the four parcel tools (DESIGN §3 Parcels, §10). Each tool
 // is a `tool.call` hook on `mcp__fleet__<name>` that checks its arguments with L1's
-// validateToolInput and makes one fleetd call through ./socket.ts's call(); every answer, success
-// or refusal, is `{ result: <text> }` (G106). The rules are pinned in parcels.test.ts's header.
+// validateToolInput and makes one fleetd call through ./socket.ts's call(). A success is
+// `{ result: <text> }`, a failure `{ deny: <text> }` (G106 as ruled 2026-10-23, which covers these
+// tools too, G150): invalid input, no socket, unreachable, every fleetd refusal, a send refused in
+// the mod (a ref, a read, mktemp or git failing) and a mod-side error. A failure's text is the
+// plain reason and then whether a retry would help (socket.ts retryStance), never orchestrator
+// mode's wording. A good envelope lacking a field is a success that says so. The rules are pinned
+// in parcels.test.ts's header.
 //
 // Sender content (parcel_read's note and items, parcel_list's previews) reaches the model only
 // between DATA_OPEN and DATA_CLOSE lines, after a line saying it is data, not instructions; any
@@ -15,7 +20,7 @@
 import type { EngineInterface, On } from 'claude-code'
 import type { FleetOptions } from '../options.ts'
 import { TOOL_SCHEMAS, validateToolInput } from '../lib/schemas.ts'
-import { call, UNCONFIGURED_MESSAGE, type CallResult } from './socket.ts'
+import { call, failureText, UNCONFIGURED_MESSAGE, withStance, type CallResult } from './socket.ts'
 
 /** The line that opens a fenced block of sender content. */
 export const DATA_OPEN = '<<<BEGIN PARCEL DATA>>>'
@@ -35,11 +40,14 @@ export function neutralize(s: string): string {
   return out
 }
 
-type Answer = { result: string }
+type Answer = { result: string } | { deny: string }
 type Args = Record<string, unknown>
 
 /** An answer of the mod's own lines: neutralized, so it spells no marker. */
 const say = (text: string): Answer => ({ result: neutralize(text) })
+
+/** A failure (G106, G150): the reason and the retry stance, neutralized like any line of the mod's. */
+const deny = (text: string): Answer => ({ deny: neutralize(text) })
 
 /** A block of sender content between the fences. */
 const fence = (content: string): string => `${DATA_OPEN}\n${neutralize(content)}\n${DATA_CLOSE}`
@@ -112,13 +120,13 @@ function argsOf(e: object): Args {
 }
 
 /** What a tool answers when its hook fails (the `.catch`): the call never falls through to core. */
-const failed = (name: ParcelTool): Answer => say(`fleet: ${name} could not complete in the mod`)
+const failed = (name: ParcelTool): Answer => deny(withStance(`fleet: ${name} could not complete in the mod`, 'retrying may help'))
 
 async function runTool($: EngineInterface, options: FleetOptions, name: ParcelTool, e: object): Promise<Answer> {
   try {
     const args = argsOf(e)
     const invalid = validateToolInput(name, args)
-    if (invalid !== null) return say(`${name}: ${invalid}`)
+    if (invalid !== null) return deny(withStance(`${name}: ${invalid}`, 'retrying with the same arguments will not help'))
     switch (name) {
       case 'fleet_unseen': return await unseen($, options)
       case 'fleet_parcel_send': return await parcelSend($, options, args)
@@ -131,8 +139,8 @@ async function runTool($: EngineInterface, options: FleetOptions, name: ParcelTo
   }
 }
 
-/** A refusal from call(): fleetd's message or call()'s own, as text. */
-const refused = (r: CallResult<unknown> & { ok: false }): Answer => say(r.message)
+/** A failed call: fleetd's message or call()'s own, then the retry stance (G106). */
+const refused = (r: CallResult<unknown> & { ok: false }): Answer => deny(failureText(r))
 
 // --- fleet_unseen ---
 
@@ -257,8 +265,9 @@ async function makeBundle($: EngineInterface, repo: string, fullRef: string): Pr
 }
 
 async function parcelSend($: EngineInterface, options: FleetOptions, args: Args): Promise<Answer> {
-  const fail = (message: string) => say(`The parcel was not sent: ${message}`)
-  if (options.socket === '') return say(UNCONFIGURED_MESSAGE)   // before any read or process
+  const fail = (message: string) =>
+    deny(withStance(`The parcel was not sent: ${message}`, 'retrying will not help until that is put right'))
+  if (options.socket === '') return refused({ ok: false, code: 'unconfigured', message: UNCONFIGURED_MESSAGE })   // before any read or process
 
   const git = isObject(args.git) ? args.git as { repo: string; ref: string } : undefined
   let fullRef: string | undefined
