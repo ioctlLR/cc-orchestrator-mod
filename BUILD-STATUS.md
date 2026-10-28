@@ -2,11 +2,14 @@
 
 ## For humans
 
-What changed: 2026-10-23 12:30 -05:00. Step 4 is done except 4f's end-to-end test (waits on 2a): 4h's live run passed. Step 0's checks that need nothing from you are done; the bootstrap ones contradict DESIGN §4 in places (G143–G146). 2a is still parked on your G133 ruling.
-Human section checked: 2026-10-23 12:30 -05:00
+What changed: 2026-10-28 07:46 -05:00. 2a is reworked as git through fleetd (your G133 ruling) and step 2 is built up to its last two items: 8b (the scheduler loop) is in its final review and 9b (wiring and the exit run) has tests in review. Step 4 is complete. Several decisions are flagged for you below.
+Human section checked: 2026-10-28 07:46 -05:00
 
 **Read this first**
 
+- **New 2026-10-28.** Built and reviewed on `build/step-2`: the REMOTE-HELPER spike (S1–S4 pass; S5 needs the `fleet` user), 2a reworked as git through fleetd (`project_add`, the `git_stream` Upgrade, `git-remote-fleet`), `fleet token set` merged in, the mod fixes for your G142, G106 and G147 rulings, the mod's push through the helper (G153), and step 2's 2b, 2c, 1c, 5a, 5b, 6a–6d, 7a–7c, 8c. 8b is in its final review, 9b's tests are in review; 9b's implementation and the exit run are next. Reviews caught and fixed real holes each time (e.g. a planted `<clone>/.git` steering receive-pack, a 10 TiB spill stalling fleetd, a TOML reader polluting `Object.prototype`, a PR merged on GitHub re-landing as a second PR).
+- **For you, decisions (each has a default already built or proposed; detail under "Proposed design-doc changes"):** REMOTE-HELPER decision 5 (big parcels over the git stream; recommend yes); G148 (a killed push leaves a quarantine dir: fleetd prunes it); G161 (should `fleet project add` write a starter merge.json?); G174 (files a script run creates but doesn't ignore get committed by the next gate); G194 (fleetd's own ignore list for `.venv/`, `node_modules/` etc.); G204 (a worker may write its own ESA `handoff.md`); G227 (cargo build scripts can't be limited per package; a repo `.cargo/config.toml` is an ask); G385 (does `/fleet stop` survive a fleetd restart? DESIGN §5 and §8 differ).
+- **Environment:** `~/.local/bin/node` (Node 24, linked 2026-10-26) comes first on your PATH and breaks fleetd's native addon; fleetd's tests are run with `PATH=/usr/bin:$PATH`. Either keep Node 22 first for this repo or rebuild the addon per Node major.
 - New 2026-10-23: step 4's exit (4h) passed live against a dev fleetd. The mod attached, `/fleet on` denied Bash with the delegation reason, `fleet_assign` created a task, a digest arrived as one turn, `/clear` re-attached, and a digest waited behind a typed draft (SPIKE.md §10). G139 is fixed. Step 0: `$.prompt.submit` never clobbers a draft (SPIKE §9); the bootstrap checks found pnpm's repo file beating fleetd's environment, uv's offline sdist route not working as written, and read-only caches breaking uv and pnpm (SPIKE §11). **For you:** G142 (should news wait while you type?) and G143–G146 (DESIGN §4 Bootstrap changes).
 - Done today: step 2's 0a–0e, 1a, 1b, 1d, 3a, 3b, 8a, 9a and 2a's tests; step 4's 4a–4g, L1, F1–F4 (the chat's fleet tools, orchestrator mode, digests, push and fast-forward, parcels). Every one went through test review, implementation review and a final review.
 - **2a unblocked 2026-10-23 (G133 agreed); the rest of this bullet is the history.** Was: **Needs you: 2a is blocked** (the git runner and `fleet project add`). Its tests are committed; its implementation passes every test but failed its last allowed review. Every failure has been one kind: `fleet project add` runs git as you inside `fleet`'s own folder, which `fleet` can rig; code can check for that, never fully prevent it (G133). You rejected the three options offered; a redesign is proposed in REMOTE-HELPER-2026-10-20.md (a `git-remote-fleet` helper: fleetd runs upload-pack/receive-pack as `fleet`, so your git never acts in `fleet`'s folder) and awaits your ruling. 2a stays parked until then. Detail under "2a block". Also for you: G106 (fleet tools' failures as plain results), G124, G127, G129, G134. Most of step 2's remaining work (2b, 2c, 1c, 5a, 5b, 6a–6d, 7a–7c, 8b, 9b) waits on it.
@@ -58,8 +61,8 @@ Human section checked: 2026-10-23 12:30 -05:00
 |---|---|
 | 1, fleetd core | built; 7c (live router check) passed 2026-10-25 |
 | 0, checks needing nothing | done: `SO_PEERCRED` (SPIKE §8), `$.prompt.submit` (§9), bootstrap (§11; cargo not checked, not installed); the rest need you (queue below) |
-| 2 | on `build/step-2`: 0a–0e, 1a, 1b, 1d, 3a, 3b, 8a, 9a done; 2a's tests committed, its implementation **blocked on your G133 answer** (uncommitted in the tree, all tests green); the rest waits on 2a or on item 4's setup-token |
-| 4 | on `build/step-2`: done (4a–4h, L1, F1–F4; the mod suite 362/362; 4h's live run in SPIKE §10) except 4f's end-to-end test, which waits on 2a |
+| 2 | on `build/step-2`: everything done (2a reworked for G133) except 8b (final review) and 9b (tests in review, then implementation and the exit run); the Anthropic half waits on `setup-token`. Was: 2a or on item 4's setup-token |
+| 4 | on `build/step-2`: done, including 4f's end-to-end test (d23ed6d; the mod suite 414/414, `npm run test:integration` 10/10) |
 
 ### Asks for ESA (raise them when convenient; nothing here blocks the build)
 
@@ -84,6 +87,10 @@ STEP-2-PLAN.md §3 0f has the detail. Building uses the stopgaps the plan names.
 <!-- agents: read the whole file. Humans can stop here. -->
 
 ## Agent detail
+
+### Handoff (2026-10-28 07:46 -05:00): read this first
+
+The step-2 run's state, what is in flight (8b's final fixes, 9b's test review, 9b's implementation next), the agent ids and what remains to record are in the notes file `~/.config/Claude/side-session-notes/local_889b3f1d-4890-4c8c-9498-865bcee7f8b4/handoff-2026-10-28.md`. The 2026-10-20 handoff below still holds for the process and lessons. New lessons: give each agent its own scratchpad subdir (two prototypes collided); several items share `src/store/attempts.ts`, `src/esa/backend.ts` and `main.ts`, so serialize their implementations and commit by path; the orchestrator's rulings during test reviews are recorded beside each G-item.
 
 ### 2a block (2026-10-20): ruled by the owner at 18:15, resume it
 
