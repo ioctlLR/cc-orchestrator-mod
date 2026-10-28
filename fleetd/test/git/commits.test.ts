@@ -329,6 +329,52 @@ describe('commitGate: a temp index from the head, add -A, write-tree, commit-tre
     assert.deepEqual(trailers(fx, theirs, 'Fleet-Task'), [String(other.id)]);
   });
 
+  // 2c impl review 1, finding 3 (regression row): the re-issue match needs this store's Fleet-Db.
+  it("a fleetd-authored commit with this task's Fleet-Task and Fleet-Root but not this store's Fleet-Db is not taken for its gate", async () => {
+    const fx = await fixture();
+    const g = gate(fx);
+    const forge = (db?: string) => {
+      const msg = `forged\n\nFleet-Task: ${g.id}\nFleet-Root: ${fx.card}\nFleet-Gate: judge-tests\n${db === undefined ? '' : `Fleet-Db: ${db}\n`}`;
+      const head = branchAt(fx);
+      const c = sh(fx.clone, ['commit-tree', `${head}^{tree}`, '-p', head, '-m', msg],
+        { GIT_AUTHOR_NAME: 'fleetd', GIT_AUTHOR_EMAIL: 'fleetd@localhost', GIT_COMMITTER_NAME: 'fleetd', GIT_COMMITTER_EMAIL: 'fleetd@localhost' });
+      sh(fx.clone, ['update-ref', `refs/heads/${fx.rec.branch}`, c]);
+      return c;
+    };
+    forge();
+    const forged = forge('00000000-0000-4000-8000-000000000000');
+    write(fx.rec.worktree, { 'test/a.test.js': 't\n' });
+    const { commit } = await fx.commits.commitGate(g);
+    assert.notEqual(commit, forged);
+    assert.equal(sh(fx.clone, ['rev-list', '--parents', '-n1', commit]), `${commit} ${forged}`);
+    assert.deepEqual(trailers(fx, commit, 'Fleet-Db'), [fx.store.dbId()]);
+    assert.equal((await fx.commits.commitGate(g)).commit, commit, 'its own commit is found again');
+  });
+
+  // 2c impl re-review, G194 (proposed default; regression row).
+  it("fleetd's tool dirs (.venv/ with its own `*` .gitignore, .pytest_cache/) stay out of a gate, with no violation", async () => {
+    const fx = await fixture();
+    write(fx.rec.worktree, { '.venv/.gitignore': '*\n', '.venv/bin/python': 'py\n', '.pytest_cache/v/x': 'c\n', 'test/a.test.js': 't\n' });
+    const { commit } = await fx.commits.commitGate(gate(fx));
+    assert.deepEqual(names(fx, commit), ['.gitignore', 'README.md', 'src/a.txt', 'sub/.gitignore', 'test/a.test.js']);
+    assert.deepEqual(violations(fx, fx.attempt), []);
+  });
+
+  // 2c impl review 1, finding 2 (regression row).
+  it('an untracked name that is not UTF-8 does not block the gate: left out, recorded as path-encoding', async () => {
+    const fx = await fixture();
+    const bad = Buffer.concat([Buffer.from(`${fx.rec.worktree}/`), Buffer.from([0x62, 0x61, 0x64, 0xff])]);
+    fs.writeFileSync(bad, 'b\n');
+    try {
+      write(fx.rec.worktree, { 'test/a.test.js': 't\n' });
+      const { commit } = await fx.commits.commitGate(gate(fx));
+      assert.deepEqual(names(fx, commit), ['.gitignore', 'README.md', 'src/a.txt', 'sub/.gitignore', 'test/a.test.js']);
+      assert.deepEqual(violations(fx, fx.attempt), ['path-encoding:"bad\\377"']);
+    } finally {
+      fs.rmSync(bad, { force: true }); // tmpDir's cleanup walks names as UTF-8 strings
+    }
+  });
+
   it('a branch moved under it (old ≠ head at update-ref) is refused, not clobbered', async () => {
     const fx = await fixture();
     const shim = gitShim(fx.root);

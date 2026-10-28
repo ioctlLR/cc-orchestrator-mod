@@ -11,6 +11,7 @@
 // a row that is no longer open. A read-then-write runs inside tx() or is one conditional
 // statement, never a bare check followed by a write.
 
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
 import { realClock, type Clock } from '../util/clock.ts';
@@ -30,6 +31,7 @@ import { ParcelRepo } from './parcels.ts';
 import { UsageRepo } from './usage.ts';
 import { EffectRepo } from './effects.ts';
 import { ArtifactRepo } from './artifacts.ts';
+import { SnapshotRepo } from './snapshots.ts';
 
 export class Store {
   readonly db: DatabaseSync;
@@ -49,6 +51,7 @@ export class Store {
   readonly usage: UsageRepo;
   readonly effects: EffectRepo;
   readonly artifacts: ArtifactRepo;
+  readonly snapshots: SnapshotRepo;
   private depth = 0;
 
   private constructor(db: DatabaseSync, clock: Clock) {
@@ -69,6 +72,7 @@ export class Store {
     this.usage = new UsageRepo(this);
     this.effects = new EffectRepo(this);
     this.artifacts = new ArtifactRepo(this);
+    this.snapshots = new SnapshotRepo(this);
   }
 
   /** Open (creating if needed) and migrate a database; a file db runs in WAL mode (migrate sets it). */
@@ -105,6 +109,16 @@ export class Store {
       throw err;
     }
     return result;
+  }
+
+  /**
+   * This database's id: a random UUID made on first use and kept in `meta` (key `db_id`). Gate commits
+   * carry it (`Fleet-Db`), so a re-issue matches only this database's commits (G44).
+   */
+  dbId(): string {
+    this.db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('db_id', ?)").run(randomUUID());
+    const r = this.db.prepare("SELECT value FROM meta WHERE key = 'db_id'").get() as { value: string };
+    return r.value;
   }
 
   close(): void {

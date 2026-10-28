@@ -63,7 +63,7 @@ export function repoKeyAllowed(key: string, value: string | undefined): boolean 
   return value !== undefined && (value.startsWith('https://github.com/') || path.isAbsolute(value));
 }
 
-interface Raw { stdout: string; stderr: string; code: number | null; signal: NodeJS.Signals | null }
+interface Raw { stdout: string; stderr: string; code: number | null; signal: NodeJS.Signals | null; bytes: Buffer }
 
 /** The default limit on one git command (the listing and the command each get it). */
 export const GIT_TIMEOUT_MS = 120_000;
@@ -128,7 +128,8 @@ export function spawnCollect(
       clearTimeout(timer);
       live.delete(child);
       if (timedOut) return;
-      resolve({ stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), code, signal });
+      const bytes = Buffer.concat(out);
+      resolve({ stdout: bytes.toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), code, signal, bytes });
     });
     if (opts.input !== undefined && child.stdin) {
       // git may exit before reading all of it (EPIPE): the exit code is what counts.
@@ -203,10 +204,11 @@ async function configProblems(e: GitEnv, timeoutMs: number): Promise<string[]> {
  * A code in `okCodes` (default [0]) resolves; any other exit, a refused config or a failed listing
  * rejects with an Error whose message carries git's stderr or the refused entries. Each of the
  * listing and the command is killed after `timeoutMs` (default GIT_TIMEOUT_MS), and the call rejects.
+ * `bytes` is stdout as git wrote it (`stdout` is its UTF-8 decoding, lossy for other bytes).
  */
 export async function git(
   e: GitEnv, args: string[], o: { input?: string; okCodes?: number[]; timeoutMs?: number } = {},
-): Promise<{ stdout: string; code: number }> {
+): Promise<{ stdout: string; code: number; bytes: Buffer }> {
   const timeoutMs = o.timeoutMs ?? GIT_TIMEOUT_MS;
   const problems = await configProblems(e, timeoutMs);
   if (problems.length > 0) throw new Error(`git: refusing to run in ${e.gitDir}: ${problems.join('; ')}`);
@@ -216,5 +218,5 @@ export async function git(
     const how = r.code === null ? `was killed by ${r.signal}` : `exited ${r.code}`;
     throw new Error(`git ${args.join(' ')} ${how}: ${r.stderr.trim()}`);
   }
-  return { stdout: r.stdout, code: r.code };
+  return { stdout: r.stdout, code: r.code, bytes: r.bytes };
 }

@@ -294,6 +294,67 @@ describe('what a snapshot holds: .gitignore and embedded repos (§4, §6; G162, 
     const n = names(fx, s.ref);
     assert.ok(n.includes('src/b.txt') && !n.some((x) => /^(empty|gf)(\/|$)/.test(x)));
   });
+
+  // 2c impl review 1, findings 1 and 2 (regression rows).
+  it('a deeper .gitignore wins over its parent even when its path sorts first (.github/, a/-b/), in snapshot and reset alike', async () => {
+    const fx = await fixture({
+      before: (src, clone) => {
+        commit(src, { '.github/.gitignore': '!w.log\n', 'a/.gitignore': '!*.dep\n', 'a/-b/.gitignore': '*.dep\n', 'a/k.txt': 'k\n' }, 'nested rules');
+        sh(src, ['push', '-q', clone, 'main']);
+      },
+    });
+    write(fx.rec.worktree, { '.github/w.log': 'w\n', 'a/-b/x.dep': 'dep\n', 'a/-b/y.log': 'y\n' });
+    const s = await fx.snaps.snapshot(fx.attempt, 'park');
+    assert.equal(s.tree, contentTree(fx, fx.head), 'the same tree as plain add -A');
+    const n = names(fx, s.ref);
+    assert.ok(n.includes('.github/w.log') && !n.includes('a/-b/x.dep') && !n.includes('a/-b/y.log'));
+    await fx.snaps.snapshotAndReset(fx.card, 'last_gate');
+    assert.ok(exists(fx, 'a/-b/x.dep') && exists(fx, 'a/-b/y.log'), 'what the deeper file ignores stays');
+    assert.ok(!exists(fx, '.github/w.log'), 'what the deeper file un-ignores is cleaned');
+  });
+
+  // 2c impl re-review, G194 (proposed default) and its nit (regression rows).
+  it("fleetd's tool dirs (.venv/ with its own `*` .gitignore, .pytest_cache/) stay out of a snapshot and survive a reset", async () => {
+    const fx = await fixture();
+    write(fx.rec.worktree, { '.venv/.gitignore': '*\n', '.venv/bin/python': 'py\n', '.pytest_cache/v/x': 'c\n', 'junk.txt': 'j\n' });
+    const s = await fx.snaps.snapshot(fx.attempt, 'park');
+    const n = names(fx, s.ref);
+    assert.ok(n.includes('junk.txt') && !n.some((x) => /^(\.venv|\.pytest_cache)\//.test(x)));
+    assert.deepEqual(s.violations, [], "a tool dir's own .gitignore is no violation");
+    await fx.snaps.snapshotAndReset(fx.card, 'last_gate');
+    assert.ok(exists(fx, '.venv/.gitignore') && exists(fx, '.venv/bin/python') && exists(fx, '.pytest_cache/v/x'));
+    assert.ok(!exists(fx, 'junk.txt'));
+  });
+
+  it("the reset unlinks a worker's .gitignore even when the target's rules ignore it (a `.*` pattern), so it shields nothing", async () => {
+    const fx = await fixture({
+      before: (src, clone) => {
+        commit(src, { '.gitignore': `${BASE['.gitignore']}.*\n` }, 'ignore dotfiles');
+        sh(src, ['push', '-q', clone, 'main']);
+      },
+    });
+    write(fx.rec.worktree, { 'src/.gitignore': 'junk.txt\n', 'src/junk.txt': 'j\n', '.env': 'ignored by the target\n' });
+    await fx.snaps.snapshotAndReset(fx.card, 'last_gate');
+    assert.ok(!exists(fx, 'src/.gitignore') && !exists(fx, 'src/junk.txt'));
+    assert.ok(exists(fx, '.env'), 'what the target ignores stays');
+  });
+
+  it('an untracked name that is not UTF-8 is left out and recorded (path-encoding), never a refusal; the reset removes it', async () => {
+    const fx = await fixture();
+    const bad = Buffer.concat([Buffer.from(`${fx.rec.worktree}/`), Buffer.from([0x62, 0x61, 0x64, 0xff])]);
+    fs.writeFileSync(bad, 'b\n');
+    try {
+      write(fx.rec.worktree, { 'ok.txt': 'o\n' });
+      const s = await fx.snaps.snapshot(fx.attempt, 'park');
+      assert.deepEqual(names(fx, s.ref).sort(), [...names(fx, fx.head), 'ok.txt'].sort());
+      assert.deepEqual(violations(fx, fx.attempt), ['path-encoding:"bad\\377"']);
+      assert.equal(await fx.snaps.treeHash(fx.card), s.tree);
+      await fx.snaps.snapshotAndReset(fx.card, 'last_gate');
+      assert.ok(!fs.existsSync(bad) && !exists(fx, 'ok.txt'));
+    } finally {
+      fs.rmSync(bad, { force: true }); // tmpDir's cleanup walks names as UTF-8 strings
+    }
+  });
 });
 
 describe('snapshotAndReset and ownsRef (§4 Revisions, §10 rollback_to; G164)', { timeout: 60_000 }, () => {
