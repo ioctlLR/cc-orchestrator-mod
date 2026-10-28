@@ -13,6 +13,10 @@
 //     constructor(deps: { store: Store; config: () => FleetConfig; clock: Clock;
 //       engine: Pick<TemplateEngine, 'handle'>; citations: CitationValidator;
 //       tree: (ref: AttemptRef) => TreeView });      // ADDED: the tree fleetd snapshots at the call (§4a Out)
+//       // 7a (G270): tree: (ref: AttemptRef, call: ToolCall) => TreeView | Promise<TreeView>. The gate awaits it,
+//       // and asks for it only for a result tool the evaluator allowed (no tree is written for any other
+//       // call); a tree that rejects is a deny with the gate's internal reason, recorded, never a rejection.
+//       // main.ts passes git/tree-view.ts's gateTree (test/git/tree-view.test.ts T12).
 //     check(ref, call, { signal }): Promise<{ allow: true; pinned?: CitationGroup[] } | { allow: false; reason: string }>
 //       // ADDED: `pinned`, set for the five fleet result tools: the validator's pinned groups,
 //       // kept for the engine event (which the call's recorder, step 2, builds; the gate emits none)
@@ -79,6 +83,9 @@ import { FakeClock } from '../helpers/clock.ts';
 import { T0, memoryStore, seedPipeline, SEED_BUDGET_MS } from '../helpers/store.ts';
 import { BASIC_CONFIG, loadDeps } from '../helpers/config-tree.ts';
 import { fsTreeView, type FsTreeView } from '../helpers/tree-view.ts';
+import { tmpDir } from '../helpers/tmp.ts';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { STOP_REASON, agentType, call, fakeApprovals, makeCtx, policyTree } from './ctx.ts';
 import { loadConfig } from '../../src/config/load.ts';
 import type { AgentType, FleetConfig } from '../../src/config/types.ts';
@@ -86,7 +93,7 @@ import type { Store } from '../../src/store/store.ts';
 import type { CitationGroup, Fn, TaskId } from '../../src/domain.ts';
 import { evaluate, type ToolCall } from '../../src/policy/evaluate.ts';
 import { inputKeyOf } from '../../src/policy/keys.ts';
-import { createCitationValidator, type CitationValidator } from '../../src/policy/citations.ts';
+import { createCitationValidator, type CitationValidator, type TreeView } from '../../src/policy/citations.ts';
 import { PolicyGate, type AttemptRef } from '../../src/policy/gate.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -863,5 +870,61 @@ describe('streak pruning and pipeline roots (review try 1)', () => {
     h.clock.advance(HOUR_MS);
     h.gate.sweep(h.clock.now());
     assert.equal(h.store.issues.open().length, 1);
+  });
+});
+
+describe('the tree dep may be async and gets the call (7a, G270)', () => {
+  type AsyncTree = (ref: AttemptRef, call: ToolCall) => Promise<TreeView>;
+  /** A gate over h's store and config whose tree is `tree` (cast: GateDeps.tree is sync until 7a's gate.ts). */
+  const asyncGate = (tree: AsyncTree): PolicyGate => new PolicyGate({
+    store: h.store, config: () => h.cfg, clock: h.clock, engine: h.engine, citations: h.validator,
+    tree: tree as unknown as (ref: AttemptRef) => TreeView,
+  });
+
+  function onlyHere(): TreeView {
+    const dir = tmpDir('fleetd-gate-tree-');
+    mkdirSync(join(dir, 'only'));
+    writeFileSync(join(dir, 'only/here.ts'), 'one\ntwo\n');
+    return fsTreeView(dir, 'call-tree');
+  }
+
+  it('is awaited and receives the call; a file only that view holds is allowed, pinned to its rev', async () => {
+    const view = onlyHere();
+    const seen: { ref: AttemptRef; call: ToolCall }[] = [];
+    const gate = asyncGate(async (ref, c) => {
+      seen.push({ ref, call: c });
+      await new Promise((r) => setImmediate(r));
+      return view;
+    });
+    const ref = seedAttempt(h);
+    const c = call('fleet_handoff', { outcome: 'done', summary: 's', citations: cite('the new file', 'only/here.ts', [[1, 2]]) });
+    const r = await gate.check(ref, c, { signal: sig() });
+    assert.ok(r.allow, r.allow ? '' : r.reason);
+    assert.equal((r as { pinned: CitationGroup[] }).pinned[0]!.citations[0]!.rev, view.rev);
+    assert.equal(seen.length, 1, 'asked once');
+    assert.equal(seen[0]!.ref, ref);
+    assert.deepEqual(seen[0]!.call, c, 'with the call as issued');
+    assert.equal(h.store.attempts.toolCalls(ref.attempt).at(-1)!.verdict, 'allow');
+
+    const r2 = await gate.check(ref, call('fleet_handoff', { outcome: 'done', summary: 's', citations: cite('old', 'src/a.ts') }), { signal: sig() });
+    assert.equal(r2.allow, false, 'validated against the awaited view, which lacks src/a.ts');
+    assert.match((r2 as { reason: string }).reason, /src\/a\.ts/);
+  });
+
+  it('is not asked for a call that is not a result tool', async () => {
+    let asked = 0;
+    const gate = asyncGate(async () => { asked++; return onlyHere(); });
+    const ref = seedAttempt(h);
+    assert.equal((await gate.check(ref, call('read', { path: 'src/a.ts' }), { signal: sig() })).allow, true);
+    assert.equal((await gate.check(ref, call('bash', { command: 'ls' }), { signal: sig() })).allow, true);
+    assert.equal(asked, 0);
+  });
+
+  it('a tree that rejects is a deny, recorded, never a rejection', async () => {
+    const gate = asyncGate(async () => { throw new Error('write-tree failed'); });
+    const ref = seedAttempt(h);
+    const r = await gate.check(ref, call('fleet_handoff', { outcome: 'done', summary: 's', citations: cite('x', 'only/here.ts') }), { signal: sig() });
+    assert.equal(r.allow, false);
+    assert.equal(h.store.attempts.toolCalls(ref.attempt).at(-1)!.verdict, 'deny');
   });
 });
