@@ -38,11 +38,15 @@
 //     CheckRun (name; status, conclusion) or a StatusContext (context; state). With merge.json ci_checks
 //     only the checks of exactly those names count, and a named check not yet reported is pending; without
 //     it every reported check counts. A counted check failed, cancelled, timed out or errored → status
-//     'failure'; every counted check completed with success or skipped → 'success'; else nothing yet. After
+//     'failure'; every counted check completed with success, skipped or neutral (impl review 1: NEUTRAL
+//     passes, as GitHub counts it for a required check) → 'success'; else (ACTION_REQUIRED, STALE, in
+//     progress) nothing yet. After
 //     an answer the task's timer is gone.
-//   - No checks reported at all is pending (the usual first poll). After the no-checks window (noChecksMs,
-//     from the first poll that found none) one owner issue (the engineer account) is raised, once; it is
-//     still never a success.
+//   - No checks reported at all is pending (the usual first poll). With no final answer within the window
+//     (noChecksMs, from when polling starts; impl review 1) one owner issue (the engineer account) is raised,
+//     once, naming why: no checks, the ci_checks never reported, the non-final conclusions, or both heads
+//     when the PR's head is not the qa-run's (whose checks then answer nothing); it is still never a success.
+//     The forge-supplied part of its text is capped (re-review nit).
 //   - A set: pollExternal again for a task already polled starts no second timer.
 //   - A gh that fails (here: authentication, exit 4) answers nothing; the poll goes on.
 //   - A task that is no longer running (cancelled while polled) gets no answer and is dropped (no timer).
@@ -68,7 +72,7 @@ import type { EngineEvent } from '../../src/templates/engine.ts';
 import type { TaskRow } from '../../src/store/tasks.ts';
 import type { AccountName, ProjectKey, TaskId } from '../../src/domain.ts';
 import { seedPipeline } from '../helpers/store.ts';
-import { until } from '../helpers/git-repo.ts';
+import { sh, until } from '../helpers/git-repo.ts';
 import {
   BUILD_KEY, PR_KEY, SAM_KEY, SKIP, TOKENS, allText, fixture, forgeFor, ghCalls, ghSub, node, shims, type Fx, type GhState, type Rec,
 } from './fixture-6d.ts';
@@ -78,12 +82,12 @@ const INTERVAL = 30_000;
 const KEYS = [BUILD_KEY, PR_KEY, SAM_KEY];
 
 interface Rig { ext: ExternalChecks; events: EngineEvent[] }
-function rig(fx: Fx, o: { intervalMs?: number } = {}): Rig {
+function rig(fx: Fx, o: { intervalMs?: number; noChecksMs?: number } = {}): Rig {
   const events: EngineEvent[] = [];
   const deps: ExternalDeps = {
     paths: fx.p, store: fx.store, config: () => fx.cfg, artifacts: new DiskArtifacts({ store: fx.store, paths: fx.p }),
     issues: fx.issues, events: { handle: async (ev: EngineEvent): Promise<void> => { events.push(ev); } },
-    clock: fx.clock, intervalMs: o.intervalMs ?? INTERVAL,
+    clock: fx.clock, intervalMs: o.intervalMs ?? INTERVAL, ...(o.noChecksMs !== undefined ? { noChecksMs: o.noChecksMs } : {}),
   };
   return { ext: new ExternalChecks(deps), events };
 }
@@ -344,3 +348,82 @@ describe('external:ci on a pr land: the PR\'s statusCheckRollup on a timer', { s
     assert.ok(`${fx.raised[0]!.title}\n${fx.raised[0]!.text}`.includes('second.github'));
   });
 });
+
+describe('external:ci: impl review 1 rows (NEUTRAL, the no-final-answer window)', { skip: SKIP, timeout: 120_000 }, () => {
+  const WINDOW = 3 * INTERVAL;
+  /** Polls until past the window, then a few more: the issues raised by then. */
+  async function pastWindow(fx: Fx): Promise<void> {
+    const t0 = fx.clock.now();
+    while (fx.clock.now() - t0 <= WINDOW) await tick(fx);
+    assert.ok(await until(() => fx.raised.length > 0, 10_000), 'raised past the window');
+    for (let i = 0; i < 2; i++) await tick(fx);
+  }
+
+  it('a NEUTRAL conclusion counts as a pass', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    forge(fx, PR_KEY, [{ name: 'test', bucket: 'neutral' }]);
+    const t = qa(fx, PR_KEY, prRun);
+    const r = rig(fx);
+    r.ext.pollExternal(t);
+    await tick(fx);
+    assert.ok(await answered(r));
+    assert.deepEqual(r.events, [{ kind: 'external', task: t.id, status: 'success' }]);
+  });
+
+  it('ACTION_REQUIRED waits; past the window one engineer issue names it; never a success', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    forge(fx, PR_KEY, [{ name: 'test', bucket: 'action' }]);
+    const t = qa(fx, PR_KEY, prRun);
+    const r = rig(fx, { noChecksMs: WINDOW });
+    r.ext.pollExternal(t);
+    await pastWindow(fx);
+    assert.equal(fx.raised.length, 1, 'once');
+    assert.equal(fx.raised[0]!.account, 'owner');
+    assert.ok(fx.raised[0]!.text.includes('ACTION_REQUIRED'), fx.raised[0]!.text);
+    assert.deepEqual(r.events, []);
+    assert.deepEqual(r.ext.polling(), [t.id]);
+    r.ext.stop();
+  });
+
+  it("a ci_check never reported: past the window the issue names it; the others passing answer nothing", async () => {
+    const fx = fixture(s, { keys: KEYS });
+    forge(fx, PR_KEY, [{ name: 'lint', bucket: 'pass' }]);
+    const t = qa(fx, PR_KEY, prRun);
+    const r = rig(fx, { noChecksMs: WINDOW });
+    r.ext.pollExternal(t);
+    await pastWindow(fx);
+    assert.equal(fx.raised.length, 1);
+    assert.ok(fx.raised[0]!.text.includes('"test"'), fx.raised[0]!.text);
+    assert.deepEqual(r.events, []);
+    r.ext.stop();
+  });
+
+  it("the PR at another head than the qa-run's: passing checks answer nothing; the issue names both heads", async () => {
+    const fx = fixture(s, { keys: KEYS });
+    forge(fx, PR_KEY, [{ name: 'test', bucket: 'pass' }]);
+    sh(fx.src[PR_KEY]!, ['push', '-q', fx.forge[PR_KEY]!, `main:refs/heads/${BRANCH}`]);
+    const prHead = sh(fx.src[PR_KEY]!, ['rev-parse', 'main']);
+    const t = qa(fx, PR_KEY, prRun);
+    const r = rig(fx, { noChecksMs: WINDOW });
+    r.ext.pollExternal(t);
+    await pastWindow(fx);
+    assert.deepEqual(r.events, [], "another head's checks are not this run's");
+    assert.equal(fx.raised.length, 1);
+    assert.ok(fx.raised[0]!.text.includes(prHead) && fx.raised[0]!.text.includes(prRun.head), fx.raised[0]!.text);
+    r.ext.stop();
+  });
+  it('forge-supplied text in the issue is capped: a 5000-character check name (re-review nit)', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    const long = 'x'.repeat(5000);
+    forge(fx, SAM_KEY, [{ name: long, bucket: 'action' }]);
+    const t = qa(fx, SAM_KEY, prRun);
+    const r = rig(fx, { noChecksMs: WINDOW });
+    r.ext.pollExternal(t);
+    await pastWindow(fx);
+    assert.equal(fx.raised.length, 1);
+    assert.ok(fx.raised[0]!.text.length < 1000, `capped: ${fx.raised[0]!.text.length} characters`);
+    assert.ok(!fx.raised[0]!.text.includes(long));
+    r.ext.stop();
+  });
+});
+

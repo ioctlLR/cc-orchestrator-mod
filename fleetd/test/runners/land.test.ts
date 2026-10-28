@@ -33,8 +33,8 @@
 //     no gh. [§4 Land "build runs the project's build command in the spec worktree, inside the sandbox with no
 //     network like the test runs, its output in the artifact dir as build-ref"; G83]
 //   - pr, the push: from the clone (GIT_DIR the clone), through fleetd's git (its gitconfig), to the
-//     project's forge_remote, with the full refspec refs/heads/fleet/spec/<root>:refs/heads/fleet/spec/<root>,
-//     never forced (no --force*, no '+'): a forge branch the spec head does not contain refuses the land.
+//     project's forge_remote, with the spec head it read as the source and the full destination ref,
+//     <spec head>:refs/heads/fleet/spec/<root> (impl review 1: the head QA gets is the head pushed), never forced (no --force*, no '+'): a forge branch the spec head does not contain refuses the land.
 //     [§2b "Nobody can force-push", "GitHub"; the L1 full-refspec ruling]
 //   - pr, the token: the push is given a credential helper (credential.* config, as -c or GIT_CONFIG_*) that
 //     answers `git credential fill` with the account's accounts/<name>.github, trimmed, read at each use (a
@@ -45,7 +45,8 @@
 //     sets per command, gh from GH_TOKEN"; G130]
 //   - pr, the PR: gh with --repo <org>/<repo> of the key; with no PR for the head branch, `pr create` with
 //     --head fleet/spec/<root> and --base <target>, after the push; with one open, it is updated (`pr edit`),
-//     never a second one; never `pr merge`. qa-runs[] is one item whose input is { kind: 'pr', number, url,
+//     never a second one; never `pr merge`. A fork's open PR whose head branch has the same name
+//     (isCrossRepository) is never taken for it (impl review 1). qa-runs[] is one item whose input is { kind: 'pr', number, url,
 //     branch: 'fleet/spec/<root>', head }. [§4 Land "pushes the spec branch and opens or updates the PR"]
 //   - pr, failures: no token file → ok false, nothing pushed, no gh run, and an issue for the owner (the
 //     engineer account) naming accounts/<account>.github; a project with no forge_remote → ok false and an
@@ -164,7 +165,7 @@ describe('land pr: push with a credential helper, open or update the PR', { skip
     const args = splitGit(push.argv).args;
     assert.equal(fs.realpathSync(push.env.GIT_DIR!), fs.realpathSync(fx.clone[PR_KEY]!), 'from the clone');
     assert.ok(args.includes(fx.forge[PR_KEY]!), `to forge_remote: ${JSON.stringify(args)}`);
-    assert.ok(args.includes(`refs/heads/${branch}:refs/heads/${branch}`), `the full refspec: ${JSON.stringify(args)}`);
+    assert.ok(args.includes(`${sp.head}:refs/heads/${branch}`), `the head read, to the full ref: ${JSON.stringify(args)}`);
     assert.ok(!args.some((a) => a.startsWith('--force') || a === '-f' || a.startsWith('+')), 'never forced');
     const st = ghState(s);
     assert.equal(st.prs.length, 1, 'one PR');
@@ -225,6 +226,22 @@ describe('land pr: push with a credential helper, open or update the PR', { skip
     assert.equal(st.prs.length, 1, 'updated, not opened again');
     assert.equal(ghCalls(s).filter((c) => ghSub(c) === 'pr create').length, 1);
     assert.ok(ghCalls(s).some((c) => ghSub(c) === 'pr edit'), 'the open PR is updated');
+  });
+
+  it("a fork's open PR with the same head name is never taken: fleetd opens its own (impl review 1)", async () => {
+    const fx = fixture(s, { keys: KEYS });
+    const sp = await seedSpec(fx, PR_KEY);
+    const branch = `fleet/spec/${sp.root}`;
+    forgeFor(fx, PR_KEY, { prs: [{ number: 1, head: branch, base: 'main', state: 'OPEN', url: 'https://github.com/acme/widget/pull/1', cross: true }] });
+    const ev = await rig(fx).land.run(sp.land);
+    assert.equal(ev.ok, true, JSON.stringify(ev));
+    const st = ghState(s);
+    assert.equal(st.prs.length, 2, 'a PR of its own');
+    assert.equal(st.prs[1]!.cross, undefined);
+    assert.equal(st.prs[0]!.edits, undefined, 'the fork PR is not edited');
+    assert.ok(!ghCalls(s).some((c) => ghSub(c) === 'pr edit'));
+    const runs = read(fx, sp.land.id, 'qa-runs[]') as { input: { number: number } }[];
+    assert.equal(runs[0]!.input.number, 2, "QA reads fleetd's PR, not the fork's");
   });
 });
 

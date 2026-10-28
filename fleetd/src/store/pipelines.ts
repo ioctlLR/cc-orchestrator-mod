@@ -93,6 +93,17 @@ export class PipelineRepo {
     if (Number(r.changes) === 0) throw new Error(`setWaitingReapproval: unknown pipeline ${root}`);
   }
 
+  /** stale_marked_at: the time 6d's stale pass marked it, or null to clear the mark (G246). */
+  setStaleMarked(root: TaskId, at: number | null): void {
+    const r = this.store.db.prepare('UPDATE pipelines SET stale_marked_at = ? WHERE root = ?').run(at, root);
+    if (Number(r.changes) === 0) throw new Error(`setStaleMarked: unknown pipeline ${root}`);
+  }
+
+  /** Closed and cancelled pipelines, by root ascending (6d's retention and startup cleanup). */
+  ended(): PipelineRow[] {
+    return rows(this.store.db, "SELECT * FROM pipelines WHERE state IN ('closed', 'cancelled') ORDER BY root").map(toPipeline);
+  }
+
   /** Set state and closed_at = now; throws unless the pipeline is open (a pipeline closes once). */
   close(root: TaskId, state: 'closed' | 'cancelled'): void {
     this.store.tx(() => {

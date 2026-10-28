@@ -199,6 +199,12 @@ export class WakeRepo {
     return r ? toFf(r) : undefined;
   }
 
+  /** The newest request for this root, target and head, done or not (6d's merge, re-run after a crash). */
+  ffFor(root: TaskId, target: string, head: string): FfRequestRow | undefined {
+    const r = row(this.store.db, 'SELECT * FROM ff_requests WHERE root = ? AND target = ? AND head = ? ORDER BY id DESC LIMIT 1', root, target, head);
+    return r ? toFf(r) : undefined;
+  }
+
   /** The account's requests not done, ascending id. */
   pendingFf(account: AccountName): FfRequestRow[] {
     return rows(this.store.db, 'SELECT * FROM ff_requests WHERE account = ? AND done_at IS NULL ORDER BY id', account).map(toFf);

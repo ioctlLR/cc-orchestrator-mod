@@ -30,7 +30,8 @@
 //
 // Rules pinned here:
 //   - The ancestor check first, against the clone's refs/heads/<target>: when the target is an ancestor of
-//     the spec head, merge proceeds. [§4 Merge "git merge-base --is-ancestor <target> <spec branch>"]
+//     the spec head, merge proceeds; when the target already contains the spec head (is-ancestor spec
+//     target, impl review 1) it is merged with nothing written: no update-ref, no take-in, no ff request. [§4 Merge "git merge-base --is-ancestor <target> <spec branch>"]
 //   - build: `update-ref [-m <msg>] refs/heads/<target> <spec head> <old head>` (exactly that, after the -c
 //     set) in the clone (GIT_DIR the clone, no work tree), through fleetd's git; the outcome is merged with
 //     head = the spec head. A move between the check and the update-ref is refused by the old-value guard:
@@ -50,6 +51,10 @@
 //     with that head. A conflict → target-conflict naming the conflicted files; the spec branch and the target
 //     are unchanged. [§4 Merge "runs git merge of the target into the spec branch in the spec worktree and
 //     runs QA again; a conflict there goes to the project judge"]
+//   - pr asks the forge first (impl review 1): a PR MERGED with headRefOid the spec head is merged (the
+//     approval, even when the clone's target moved during QA: no take-in); MERGED at another head is failed
+//     with a report naming both. Only an OPEN PR gets the clone's ancestor check and take-in, and is merged
+//     only at the spec head (an OPEN PR at another head is failed, no pr merge).
 //   - pr: with the PR open, `gh pr merge <fleet/spec/root>` with --repo <org>/<repo>, exactly one merge method,
 //     --match-head-commit <spec head>, never --admin, GH_TOKEN the project's account's (§2b); a PR already merged
 //     on the forge is merged with no `pr merge`; a closed one, or a refused `pr merge`, is failed with a
@@ -58,7 +63,8 @@
 //     needs-approval on a pr project whose PR is MERGED on the forge, it delivers
 //     { kind: 'user-check', task, decision: 'accept', by: <the pipeline's account> }; open PRs, other user
 //     checks and build projects get nothing (build projects no gh at all). start() runs it on deps.clock every
-//     intervalMs; stop() ends that. [§4 Merge "A PR the user merged on the forge, which fleetd detects by
+//     intervalMs; stop() ends that. Merged on the forge at another head than the spec branch's is no approval
+//     (re-review nit). [§4 Merge "A PR the user merged on the forge, which fleetd detects by
 //     polling, counts as the approval"]
 //   - mergeEvent: merged → { kind: 'script', task, ok: true }; failed → { kind: 'script', task, ok: false,
 //     report }; target-taken and target-conflict → null, since the engine has no route for them yet (the
@@ -82,8 +88,8 @@ import type { FleetConfig } from '../../src/config/types.ts';
 import type { EngineEvent } from '../../src/templates/engine.ts';
 import type { ProjectKey, TaskId } from '../../src/domain.ts';
 import {
-  BUILD_KEY, NOCO_KEY, PR_KEY, TOKENS, allText, beforeUpdateRef, fixture, forgeFor, ghCalls, ghSub, moveTarget, node, refOf,
-  seedSpec, shims, specHead, splitGit, SKIP, type Fx, type Rec, type Spec,
+  BUILD_KEY, NOCO_KEY, PR_KEY, TOKENS, allText, beforeUpdateRef, fixture, forgeFor, ghCalls, ghState, ghSub, moveTarget, node, refOf,
+  seedSpec, shims, specHead, splitGit, workCommit, SKIP, type Fx, type Rec, type Spec,
 } from './fixture-6d.ts';
 import { gitTry, sh, until } from '../helpers/git-repo.ts';
 
@@ -214,6 +220,23 @@ describe('merge build: the ancestor check, update-ref in the clone, the ff reque
       assert.equal(ffs(fx).length, 0);
     }
   });
+
+  it('a target that already contains the spec head is merged with nothing written (impl review 1)', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    const sp = await seedSpec(fx, BUILD_KEY);
+    const src = fx.src[BUILD_KEY]!;
+    sh(src, ['fetch', '-q', fx.clone[BUILD_KEY]!, `refs/heads/fleet/spec/${sp.root}`]);
+    sh(src, ['merge', '-q', '--ff-only', 'FETCH_HEAD']);
+    const past = moveTarget(fx, BUILD_KEY, { 'README.md': 'past the spec\n' });
+    const r = rig(fx);
+    const o = await r.merge.run(sp.merge);
+    assert.deepEqual(o, { kind: 'merged', head: past }, 'head: what the target now is');
+    assert.equal(target(fx, BUILD_KEY), past, 'the target is not moved');
+    assert.equal(specHead(fx, sp.root), sp.head, 'nor the spec branch');
+    assert.deepEqual(updateRefs(fx), [], 'no update-ref');
+    assert.deepEqual(r.held, [], 'no take-in');
+    assert.equal(ffs(fx).length, 0, 'no ff request');
+  });
 });
 
 describe('merge: the target moved', { skip: SKIP, timeout: 120_000 }, () => {
@@ -306,6 +329,43 @@ describe('merge pr: gh pr merge, or the PR already merged on the forge', { skip:
       assert.deepEqual(mergeEvent(sp.merge, o), { kind: 'script', task: sp.merge.id, ok: false, report });
     }
   });
+
+  it('a PR merged on the forge while the target moved during QA is merged: no take-in, no pr merge (impl review 1)', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    const sp = await seedSpec(fx, PR_KEY);
+    mergedPr(fx, sp, PR_KEY, 'MERGED');
+    moveTarget(fx, PR_KEY, { 'README.md': 'moved during QA\n' });
+    const r = rig(fx);
+    const o = await r.merge.run(sp.merge);
+    assert.deepEqual(o, { kind: 'merged', head: sp.head });
+    assert.equal(specHead(fx, sp.root), sp.head, 'the spec branch is not moved');
+    assert.equal(fx.fleetGit().filter((x) => splitGit(x.argv).args[0] === 'merge').length, 0, 'no take-in');
+    assert.deepEqual(r.held, []);
+    assert.ok(!ghCalls(s).some((c) => ghSub(c) === 'pr merge'));
+  });
+
+  it('a PR merged on the forge at another head than the spec head is failed, the report naming both (impl review 1)', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    const sp = await seedSpec(fx, PR_KEY);
+    mergedPr(fx, sp, PR_KEY, 'MERGED');
+    const later = workCommit(sp.rec, { 'src/a.txt': 'after the land\n' }, 'after the land');
+    const o = await rig(fx).merge.run(sp.merge);
+    assert.equal(o.kind, 'failed', JSON.stringify(o));
+    const text = fs.readFileSync((o as { report: string }).report, 'utf8');
+    assert.ok(text.includes(sp.head) && text.includes(later), text);
+    assert.ok(!ghCalls(s).some((c) => ghSub(c) === 'pr merge'));
+  });
+
+  it('an open PR at another head than the spec head is failed with no pr merge (impl review 1)', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    const sp = await seedSpec(fx, PR_KEY);
+    mergedPr(fx, sp, PR_KEY, 'OPEN');
+    workCommit(sp.rec, { 'src/a.txt': 'after the land\n' }, 'after the land');
+    const o = await rig(fx).merge.run(sp.merge);
+    assert.equal(o.kind, 'failed', JSON.stringify(o));
+    assert.ok(!ghCalls(s).some((c) => ghSub(c) === 'pr merge'));
+    assert.equal(ghState(s).prs[0]!.state, 'OPEN');
+  });
 });
 
 describe('merge: a PR merged on the forge counts as the approval (pollForge)', { skip: SKIP, timeout: 120_000 }, () => {
@@ -334,4 +394,15 @@ describe('merge: a PR merged on the forge counts as the approval (pollForge)', {
     assert.ok(polled.every((c) => c.argv.includes(`fleet/spec/${sp.root}`) || c.argv.includes('3') || c.argv.includes('--head')), 'only the pr project\'s PR is asked about');
     assert.equal(fx.clock.pending, 0, 'stopped: no timer left');
   });
+  it("a PR merged on the forge at another head than the spec branch's is no approval (re-review nit)", async () => {
+    const fx = fixture(s, { keys: KEYS });
+    const sp = await seedSpec(fx, PR_KEY, { approval: 'needs-approval' });
+    mergedPr(fx, sp, PR_KEY, 'MERGED');
+    workCommit(sp.rec, { 'src/a.txt': 'after the land\n' }, 'after the land');
+    const r = rig(fx);
+    assert.deepEqual(await r.merge.pollForge(), []);
+    assert.deepEqual(r.events, []);
+    assert.ok(ghCalls(s).some((c) => ghSub(c) === 'pr view'), 'the forge was asked');
+  });
 });
+

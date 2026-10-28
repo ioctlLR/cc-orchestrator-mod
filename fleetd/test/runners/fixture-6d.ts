@@ -18,8 +18,9 @@
 //     test-review ruling external:ci reads checks as JSON (`pr view --json statusCheckRollup`), never the
 //     text lines, whose check names are spoofable. `fail: { <sub>: { code, stderr } }` makes a subcommand
 //     fail. JSON fields: number, state (OPEN|MERGED|CLOSED), url, headRefName, baseRefName, headRefOid,
-//     mergedAt, title, body, statusCheckRollup (gh's shapes: a CheckRun { __typename, name, status,
-//     conclusion } per check, or a StatusContext { __typename, context, state } for `type: 'status'`).
+//     mergedAt, title, body, isCrossRepository (a PR's `cross`), statusCheckRollup (gh's shapes: a CheckRun
+//     { __typename, name, status, conclusion } per check, or a StatusContext { __typename, context, state }
+//     for `type: 'status'`; buckets neutral and action are a CheckRun's NEUTRAL and ACTION_REQUIRED).
 // - fixture(): a state dir and the harness config (test/helpers/socket-client.ts's loadHarnessConfig) with
 //   the projects below, a fleetd-shaped bare clone per project (fleetClone), a bare forge per GitHub
 //   project with `main` pushed, a FakeClock store, 2b's GitWorktrees, ensureGitconfig, and the accounts'
@@ -120,12 +121,12 @@ const find = (sel) => {
 };
 const view = (p, fields) => {
   const all = { number: p.number, state: p.state, url: p.url, headRefName: p.head, baseRefName: p.base, title: p.title,
-    body: p.body, mergedAt: p.mergedAt ?? null, headRefOid: forgeHead(p.head),
+    body: p.body, mergedAt: p.mergedAt ?? null, headRefOid: forgeHead(p.head), isCrossRepository: p.cross === true,
     statusCheckRollup: ((st.checks ?? {})[p.head] ?? []).map((c) => c.type === 'status'
-      ? { __typename: 'StatusContext', context: c.name, state: { pass: 'SUCCESS', fail: 'FAILURE', cancel: 'ERROR', pending: 'PENDING', skipping: 'SUCCESS' }[c.bucket], targetUrl: 'https://ci.invalid/' + c.name }
+      ? { __typename: 'StatusContext', context: c.name, state: { pass: 'SUCCESS', fail: 'FAILURE', cancel: 'ERROR', pending: 'PENDING', skipping: 'SUCCESS', neutral: 'SUCCESS', action: 'PENDING' }[c.bucket], targetUrl: 'https://ci.invalid/' + c.name }
       : { __typename: 'CheckRun', name: c.name, workflowName: 'ci', detailsUrl: 'https://ci.invalid/' + c.name,
           status: c.bucket === 'pending' ? 'IN_PROGRESS' : 'COMPLETED',
-          conclusion: { pass: 'SUCCESS', fail: 'FAILURE', cancel: 'CANCELLED', skipping: 'SKIPPED', pending: '' }[c.bucket] }) };
+          conclusion: { pass: 'SUCCESS', fail: 'FAILURE', cancel: 'CANCELLED', skipping: 'SKIPPED', neutral: 'NEUTRAL', action: 'ACTION_REQUIRED', pending: '' }[c.bucket] }) };
   const o = {};
   for (const k of String(fields).split(',')) o[k] = Object.hasOwn(all, k) ? all[k] : null;
   return o;
@@ -151,7 +152,7 @@ switch (cmd) {
     const h = f('--head', '-H'), b = f('--base', '-B');
     if (!h || !b) die(1, 'fake gh: pr create needs --head and --base');
     if (!forgeHead(h)) die(1, 'pull request create failed: ' + h + ' is not on the forge (push it first)');
-    if (st.prs.some((p) => p.head === h && p.state === 'OPEN')) die(1, 'a pull request for branch "' + h + '" into branch "' + b + '" already exists');
+    if (st.prs.some((p) => p.head === h && p.state === 'OPEN' && !p.cross)) die(1, 'a pull request for branch "' + h + '" into branch "' + b + '" already exists');
     const n = st.prs.length + 1;
     const p = { number: n, head: h, base: b, state: 'OPEN', title: f('--title', '-t') ?? '', body: f('--body', '-b') ?? '',
       url: 'https://github.com/' + st.repo + '/pull/' + n };
@@ -198,10 +199,11 @@ process.exit(r.status === null ? 128 + (require('node:os').constants.signals[r.s
 `;
 
 export interface Rec { argv: string[]; env: Record<string, string> }
-export interface PR { number: number; head: string; base: string; state: 'OPEN' | 'MERGED' | 'CLOSED'; url: string; title?: string; edits?: number }
+/** `cross`: a fork's PR whose head branch has the same name (isCrossRepository; `--head` matches the name only). */
+export interface PR { number: number; head: string; base: string; state: 'OPEN' | 'MERGED' | 'CLOSED'; url: string; title?: string; edits?: number; cross?: boolean }
 export interface GhState {
   repo: string; forge: string; token: string; prs: PR[];
-  checks?: Record<string, { name: string; bucket: 'pass' | 'fail' | 'pending' | 'skipping' | 'cancel'; type?: 'status' }[]>;
+  checks?: Record<string, { name: string; bucket: 'pass' | 'fail' | 'pending' | 'skipping' | 'cancel' | 'neutral' | 'action'; type?: 'status' }[]>;
   fail?: Record<string, { code: number; stderr: string }>;
 }
 export interface Shims { dir: string }

@@ -42,7 +42,9 @@
 //     (pipelines.stale_marked_at = now) and gets an issue for its account naming it; it is not cancelled in
 //     that pass. A later pass, staleGraceMs after the mark and still with no change, delivers
 //     { kind: 'cancel', task: root } (the engine's cancel closes it, and the close queues cleanup). A state
-//     change after the mark clears it, and nothing is cancelled. Marked twice is one issue. [§4 Cleanup "A
+//     change after the mark clears it, and nothing is cancelled. Marked twice is one issue. A pipeline whose
+//     parent pipeline is open is never marked itself: its parent's pass counts its changes (impl review 1:
+//     one mark, one issue). [§4 Cleanup "A
 //     pipeline with no state change for stale_days is marked stale in the pane and, after an issue naming
 //     it, cancelled by fleetd"]
 //   - Never stale while waiting on a person: a check by user in needs-approval, a task parked in needs-input
@@ -283,6 +285,18 @@ describe('stale(): marked, an issue, then cancelled; never while a person is wai
     fx.clock.advance(STALE + DAY_MS);
     fx.store.tasks.setState(a, 'assigned', 'test: the card moves');
     assert.deepEqual(await rig(fx).c.stale(), { marked: [], cancelled: [] });
+  });
+
+  it('a stale card under an open spec: only the spec is marked, one issue (impl review 1)', async () => {
+    const fx = fixture(s);
+    const spec = seedPipeline(fx.store, { template: 'spec', project: BUILD_KEY });
+    const spawn = seedTask(fx.store, spec, { node: 'join-cards', fn: 'join', state: 'running' });
+    const card = seedPipeline(fx.store, { project: BUILD_KEY, parent_task: spawn });
+    seedTask(fx.store, card, { node: 'a', state: 'ready' });
+    fx.clock.advance(STALE + DAY_MS);
+    assert.deepEqual(await rig(fx).c.stale(), { marked: [spec], cancelled: [] });
+    assert.deepEqual(fx.raised.map((i) => i.root), [spec]);
+    assert.equal(fx.store.pipelines.get(card)!.stale_marked_at, null);
   });
 
   it('never marks one waiting on a person (a user check, an open question at the user rung, a pending ask); answered ones go stale', async () => {
