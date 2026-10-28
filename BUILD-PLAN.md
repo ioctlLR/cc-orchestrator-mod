@@ -2,7 +2,7 @@
 
 ## For humans
 
-What changed: 2026-10-28 07:46 -05:00: step 4 is complete; step 2's owner-free work is built except the scheduler loop's final review and the wiring with the exit run (9b), which are next. Progress and rulings: BUILD-STATUS.md.
+What changed: 2026-10-28 (late): step 4 is complete; step 2's local half is built and its exit run passes. What is left of step 2 is the Anthropic half, which needs your `setup-token`. Progress and rulings: BUILD-STATUS.md.
 Human section checked: 2026-10-28 07:46 -05:00
 
 **Read this first**
@@ -19,7 +19,7 @@ Human section checked: 2026-10-28 07:46 -05:00
 |---|---|---|---|
 | 0 | Checks that need no fleet code (list in the agent detail) | those needing nothing from you **done** (2026-10-23; SPIKE.md §8–§11) | your token, the router key, the `fleet` user, depending on the check |
 | 1 | fleetd core: config, store, templates and routing rules, policy evaluator, socket with the peer allowlist, router monitors | **built** (2026-10-20); 7c live router check passed 2026-10-25 | nothing |
-| 2 | Agents and git: local jobs through ESA, the Anthropic launcher behind the proxy, git acts, bootstrap, scheduler | local half built through 8c and 8b (2026-10-28); 9b (wiring, exit run) next | the A-S checks for the Anthropic half; the `fleet` user for S5 and step 7 |
+| 2 | Agents and git: local jobs through ESA, the Anthropic launcher behind the proxy, git acts, bootstrap, scheduler | local half **built**, exit run passing (2026-10-28); the Anthropic half next | the A-S checks for the Anthropic half; the `fleet` user for S5 and step 7 |
 | 3 | Real judges, Fable, Haiku and the Anthropic producers | after 2 | nothing new |
 | 4 | Client mod: `/fleet on`, the `fleet_*` tools, attach, digests | **built** (2026-10-23; the push's end-to-end test 2026-10-28) | nothing |
 | 5a | Issue chats, part one: the checks, the launcher, delivery into a chat | after 4 | nothing new |
