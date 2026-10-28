@@ -1,0 +1,6 @@
+{
+  "judge-tests": [
+    { "verdict": { "decision": "send-back", "target": "tests", "notes": "Cover sub() with a negative result too." } },
+    { "verdict": { "decision": "accept", "notes": "The tests cover the card." } }
+  ]
+}

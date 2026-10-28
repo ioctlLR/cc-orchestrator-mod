@@ -1,0 +1,11 @@
+{
+  "facts": [
+    {
+      "handoff": {
+        "outcome": "done",
+        "summary": "The fact sheet for the sub() card, written by hand (step 2's exit run).",
+        "cite": [{ "header": "The fact sheet: files, signatures, conventions and the test command", "file": "fact-sheet.md" }]
+      }
+    }
+  ]
+}
