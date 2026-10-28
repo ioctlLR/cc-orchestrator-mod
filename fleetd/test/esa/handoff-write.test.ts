@@ -1,0 +1,61 @@
+// Sub-item 5a: a local worker may write its own job's handoff file (STEP-2-PLAN §3 5a stop bullet; DESIGN §2a X9,
+// R6; §4 Loop detection; §6 Local workers; G204, ruled for the owner in 5a's test review 1). The rig is
+// test/esa/backend-rig.ts; the gate is the real PolicyGate (SpyGate) behind EsaBackend's policy hook.
+//
+// ESA's stop with handoff 'model' and its relay ask the worker to write its note to <ESA state>/jobs/<job>/handoff.md
+// (job.js paths().handoff, stopPrompt), outside the worktree and the artifact dir, so the gate's write rule denied it
+// and a 'model' handoff never carried the worker's own note (G204, verified by the reviewer).
+//
+// Seam: none beyond replace.test.ts's (esaJobDir from src/esa/handoff-file.ts names the dir). How the gate learns the
+// job's file (a CallContext field the backend fills from the job id, say) is the implementer's.
+//
+// Rules pinned here:
+//   W1 write and edit of exactly esaJobDir(paths.esaState, <the calling job>)/handoff.md are allowed for that job's
+//      attempt, with no ask; nothing else under the ESA state dir is: the job's job.json, handoff-final.md and session
+//      files, a handoff.md anywhere else under the state dir, and another job's handoff file (another live attempt's,
+//      also when named through `..`) stay denied.
+//
+// Left open: reads under the ESA state dir (still the read rule's: denied); a symlink planted at handoff.md (the job dir
+// is ESA's and not bound into the sandbox; the gate's realpath check applies as for any write).
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { esaJobDir } from '../../src/esa/handoff-file.ts';
+import { FILE, launchTests, rig, settle } from './backend-rig.ts';
+
+const denied = (v: unknown): boolean => typeof v === 'object' && v !== null && (v as { deny?: unknown }).deny === true;
+
+describe('the job\'s own handoff file (W1)', () => {
+  it('write and edit of the calling job\'s handoff.md are allowed; nothing else under the ESA state dir', async () => {
+    const r = rig();
+    const other = await launchTests(r);
+    const l = await launchTests(r);
+    for (const j of [l.job, other.job]) fs.mkdirSync(path.join(esaJobDir(r.p.esaState, j), 'sessions', '1'), { recursive: true });
+    const own = path.join(esaJobDir(r.p.esaState, l.job), 'handoff.md');
+
+    assert.equal(await r.esa.run(l.job, 'write', { path: own, content: '# Handoff\nThe empty-input test is written.\n' }), 'allow');
+    fs.writeFileSync(own, '# Handoff\nThe empty-input test is written.\n');
+    assert.equal(await r.esa.run(l.job, 'edit', { path: own, oldText: 'written', newText: 'written and passing' }), 'allow');
+    await settle();
+    assert.equal(r.h.store.asks.pending().length, 0, 'no ask');
+
+    const dir = esaJobDir(r.p.esaState, l.job);
+    const refused = [
+      path.join(dir, 'job.json'), path.join(dir, 'handoff-final.md'), path.join(dir, 'sessions', '1', 's.jsonl'),
+      path.join(r.p.esaState, 'handoff.md'), path.join(dir, 'sessions', 'handoff.md'),
+      path.join(esaJobDir(r.p.esaState, other.job), 'handoff.md'),
+      path.join(esaJobDir(r.p.esaState, other.job), '..', l.job, 'sessions', '..', '..', other.job, 'handoff.md'),
+    ];
+    for (const p of refused) {
+      assert.ok(denied(await r.esa.run(l.job, 'write', { path: p, content: 'x' })), `write denied: ${p}`);
+      assert.ok(denied(await r.esa.run(l.job, 'edit', { path: p, oldText: 'a', newText: 'b' })), `edit denied: ${p}`);
+      assert.equal(await r.esa.run(l.job, 'read', { path: FILE }), 'allow', 'harness: a good call resets the error streak');
+    }
+    assert.equal(r.h.store.attempts.get(l.attemptId)?.state, 'running', 'harness: the denies came from the rule, not a stale attempt');
+    // The other attempt's job may write its own file, not this one's.
+    assert.equal(await r.esa.run(other.job, 'write', { path: path.join(esaJobDir(r.p.esaState, other.job), 'handoff.md'), content: 'x' }), 'allow');
+    assert.ok(denied(await r.esa.run(other.job, 'write', { path: own, content: 'x' })), 'another job\'s handoff file');
+  });
+});
