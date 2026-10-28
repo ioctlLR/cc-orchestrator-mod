@@ -25,6 +25,10 @@
 //   only a missing (undefined) input is refused.
 //   fleet_status takes no argument: DESIGN §10 gives it none and fleetd's `status` is strict({}).
 //   STEP-4-PLAN §2.3's `root?` is stale and is not built.
+//   fleet_result.artifact (STEP-2-PLAN 8c; G57) is optional and mirrors fleetd's `result` schema
+//   (fleetd/src/socket/handlers/result.ts: z.string().min(1).max(4096)): `{ type: 'string',
+//   minLength: 1, maxLength: 4096 }`, a JS string length as zod counts it. Not ports/artifacts.ts's
+//   ARTIFACT_NAME: a spill is indexed by its file's basename (`out-7.txt`), which that rule refuses.
 // Not pinned here: descriptions (4c, 4g), the mapping onto fleetd calls (4c), parcel caps (fleetd).
 
 import { test } from 'node:test';
@@ -39,7 +43,7 @@ const SHAPE: Record<string, { props: string[]; required: string[] }> = {
     required: ['input'],
   },
   fleet_status: { props: [], required: [] },
-  fleet_result: { props: ['task'], required: ['task'] },
+  fleet_result: { props: ['task', 'artifact'], required: ['task'] },
   fleet_answer: { props: ['question', 'text'], required: ['question', 'text'] },
   fleet_cancel: { props: ['id'], required: ['id'] },
   fleet_retry: { props: ['id'], required: ['id'] },
@@ -152,6 +156,20 @@ test('id fields are positive integers and required where the tool needs them', (
   assert.match(validateToolInput('fleet_cancel', {}) ?? '', /id/);
   assert.match(validateToolInput('fleet_answer', { question: 2 }) ?? '', /text/);
   assert.match(validateToolInput('fleet_answer', { question: 2, text: '' }) ?? '', /text/);
+});
+
+test('fleet_result.artifact: optional, a string of 1 to 4096 characters as fleetd\'s result takes it', () => {
+  const p = TOOL_SCHEMAS.fleet_result!.properties.artifact;
+  assert.ok(p, 'fleet_result has an artifact property');
+  assert.deepEqual([p.type, p.minLength, p.maxLength], ['string', 1, 4096]);
+  assert.equal(validateToolInput('fleet_result', { task: 3 }), null);
+  for (const name of ['x', 'fact-sheet', 'items[]', 'out-7.txt', 'x'.repeat(4096)]) {
+    assert.equal(validateToolInput('fleet_result', { task: 3, artifact: name }), null, name.slice(0, 20));
+  }
+  for (const bad of ['', 3, null, ['fact-sheet'], { name: 'x' }, 'x'.repeat(4097)]) {
+    assert.match(validateToolInput('fleet_result', { task: 3, artifact: bad }) ?? '', /artifact/, JSON.stringify(bad).slice(0, 20));
+  }
+  assert.match(validateToolInput('fleet_result', { task: 0, artifact: 'x' }) ?? '', /task/);
 });
 
 test('unknown keys, non-objects and unknown tools are refused', () => {

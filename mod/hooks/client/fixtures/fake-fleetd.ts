@@ -37,14 +37,17 @@ export const PROTOCOL_MESSAGE = 'fleetd speaks protocol 2, this client 1: update
 // server.ts's built-ins (attach, detach, and poll_wakes from handlers/wakes.ts) then
 // handlers/index.ts's buildCalls, in that order. test/mod-lib/fake-fleetd-sync.test.ts checks all
 // three. Checked 2026-10-20: F1-F4 are built. F3's four parcel calls (send, list, read, import)
-// left LATER_CALLS but are unwired until main.ts registers them (after 2a), so until then fleetd
-// and this fake answer them 404 "no such call".
+// left LATER_CALLS; main.ts registers them beside buildCalls, but this fake leaves them unknown
+// (404 "no such call") and the parcel tests answer them explicitly. Checked 2026-10-28: 8c's
+// result, guide and gc left LATER_CALLS and main.ts registers them beside buildCalls; they come
+// last here, with the default answer `{}`.
 export const BUILT_CALLS = [
   'attach', 'detach', 'poll_wakes',
   'status', 'endpoints', 'create_task', 'cancel', 'retry', 'answer', 'approve', 'deny', 'grants', 'revoke', 'unseen',
+  'result', 'guide', 'gc',
 ] as const
 export const LATER_CALLS: Readonly<Record<string, number>> = {
-  result: 2, guide: 2, gc: 2, pause: 2, resume: 2, stop: 2, token: 2,
+  pause: 2, resume: 2, stop: 2, token: 2,
 }
 
 /** fleetd's ff_done outcomes (src/store/wakes.ts FF_OUTCOMES; the sync test checks the copy). */
