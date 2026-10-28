@@ -268,6 +268,18 @@ describe('ScriptRunner.run: the line, the env, the report, the outcome', { skip:
     assert.equal((await runner.run(rs(fx, s, 'true'))).ok, true, 'the next run on the root goes');
   });
 
+  it('reportCapBytes: output past the cap kills the group, the report keeps the cap (6a impl review 1)', async () => {
+    const fx = fixture();
+    const s = await newSpec(fx);
+    const t0 = Date.now();
+    const r = await fx.runner({ reportCapBytes: 65_536 }).run(rs(fx, s, 'yes', { timeoutMs: 20_000 }));
+    assert.ok(Date.now() - t0 < 10_000, 'killed for its output, not by the timeout');
+    assert.equal(r.ok, false);
+    assert.equal(r.code, -1);
+    assert.match(r.reason ?? '', /output/);
+    assert.equal(fs.statSync(r.report).size, 65_536);
+  });
+
   it('names reports <name>-<n>.log per task, n from disk, never writing through an entry', async () => {
     const fx = fixture();
     const s = await newSpec(fx);
@@ -330,6 +342,12 @@ const STATUS: Row[] = [
   { name: 'a symlink in place of a tracked file, same bytes behind it', cmd: 'cp b.txt "$T/r"; rm b.txt; ln -s "$T/r" b.txt', ok: false, changes: ['b.txt'] },
   { name: 'lockfileOk matches the path, not the basename', cmd: 'echo "{}" > src/package-lock.json', lockfileOk: ['package-lock.json'], ok: false, changes: ['src/package-lock.json'] },
   { name: 'staged as new (in the index, not HEAD), changed by the run', pre: (_fx, s) => { write(s, 'e.txt', 'theirs\n'); wgit(s, ['add', 'e.txt']); }, cmd: 'echo x >> e.txt', ok: false, changes: ['e.txt'] },
+  // 6a impl review 1: a listed lockfile is excused only as a regular file; sizes bound the hash cost.
+  { name: 'a FIFO in place of a listed lockfile is named', cmd: 'rm package-lock.json; mkfifo package-lock.json', lockfileOk: ['package-lock.json'], ok: false, changes: ['package-lock.json'] },
+  { name: 'a symlink in place of a listed lockfile is named', cmd: 'echo "{}" > "$T/r"; rm package-lock.json; ln -s "$T/r" package-lock.json', lockfileOk: ['package-lock.json'], ok: false, changes: ['package-lock.json'] },
+  { name: 'a tracked file made a 1 TiB sparse file: named, never hashed', cmd: 'truncate -s 1T b.txt', ok: false, changes: ['b.txt'] },
+  { name: 'a 1 TiB sparse tracked file before the run, untouched: not hashed, not a change', pre: (_fx, s) => { fs.truncateSync(path.join(s.rec.worktree, 'b.txt'), 2 ** 40); }, cmd: 'true', ok: true, changes: [] },
+  { name: 'a 1 TiB sparse tracked file before the run, its mode changed: named', pre: (_fx, s) => { fs.truncateSync(path.join(s.rec.worktree, 'b.txt'), 2 ** 40); }, cmd: 'chmod +x b.txt', ok: false, changes: ['b.txt'] },
 ];
 
 describe('the tracked-change check: before/after the command, through git() and envFor (G173)', { skip: SKIP, timeout: 120_000 }, () => {
@@ -348,6 +366,26 @@ describe('the tracked-change check: before/after the command, through git() and 
       assert.ok(fx.envFor.includes(s.root));
     });
   }
+
+  it('hashCapBytes: a file over the cap stands by its lstat identity (6a impl review 1, re-review)', async () => {
+    const fx = fixture();
+    const s = await newSpec(fx);
+    const runner = fx.runner({ hashCapBytes: 1 });
+    assert.deepEqual((await runner.run(rs(fx, s, "printf 'c\\n' > b.txt"))).trackedChanges, ['b.txt'], 'a same-size rewrite over the cap is named (ctime)');
+    assert.deepEqual((await runner.run(rs(fx, s, 'true'))).trackedChanges, [], 'untouched over the cap is not');
+    assert.deepEqual((await runner.run(rs(fx, s, 'echo x >> b.txt'))).trackedChanges, ['b.txt'], 'a size change is');
+    assert.deepEqual((await runner.run(rs(fx, s, 'chmod +x c.txt'))).trackedChanges, ['c.txt'], 'a mode change is');
+  });
+
+  it('hashBudgetBytes: files past the budget stand by identity, a same-size rewrite is still named (6a re-review)', async () => {
+    const fx = fixture();
+    const s = await newSpec(fx);
+    const runner = fx.runner({ hashBudgetBytes: 4 }); // under the default per-file cap, past the budget together
+    const r = await runner.run(rs(fx, s, "printf 'x\\n' > b.txt; printf 'y\\n' > c.txt; printf 'z\\n' > src/a.txt"));
+    assert.deepEqual(r.trackedChanges, ['b.txt', 'c.txt', 'src/a.txt']);
+    assert.deepEqual((await runner.run(rs(fx, s, 'true'))).trackedChanges, [], 'nothing untouched is named');
+    assert.deepEqual((await runner.run(rs(fx, s, 'echo "{}" > package-lock.json', { lockfileOk: ['package-lock.json'] }))).trackedChanges, [], 'a listed lockfile is hashed whatever the budget');
+  });
 
   it("never reads the worktree's .git file: a run that points it at a decoy is checked on the record", async () => {
     const fx = fixture();
@@ -437,6 +475,22 @@ describe('the per-worktree mutex', { skip: SKIP, timeout: 60_000 }, () => {
     release();
     assert.equal((await held).ok, true);
     assert.equal((await outside).ok, true);
+  });
+
+  it('a run started by a timer set inside exclusive, after fn settled, waits its turn (6a impl review 1)', async () => {
+    const fx = fixture();
+    const s = await newSpec(fx);
+    const runner = fx.runner();
+    let late: Promise<unknown> | undefined;
+    await runner.exclusive(s.root, async () => { setTimeout(() => { late = runner.run(rs(fx, s, 'true')); }, 100); });
+    let release!: () => void;
+    const holder = runner.exclusive(s.root, () => new Promise<void>((r) => { release = r; }));
+    assert.ok(await until(() => late !== undefined, 5000));
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(records(fx).length, 0, 'the late run did not skip the mutex on the dead frame');
+    release();
+    await holder;
+    assert.equal(((await late) as { ok: boolean }).ok, true);
   });
 
   it('a rejected run, a failed spawn and a throwing exclusive fn each release the root', async () => {
