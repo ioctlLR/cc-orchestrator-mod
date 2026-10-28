@@ -31,8 +31,20 @@
 //     the two distinct, non-empty markers that fence sender content (parcel_read, parcel_list);
 //     neither contains the other. They appear in an answer only as fences: the warning and every
 //     other line of the mod's own must not spell them.
-//   Every answer, success or refusal, is `{ result: <plain text> }` (no `{ deny }`, never a stack;
-//   the same rule as 4c's tools, G106).
+//   A success is answered `{ result: <plain text> }`, a failure `{ deny: <plain text> }` (never a
+//   stack): the owner's G106 ruling of 2026-10-23 ("A fleet tool's failure is an error (`{ deny }`)
+//   with the plain reason and whether a retry would help, worded so it can't be read as
+//   orchestrator mode's denial") covers these tools too (G150, the orchestrator's reading). The
+//   failures, as in tools.test.ts's kinds (a)–(i): invalid input (T3), no socket and unreachable
+//   (T4), every fleetd refusal (U1's, S6's 413/400, R1's 403/404, I1's 409/400, P1's 404), and every
+//   send refused in the mod (S4, S5: a ref refused, a read refused, git or mktemp failing). Every
+//   other answer is a success, a good envelope lacking a field included (U1's `unseen` with no
+//   `items`; parcel_send with no parcel id), as tools.ts's "no root id" is.
+//   W1/W2 as in tools.test.ts: a failure's text holds a retry stance ("retry"/"retrying"/"again")
+//   and none of mode.ts's wording (DELEGATED, "orchestrator", "delegat", "does not run"); here W1
+//   is checked on the whole text (fleetd's messages in these tests hold no such word). Its clear
+//   cases point one way: unreachable (T4) says a retry may help; no socket (T4) and invalid input
+//   (T3) say it will not (the patterns are tools.test.ts's).
 //
 // Pins:
 //  T1  the five tools are registered at session.start, isDeferred false, inputSchema deep-equal to
@@ -100,6 +112,15 @@ import { fakeFleetd, recordState, ok, err, type FakeFleetd, type StateLog } from
 import { UNCONFIGURED_MESSAGE } from './socket.ts'
 import { TOOL_SCHEMAS, validateToolInput } from '../lib/schemas.ts'
 import { DATA_CLOSE, DATA_OPEN, registerParcels, startParcels } from './parcels.ts'
+import { DELEGATED } from './mode.ts'
+
+/** W1 (G106): a retry stance ("retry", "retrying", "again"; `fleet_retry` does not count). */
+const RETRY_STANCE = /\bretry(ing)?\b|\bagain\b/i
+/** W1's two clear stances: a retry may help (unreachable), or will not (unconfigured, invalid arguments). */
+const RETRY_MAY_HELP = /\bretry(ing)? (may|might|could) help\b|\btry again\b/i
+const RETRY_WONT_HELP = /(not|n't) help|\buntil\b/i
+/** W2: orchestrator mode's distinctive wording (mode.ts's denial and DELEGATED). */
+const MODE_WORDS: readonly RegExp[] = [/orchestrator/i, /delegat/i, /does not run/i, /this chat (does not|may not|cannot)/i]
 
 const SOCK = '/home/fleet/.cache/fleet/fleetd.sock'
 const CWD = '/home/owner/src/proj'
@@ -126,8 +147,10 @@ type World = {
   /** How $.process.run answers; the default is `defaultRun`. */
   onRun: (argv: readonly string[]) => RunAnswer
   start: () => Promise<unknown>
-  /** Calls `mcp__fleet__<name>` and returns its `{ result }` text (asserting it is text). */
+  /** Calls `mcp__fleet__<name>` and returns its `{ result }` text (asserting a success). */
   tool: (name: string, input?: Record<string, unknown>) => Promise<string>
+  /** Calls `mcp__fleet__<name>` and returns its `{ deny }` text (asserting a failure, W1, W2). */
+  fail: (name: string, input?: Record<string, unknown>) => Promise<string>
 }
 
 function world($: Engine, on: On, reply: Parameters<typeof fakeFleetd>[1] = { project: 'proj', project_target: 'main' }): World {
@@ -202,9 +225,20 @@ function world($: Engine, on: On, reply: Parameters<typeof fakeFleetd>[1] = { pr
     tool: async (name: string, input: Record<string, unknown> = {}) => {
       state.commit()
       const r = await $.tool.call({ tool: `mcp__fleet__${name}`, ...input } as never) as { result?: unknown; deny?: unknown }
-      expect(r.deny).toBeUndefined()
+      expect(r.deny, `the tool answered { deny }: ${String(r.deny)}`).toBeUndefined()
       expect(typeof r.result).toBe('string')
       return r.result as string
+    },
+    fail: async (name: string, input: Record<string, unknown> = {}) => {
+      state.commit()
+      const r = await $.tool.call({ tool: `mcp__fleet__${name}`, ...input } as never) as { result?: unknown; deny?: unknown }
+      expect(r.result, `the failure was answered { result }: ${JSON.stringify(r.result)}`).toBeUndefined()
+      expect(typeof r.deny).toBe('string')
+      const text = r.deny as string
+      expect(text, 'W1: says whether a retry would help').toMatch(RETRY_STANCE)
+      expect(text).not.toContain(DELEGATED)
+      for (const m of MODE_WORDS) expect(text, 'W2: not worded as orchestrator mode’s denial').not.toMatch(m)
+      return text
     },
   })
   return w
@@ -309,10 +343,11 @@ describe('input validation (T3)', () => {
       await w.start()
       w.files.set('/home/owner/a.txt', 'YQ==')
       const n = w.fleetd.requests.length
-      const text = await w.tool(name, input)
+      const text = await w.fail(name, input)
       const msg = validateToolInput(name, input)
       expect(msg).not.toBeNull()
       expect(text).toContain(msg!)
+      expect(text, 'W1: a retry will not help').toMatch(RETRY_WONT_HELP)
       expect(w.fleetd.requests.slice(n)).toEqual([])
       expect(w.runs).toEqual([])
       expect(w.reads).toEqual([])
@@ -333,8 +368,9 @@ describe('connection problems (T4)', () => {
       fleet_parcel_import: { parcel: 3 },
     }
     for (const name of TOOLS) {
-      const text = await w.tool(name, inputs[name])
+      const text = await w.fail(name, inputs[name])
       expect(text).toContain(UNCONFIGURED_MESSAGE)
+      expect(text.split(UNCONFIGURED_MESSAGE).join(' '), 'W1: a retry will not help').toMatch(RETRY_WONT_HELP)
     }
     expect(w.fleetd.requests).toEqual([])
     expect(w.runs).toEqual([])
@@ -349,7 +385,11 @@ describe('connection problems (T4)', () => {
       fleet_unseen: {}, fleet_parcel_send: { note: 'look' }, fleet_parcel_list: {},
       fleet_parcel_read: { parcel: 3 }, fleet_parcel_import: { parcel: 3 },
     }
-    for (const name of TOOLS) expect(await w.tool(name, inputs[name])).toContain(`fleetd is not reachable at ${SOCK}`)
+    for (const name of TOOLS) {
+      const text = await w.fail(name, inputs[name])
+      expect(text).toContain(`fleetd is not reachable at ${SOCK}`)
+      expect(text.split(`fleetd is not reachable at ${SOCK}`).join(' '), 'W1: a retry may help').toMatch(RETRY_MAY_HELP)
+    }
   })
 })
 
@@ -419,7 +459,7 @@ describe('fleet_unseen (U1, T5)', () => {
     const w = world($, on)
     await w.start()
     w.fleetd.answer('unseen', err('internal', 'the store is locked'))
-    expect(await w.tool('fleet_unseen')).toContain('the store is locked')
+    expect(await w.fail('fleet_unseen')).toContain('the store is locked')
   })
 })
 
@@ -486,7 +526,7 @@ describe('fleet_parcel_send: the body (S1, S2, S6)', () => {
     await w.start()
     w.files.set('/home/owner/big.iso', 'AAAA')
     w.fleetd.answer('parcel_send', err('too_large', 'a parcel item is at most 52428800 bytes'))
-    const text = await w.tool('fleet_parcel_send', { note: 'n', files: ['/home/owner/big.iso'] })
+    const text = await w.fail('fleet_parcel_send', { note: 'n', files: ['/home/owner/big.iso'] })
     expect(text).toContain('a parcel item is at most 52428800 bytes')
     expect(w.fleetd.of('parcel_send')).toHaveLength(1)
   })
@@ -495,7 +535,7 @@ describe('fleet_parcel_send: the body (S1, S2, S6)', () => {
     const w = world($, on)
     await w.start()
     w.fleetd.answer('parcel_send', err('bad_request', 'a parcel cannot be sent to its sender (owner)'))
-    expect(await w.tool('fleet_parcel_send', { to: 'me', note: 'n' })).toContain('a parcel cannot be sent to its sender (owner)')
+    expect(await w.fail('fleet_parcel_send', { to: 'me', note: 'n' })).toContain('a parcel cannot be sent to its sender (owner)')
   })
 })
 
@@ -580,7 +620,7 @@ describe('fleet_parcel_send: refused before any process (S4, G122)', () => {
       const w = world($, on)
       await w.start()
       w.fleetd.answer('parcel_send', ok({ parcel: 30 }))
-      const text = await w.tool('fleet_parcel_send', { note: 'n', git })
+      const text = await w.fail('fleet_parcel_send', { note: 'n', git })
       expect(text.trim()).not.toBe('')
       expect(w.runs).toEqual([])
       expect(w.reads).toEqual([])
@@ -597,7 +637,7 @@ describe('fleet_parcel_send: nothing is sent unless every item was made (S5)', (
     await w.start()
     w.files.set('/home/owner/a.txt', 'YQ==')
     w.fleetd.answer('parcel_send', ok({ parcel: 40 }))
-    const text = await w.tool('fleet_parcel_send', { note: 'n', files: ['/home/owner/a.txt', '/home/owner/missing.txt'] })
+    const text = await w.fail('fleet_parcel_send', { note: 'n', files: ['/home/owner/a.txt', '/home/owner/missing.txt'] })
     expect(text).toContain('/home/owner/missing.txt')
     expect(w.fleetd.of('parcel_send')).toEqual([])
   })
@@ -606,7 +646,7 @@ describe('fleet_parcel_send: nothing is sent unless every item was made (S5)', (
     const w = world($, on)
     await w.start()
     w.fleetd.answer('parcel_send', ok({ parcel: 41 }))
-    const text = await w.tool('fleet_parcel_send', { note: 'n', files: ['/home/owner/gone.bin'], git: { repo: REPO, ref: 'main' } })
+    const text = await w.fail('fleet_parcel_send', { note: 'n', files: ['/home/owner/gone.bin'], git: { repo: REPO, ref: 'main' } })
     expect(text).toContain('/home/owner/gone.bin')
     expect(w.fleetd.of('parcel_send')).toEqual([])
     const made = w.runs.some(r => r.argv[0] === 'mktemp')
@@ -621,7 +661,7 @@ describe('fleet_parcel_send: nothing is sent unless every item was made (S5)', (
     w.onRun = argv => argv[0] === 'mktemp' ? { exitCode: 0, stdout: `${TMP}\n` }
       : argv[0] === 'git' ? { exitCode: 128, stderr: "fatal: ambiguous argument 'refs/heads/nope': unknown revision or path not in the working tree.\nUse '--' to separate paths from revisions\n" }
         : { exitCode: 0 }
-    const text = await w.tool('fleet_parcel_send', { note: 'n', git: { repo: REPO, ref: 'nope' } })
+    const text = await w.fail('fleet_parcel_send', { note: 'n', git: { repo: REPO, ref: 'nope' } })
     expect(text).toContain("fatal: ambiguous argument 'refs/heads/nope'")
     expect(text).not.toContain("Use '--' to separate") // the header pins stderr's first line only
     expect(w.fleetd.of('parcel_send')).toEqual([])
@@ -634,7 +674,7 @@ describe('fleet_parcel_send: nothing is sent unless every item was made (S5)', (
     await w.start()
     w.fleetd.answer('parcel_send', ok({ parcel: 43 }))
     w.onRun = argv => argv[0] === 'mktemp' ? { exitCode: 0, stdout: `${TMP}\n` } : argv[0] === 'git' ? 'reject' : { exitCode: 0 }
-    const text = await w.tool('fleet_parcel_send', { note: 'n', git: { repo: REPO, ref: 'main' } })
+    const text = await w.fail('fleet_parcel_send', { note: 'n', git: { repo: REPO, ref: 'main' } })
     expect(text.trim()).not.toBe('')
     expect(w.fleetd.of('parcel_send')).toEqual([])
     expect(w.runs.filter(r => r.argv[0] === 'rm').map(r => r.argv)).toEqual([['rm', '-rf', '--', TMP]])
@@ -651,7 +691,7 @@ describe('fleet_parcel_send: nothing is sent unless every item was made (S5)', (
       await w.start()
       w.fleetd.answer('parcel_send', ok({ parcel: 44 }))
       w.onRun = argv => argv[0] === 'mktemp' ? answer : { exitCode: 0 }
-      const text = await w.tool('fleet_parcel_send', { note: 'n', git: { repo: REPO, ref: 'main' } })
+      const text = await w.fail('fleet_parcel_send', { note: 'n', git: { repo: REPO, ref: 'main' } })
       expect(text.trim()).not.toBe('')
       expect(w.runs.map(r => r.argv[0])).toEqual(['mktemp'])
       expect(w.fleetd.of('parcel_send')).toEqual([])
@@ -776,8 +816,8 @@ describe('fleet_parcel_read: data, not instructions (R1, R2)', () => {
     const w = world($, on)
     await w.start()
     w.fleetd.queue('parcel_read', err('forbidden_peer', 'parcel 9 belongs to another account'), err('not_found', 'parcel 99'))
-    expect(await w.tool('fleet_parcel_read', { parcel: 9 })).toContain('parcel 9 belongs to another account')
-    expect(await w.tool('fleet_parcel_read', { parcel: 99 })).toContain('parcel 99')
+    expect(await w.fail('fleet_parcel_read', { parcel: 9 })).toContain('parcel 9 belongs to another account')
+    expect(await w.fail('fleet_parcel_read', { parcel: 99 })).toContain('parcel 99')
   })
 })
 
@@ -806,10 +846,10 @@ describe('fleet_parcel_import (I1)', () => {
     w.fleetd.queue('parcel_import',
       err('conflict', 'parcel 3 is already imported'),
       err('bad_request', 'project: none given and this chat maps to no project'))
-    const a = await w.tool('fleet_parcel_import', { parcel: 3 })
+    const a = await w.fail('fleet_parcel_import', { parcel: 3 })
     expect(a).toContain('parcel 3 is already imported')
     expect(a).not.toContain('parcel/3')
-    expect(await w.tool('fleet_parcel_import', { parcel: 3 })).toContain('project: none given and this chat maps to no project')
+    expect(await w.fail('fleet_parcel_import', { parcel: 3 })).toContain('project: none given and this chat maps to no project')
     expect(w.fleetd.of('parcel_import')).toHaveLength(2)
   })
 })
@@ -819,9 +859,9 @@ describe('unwired parcel calls (P1)', () => {
     const w = world($, on)
     await w.start()
     for (const call of ['parcel_send', 'parcel_list', 'parcel_read', 'parcel_import']) w.fleetd.answer(call, err('not_found', 'no such call'))
-    expect(await w.tool('fleet_parcel_list')).toContain('no such call')
-    expect(await w.tool('fleet_parcel_read', { parcel: 1 })).toContain('no such call')
-    expect(await w.tool('fleet_parcel_import', { parcel: 1 })).toContain('no such call')
-    expect(await w.tool('fleet_parcel_send', { note: 'n' })).toContain('no such call')
+    expect(await w.fail('fleet_parcel_list')).toContain('no such call')
+    expect(await w.fail('fleet_parcel_read', { parcel: 1 })).toContain('no such call')
+    expect(await w.fail('fleet_parcel_import', { parcel: 1 })).toContain('no such call')
+    expect(await w.fail('fleet_parcel_send', { note: 'n' })).toContain('no such call')
   })
 })

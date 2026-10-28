@@ -1,8 +1,9 @@
 // 4e (STEP-4-PLAN §3): wakes, digests and compaction, driven through the engine: the poll timer
 // (4b's, attach.ts) carries this part's `ack` in poll_wakes' body; the digest wakes of a good reply
 // become one $.prompt.submit turn (L1's formatDigestTurn); their ids are acked once the submit
-// resolves; a draft in the prompt box defers the turn; session.compact keeps the fleet's facts and
-// a fresh status summary follows the compaction. fleetd is the fake in ./fixtures/fake-fleetd.ts,
+// resolves; a draft in the prompt box changes nothing (G142: the turn starts at once and the draft
+// stays as typed); session.compact keeps the fleet's facts and a fresh status summary follows the
+// compaction. fleetd is the fake in ./fixtures/fake-fleetd.ts,
 // whose poll_wakes is F1's (fleetd/src/socket/handlers/wakes.ts, src/wakes/queue.ts): a strict body
 // (a copy of the schema, checked against fleetd's by test/mod-lib/fake-fleetd-sync.test.ts), acks
 // applied first, every unacked wake resent poll after poll, `ff_requests` beside the wakes (G88).
@@ -11,8 +12,10 @@
 // gets one batched digest turn via $.prompt.submit per wake"; "Chat compaction": instructions to
 // keep open task ids, pending asks and the project list, and a fresh fleet summary after it), §9
 // (an issue chat's news comes over its session socket; $.prompt.submit "would put fleetd's words in
-// the person's mouth"), §11 channel 1; STEP-4-PLAN §2.1, §3 4e; G66 (draft deferral, 30 min toast),
-// G67 (at least once: ack after the submit resolves, no second delivery), G72 (summary turn after
+// the person's mouth"), §11 channel 1; STEP-4-PLAN §2.1, §3 4e; G66 (draft deferral, 30 min toast;
+// overruled by the owner's G142 ruling, 2026-10-23: "Send digests at once, even over a draft (the
+// draft is never touched)", resting on SPIKE §9: a submit over a draft starts its turn at once and
+// leaves the draft in the box, unsent), G67 (at least once: ack after the submit resolves, no second delivery), G72 (summary turn after
 // compaction), G87 (overflow waits, unacked, for the next turn), G88 (ff is not a wake), G100
 // (a deferred wake is not kept for fleet_unseen), G102 (digests never go to issue chats), G103
 // (the issue-chat fallback is 5a's, a third reply key); BUILD-STATUS "For 4e/4f (F1 review)";
@@ -37,13 +40,17 @@
 //     export async function wakesOnReply($: EngineInterface, options: FleetOptions, data: Record<string, unknown>): Promise<void>
 //       // reads data.wakes; returns promptly: it starts the submit and never awaits it (Q3)
 //     export function registerWakes(on: On, options: FleetOptions): void      // the session.compact hook
-//     export const DEFER_TOAST_MS: number                                     // 30 * 60_000 (G66)
+//     (DEFER_TOAST_MS, G66's 30 min, is no longer part of the seam since G142: nothing here imports
+//     it, so the implementer may delete it.)
 //     export const COMPACT_INSTRUCTIONS: string                               // what session.compact adds (§7)
 //   $.state (mod/types/index.d.ts; amends STEP-4-PLAN §2.1, whose `lastDelivered` is a high-water mark
 //   that loses a rerouted wake, see Q7; proposed G114):
 //     fleet.wakes: { submitted: number[]; deferred: number }
 //       submitted: ids whose turn entered (submit resolved) and whose ack fleetd has not yet answered
-//       200; deferred: how many digest wakes a draft is holding back now (G66's count).
+//       200; deferred: G66's count of wakes a draft held back. Since G142 nothing is held back, so
+//       it is 0 in every write (D2). The field stays only so mod/types and register.test.ts need
+//       no change in this round; it is dead, and G149 proposes dropping it (the band of step 6
+//       has nothing to show from it).
 //     fleet.status: { running, queued, asks, unseen } written from `status` after a compaction.
 //
 // Pins:
@@ -73,13 +80,17 @@
 //      does not know (5a's, G103) changes nothing.
 //  Q11 a poll that is not answered well (a refused fetch, an error) delivers nothing.
 //  I1  an issue chat (userConfig.issue set) never submits a digest (G102; DESIGN §9).
-//  Resting on G66 (until the $.prompt.submit step-0 check is recorded in SPIKE.md; revisit then):
-//  G1  a draft in the box ($.prompt.read().text non-empty) defers the submit: no submit, no ack,
-//      wakes.deferred = the wakes held back; the box is read again at later polls, and the first poll
-//      after it empties submits them (deferred back to 0).
-//  G2  after DEFER_TOAST_MS (30 min) of deferral, one $.ui.toast (one line), not one per poll; the
-//      wakes stay unacked (fleetd keeps resending them; G100: not "kept for fleet_unseen"), and are
-//      submitted once the draft is gone.
+//  A draft in the box (G142, the owner's ruling of 2026-10-23, replacing G66's deferral; SPIKE §9):
+//  D1  with a draft in the box ($.prompt.read().text non-empty) a good reply's digest wakes are
+//      submitted at that reply's poll, exactly as with an empty box: one submit, L1's text of the
+//      wakes alone (no draft text in it), acked at the next poll. The draft is never touched: no
+//      $.prompt.fill (the one call that writes the box) reaches the engine, and the box still
+//      holds the draft afterwards.
+//  D2  nothing is held back: every fleet.wakes write has `deferred` 0 or none, and no toast is raised
+//      however long the draft sits (a draft held 35 min with news arriving through it).
+//  D3  the one-submit-in-flight rule (Q3) holds over a draft as without one: while a submit is
+//      out, a newer wake waits; once it resolves, the newer wake goes at the next poll though the
+//      draft is still there.
 //  Compaction (DESIGN §7; G72):
 //  K1  a compaction of the main conversation (no agentId) is told COMPACT_INSTRUCTIONS, after the
 //      person's own `/compact` text when there is one (appended, never replacing it).
@@ -97,8 +108,9 @@
 //      only once the session is idle, so a hook that awaited it would hang the compaction).
 //
 // Not pinned: the toast's wording; whether a quiet reply writes $.state; the summary turn's wording
-// beyond its counts, and what it says when `status` fails; a summary over a typed draft (G66 is
-// about digests); the poll at session start (P1 allows one); issue-chat acks; the order of acks.
+// beyond its counts, and what it says when `status` fails; a summary over a typed draft (it is
+// submitted at once like any plugin turn; nothing here reads the box for it); whether wakes.ts
+// reads the box at all (it no longer needs to; reading is harmless); the poll at session start (P1 allows one); issue-chat acks; the order of acks.
 import { test, expect, describe, mock, type Engine } from 'claude-code/testing'
 import type { On, PromptSubmitInput, SessionCompactInput, SessionCompactResult, SessionMessage } from 'claude-code'
 import {
@@ -108,7 +120,7 @@ import {
 import { formatDigestTurn, type Wake } from '../lib/digest.ts'
 import type { EngineInterface } from 'claude-code'
 import type { FleetOptions } from '../options.ts'
-import { wakesBody, wakesOnReply, registerWakes, DEFER_TOAST_MS, COMPACT_INSTRUCTIONS } from './wakes.ts'
+import { wakesBody, wakesOnReply, registerWakes, COMPACT_INSTRUCTIONS } from './wakes.ts'
 
 // Type-level pins (tsc -p mod): L1's Wake is the digest shape only (G88), and the part's two
 // functions have the poll's signatures.
@@ -135,8 +147,10 @@ type World = {
   /** Every prompt.submit that reached the bottom, in order. */
   submits: PromptSubmitInput[]
   toasts: string[]
-  /** How many times $.prompt.read was answered. */
-  reads: () => number
+  /** Every prompt.fill that reached the bottom (a write to the person's box). */
+  fills: unknown[]
+  /** What the prompt box holds now (a fill would change it). */
+  box: () => string
   /** What the prompt box holds from now on. */
   setDraft: (text: string) => void
   /** Holds every submit (the session is busy) until the returned release is called. */
@@ -162,7 +176,7 @@ function world($: Engine, on: On, reload: Reload = {}): World {
   const submits: PromptSubmitInput[] = []
   const toasts: string[] = []
   let draft = ''
-  let reads = 0
+  const fills: unknown[] = []
   let held: Promise<void> | undefined
   let drop = false
   const compacts: SessionCompactInput[] = []
@@ -174,9 +188,16 @@ function world($: Engine, on: On, reload: Reload = {}): World {
   on('ui.status', () => ({ value: undefined }) as never)
   on('ui.log', () => ({ value: undefined }) as never)
   on('ui.toast', ($, e) => { toasts.push(e.text); return { value: undefined } as never })
+  on('ui.invalidate', () => ({ value: undefined }) as never)
   on('tool.register', () => ({ value: undefined }) as never)
   on('command.register', () => ({ value: undefined }) as never)
-  on('prompt.read', () => { reads++; return { value: { text: draft, cursor: draft.length } } as never })
+  on('prompt.read', () => ({ value: { text: draft, cursor: draft.length } }) as never)
+  on('prompt.fill', ($, e) => {
+    fills.push(e)
+    const f = e as { text: string; mode?: string }
+    draft = f.mode === 'append' || f.mode === 'insert' ? draft + f.text : f.text
+    return { value: { isFilled: true } } as never
+  })
   on('prompt.submit', async ($, e) => {
     submits.push(e)
     if (held !== undefined) await held
@@ -189,8 +210,8 @@ function world($: Engine, on: On, reload: Reload = {}): World {
   on('session.end', ($, e) => ({ sessionId: e.sessionId }))
   const fleetd = fakeFleetd(on, { poll_interval_ms: INTERVAL, project: 'proj', project_target: 'main' }, reload.live)
   return {
-    fleetd, state, submits, toasts,
-    reads: () => reads,
+    fleetd, state, submits, toasts, fills,
+    box: () => draft,
     setDraft: t => { draft = t },
     hold: () => {
       let release!: () => void
@@ -232,7 +253,6 @@ describe('the seam (wakes.ts; the poll parts)', () => {
     expect(typeof BODY_SIGNATURE).toBe('function')
     expect(typeof REPLY_SIGNATURE).toBe('function')
     expect(typeof registerWakes).toBe('function')
-    expect(DEFER_TOAST_MS).toBe(30 * 60_000)
     expect(COMPACT_INSTRUCTIONS).toMatch(/task ids?/i)
     expect(COMPACT_INSTRUCTIONS).toMatch(/asks?/i)
     expect(COMPACT_INSTRUCTIONS).toMatch(/projects?/i)
@@ -525,61 +545,93 @@ describe('an issue chat (I1; G102, DESIGN §9)', () => {
   })
 })
 
-describe('a draft in the box (G1, G2: rest on G66 until the $.prompt.submit step-0 check is recorded)', () => {
-  test('G1: a draft defers the turn: no submit, no ack, deferred counted; the first poll after it empties submits', { options: CHAT }, async ($, on) => {
+describe('a draft in the box changes nothing (D1–D3; G142, SPIKE §9)', () => {
+  const DRAFT = 'half a sentence the person is still typ'
+  /** Every fleet.wakes write so far: D2 holds over all of them, not only the last. */
+  const wakesWrites = (w: World) => w.state.writes.filter(x => x.key === 'wakes').map(x => x.value as { submitted?: unknown; deferred?: unknown })
+
+  test('D1: with a draft in the box the digest is submitted at the first poll, L1’s text alone, and acked at the next', { options: CHAT }, async ($, on) => {
     const w = world($, on)
     await w.start(START)
-    w.setDraft('half a sentence the person is still typ')
+    w.setDraft(DRAFT)
     w.fleetd.pushWake(T1)
     w.fleetd.pushWake(T2)
-    const reads0 = w.reads()
+    await w.advance(INTERVAL)
+    expect(w.submits).toHaveLength(1)
+    expect(w.submits[0]!.text).toBe(turnOf([wakeOf(1, T1), wakeOf(2, T2)]))   // the draft is not folded in
+    expect(w.submits[0]!.text).not.toContain(DRAFT)
+    expect(w.submits[0]!.origin).toMatchObject({ kind: 'plugin', name: 'fleet' })
+    await w.advance(INTERVAL)
+    expect(sorted(w.fleetd.acked)).toEqual([1, 2])
     await w.advance(INTERVAL * 3)
-    expect(w.submits).toEqual([])
-    expect(w.fleetd.acked).toEqual([])
-    for (const p of polls(w)) expect(ackOf(p)).toBeUndefined()
-    expect(w.reads() - reads0).toBeGreaterThanOrEqual(3)   // read again at each poll that had wakes
-    expect(wakesState(w)?.deferred).toBe(2)
+    expect(w.submits).toHaveLength(1)                      // acked: never again
+  })
 
-    w.setDraft('')
+  test('D1: the draft is never touched: no prompt.fill reaches the engine, and the box still holds it', { options: CHAT }, async ($, on) => {
+    const w = world($, on)
+    await w.start(START)
+    w.setDraft(DRAFT)
+    w.fleetd.pushWake(T1)
+    await w.advance(INTERVAL)
+    w.fleetd.pushWake(T2)
+    await w.advance(INTERVAL * 3)
+    expect(w.submits).toHaveLength(2)
+    expect(w.fills).toEqual([])
+    expect(w.box()).toBe(DRAFT)
+  })
+
+  test('D1 control: the same wakes with an empty box give the same one submit at the same poll', { options: CHAT }, async ($, on) => {
+    const w = world($, on)
+    await w.start(START)
+    w.fleetd.pushWake(T1)
+    w.fleetd.pushWake(T2)
     await w.advance(INTERVAL)
     expect(w.submits).toHaveLength(1)
     expect(w.submits[0]!.text).toBe(turnOf([wakeOf(1, T1), wakeOf(2, T2)]))
-    expect(wakesState(w)?.deferred ?? 0).toBe(0)
-    await w.advance(INTERVAL)
-    expect(sorted(w.fleetd.acked)).toEqual([1, 2])
   })
 
-  test('G1 control: the same wakes with an empty box are submitted at the first poll', { options: CHAT }, async ($, on) => {
-    const w = world($, on)
-    await w.start(START)
-    w.fleetd.pushWake(T1)
-    w.fleetd.pushWake(T2)
-    await w.advance(INTERVAL)
-    expect(w.submits).toHaveLength(1)
-    expect(w.reads()).toBeGreaterThanOrEqual(1)            // the box was looked at before submitting
-  })
-
-  test('G2: after 30 min of deferral one toast, not one per poll; the wakes stay unacked and go once the draft is gone', { options: CHAT }, async ($, on) => {
+  test('D2: nothing is held back: every fleet.wakes write has deferred 0, and a 35-minute draft raises no toast', { options: CHAT }, async ($, on) => {
     const w = world($, on)
     await w.start(START)
     w.setDraft('a long draft')
     w.fleetd.pushWake(T1)
-    await w.advance(INTERVAL)                              // the first deferral
-    await w.advance(DEFER_TOAST_MS - 2 * INTERVAL)
-    expect(w.toasts).toEqual([])
-    await w.advance(4 * INTERVAL)
-    expect(w.toasts).toHaveLength(1)
-    expect(w.toasts[0]!.trim()).not.toBe('')
-    expect(w.toasts[0]).not.toContain('\n')
-    await w.advance(15 * 60_000)
-    expect(w.toasts).toHaveLength(1)
-    expect(w.submits).toEqual([])
-    expect(w.fleetd.unacked()).toEqual([1])
-    w.setDraft('')
-    await w.advance(INTERVAL * 2)
+    await w.advance(INTERVAL)
     expect(w.submits).toHaveLength(1)
-    expect(w.submits[0]!.text).toBe(turnOf([wakeOf(1, T1)]))
-    expect(w.fleetd.acked).toEqual([1])
+    // News keeps arriving while the draft sits there, past G66's old 30 minutes.
+    for (let i = 0; i < 7; i++) {
+      w.fleetd.pushWake(`pipeline ${20 + i} (proj): test → done`)
+      await w.advance(5 * 60_000)
+    }
+    expect(w.toasts).toEqual([])
+    expect(w.submits).toHaveLength(8)
+    expect(w.fleetd.unacked()).toEqual([])
+    const writes = wakesWrites(w)
+    expect(writes.length).toBeGreaterThan(0)
+    for (const v of writes) expect(v.deferred ?? 0).toBe(0)   // absent too, so dropping the field (G149) passes
+    expect(w.box()).toBe('a long draft')
+  })
+
+  test('D3: over a draft, one submit is out at a time; the newer wake goes once it resolves, the draft still there', { options: CHAT }, async ($, on) => {
+    const w = world($, on)
+    await w.start(START)
+    w.setDraft(DRAFT)
+    const release = w.hold()
+    w.fleetd.pushWake(T1)
+    await w.advance(INTERVAL)
+    expect(w.submits).toHaveLength(1)
+    w.fleetd.pushWake(T2)
+    await w.advance(INTERVAL * 3)
+    expect(w.submits).toHaveLength(1)                      // wake 2 waits behind the submit still out
+    expect(w.fleetd.acked).toEqual([])
+
+    release()
+    await w.settle()
+    await w.advance(INTERVAL * 3)
+    expect(w.submits).toHaveLength(2)
+    expect(w.submits[1]!.text).toBe(turnOf([wakeOf(2, T2)]))
+    expect(w.fleetd.acked).toEqual([1, 2])
+    expect(w.fills).toEqual([])
+    expect(w.box()).toBe(DRAFT)
   })
 })
 
