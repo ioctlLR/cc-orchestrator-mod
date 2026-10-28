@@ -123,8 +123,8 @@ export type ActingCall = typeof ACTING_CALLS[number];
  * (BUILD-PLAN's order: results, guidance, gc, the scheduler's pause/resume/stop and the token
  * files are step 2; unseen is built, F2). The parcel calls (parcel_send, parcel_list, parcel_read,
  * parcel_import) are built (F3: handlers/parcels.ts, handlers/parcel-import.ts) and left this
- * table, but are not in buildCalls: main.ts registers them once 2a's git runner gives import its
- * real ParcelGit. Until then fleetd answers them 404 "no such call". */
+ * table; they are not in buildCalls: main.ts registers them with 2a's git runner as import's
+ * ParcelGit, beside project_add. */
 export const LATER_CALLS: Readonly<Record<string, number>> = Object.freeze({
   result: 2, guide: 2, gc: 2, pause: 2, resume: 2, stop: 2, token: 2,
 });

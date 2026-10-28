@@ -15,7 +15,8 @@ import { acquireDaemonLock } from './daemon/lock.ts';
 import { Lifecycle } from './daemon/lifecycle.ts';
 import type { ConfigSource } from './config/types.ts';
 import { getentResolver } from './config/users.ts';
-import { ensureGitconfig } from './git/env.ts';
+import { ensureGitconfig, gitEnv } from './git/env.ts';
+import { git } from './git/run.ts';
 import { watchConfig } from './config/watch.ts';
 import { createCitationValidator, type TreeView } from './policy/citations.ts';
 import { PolicyGate } from './policy/gate.ts';
@@ -23,6 +24,8 @@ import { makeEngine } from './router/esa-config.ts';
 import { RouterMonitor } from './router/monitor.ts';
 import { readRouterKey } from './router/router-key.ts';
 import { buildCalls } from './socket/handlers/index.ts';
+import { parcelImportCall } from './socket/handlers/parcel-import.ts';
+import { parcelCalls, type ParcelDeps } from './socket/handlers/parcels.ts';
 import { projectAddCall } from './socket/handlers/project-add.ts';
 import { peerCred } from './socket/peer.ts';
 import { SocketServer } from './socket/server.ts';
@@ -168,9 +171,15 @@ async function main(): Promise<number> {
   lc.register({
     name: 'socket',
     start: async () => {
+      // F3's parcel calls; import runs fleetd's own git (G98's check) in the project's clone.
+      const parcelDeps: ParcelDeps = {
+        store, config, parcelsDir: p.parcels, projectsDir: p.projects,
+        git: { run: (gitDir, a, o) => git(gitEnv(p, { gitDir }), a, o) },
+      };
       const calls = [
         ...buildCalls({ engine, gate, monitor, keyStatus: () => readRouterKey(p.routerKey), store, config, dev: args.dev }),
         projectAddCall({ paths: p, configDir: p.configDir, config }),
+        ...parcelCalls(parcelDeps), parcelImportCall(parcelDeps),
       ];
       server = new SocketServer({
         store, config: source, clock, peerCred, fleetUid, dev: args.dev, calls,

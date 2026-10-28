@@ -268,6 +268,22 @@ describe('fleetd end to end (G5): a dev daemon on a temp state and config dir wi
     for (const c of w.fake.credentials) assert.equal(c.authorization, `Bearer ${KEY}`, `${c.path} carried the key`);
   });
 
+  it('the parcel calls (F3) and project_add (2a) are wired: answered by their handlers, not 404', async () => {
+    assert.ok(attachment, 'attach ran first');
+    const list = await call(w.dirs.socket, 'parcel_list', { attachment, box: 'in' });
+    answers.push(list.text);
+    const d = ok(list, 'parcel_list');
+    assert.ok(Array.isArray(d.parcels), `parcel_list: ${list.text}`);
+    for (const name of ['parcel_send', 'parcel_read', 'parcel_import']) {
+      const r = await call(w.dirs.socket, name, { attachment });
+      answers.push(r.text);
+      assert.equal(r.status, 400, `${name} with no fields is its handler's bad_request: ${r.text}`);
+    }
+    const add = await call(w.dirs.socket, 'project_add', {});
+    answers.push(add.text);
+    assert.equal(add.status, 400, `project_add with no fields is its handler's bad_request: ${add.text}`);
+  });
+
   it('a second start on the same state dir exits 75 and leaves the first daemon serving', async () => {
     const second = start(w);
     const exit = await waitExit(second, READY_MS);
