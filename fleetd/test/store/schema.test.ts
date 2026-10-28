@@ -6,7 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { migrate, SCHEMA_VERSION } from '../../src/store/migrate.ts';
-import { SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4 } from '../../src/store/schema.sql.ts';
+import { SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5 } from '../../src/store/schema.sql.ts';
 import { TASK_STATES } from '../../src/domain.ts';
 
 type Row = Record<string, unknown>;
@@ -71,6 +71,7 @@ const TABLES = [
   'effects',   // STEP-2-PLAN §2.4 (0b, schema version 2)
   'wakes', 'wake_cursors', 'ff_requests',   // STEP-4-PLAN F1 (schema version 3)
   'seen_cursors',   // STEP-4-PLAN F2 (schema version 4)
+  'attempt_ledger',   // STEP-2-PLAN 5b (schema version 6; test/esa/events.test.ts, G210)
 ];
 
 // The Indexes line of §2.3, as (table, columns). Checked without index names.
@@ -86,13 +87,15 @@ const INDEXES: { table: string; cols: string[] }[] = [
   { table: 'attachments', cols: ['account', 'project', 'last_poll_at'] },
   { table: 'issues', cols: ['account', 'state'] },
   { table: 'observations', cols: ['endpoint', 'at'] },
+  { table: 'tool_calls', cols: ['attempt', 'call_id'] },   // 5b (G211)
+  { table: 'attempt_ledger', cols: ['attempt'] },          // 5b (G210)
 ];
 
 describe('store schema migrations (3a)', () => {
   it('migrates a fresh database to the current version, with every table and index', () => {
     const db = freshDb();
     try {
-      assert.equal(SCHEMA_VERSION, 5);   // 0b (STEP-2-PLAN §3): migration 2 adds effects; F1 (STEP-4-PLAN): 3 adds wakes; F2: 4 adds seen_cursors; 2b: 5 adds tasks.git_dir (G154)
+      assert.equal(SCHEMA_VERSION, 6);   // 0b (STEP-2-PLAN §3): migration 2 adds effects; F1 (STEP-4-PLAN): 3 adds wakes; F2: 4 adds seen_cursors; 2b: 5 adds tasks.git_dir (G154); 5b: 6 adds attempt_ledger and tool_calls.call_id (G210, G211)
       assert.equal(pragmaValue(db, 'user_version', 'user_version'), SCHEMA_VERSION);
 
       const present = new Set(tableNames(db));
@@ -140,6 +143,33 @@ describe('store schema migrations (3a)', () => {
       assert.equal(count(db, 'pipelines'), 1);
       db.prepare("UPDATE tasks SET git_dir = '/c/worktrees/1' WHERE id = 1").run();
       assert.equal(one(db, 'SELECT git_dir FROM tasks')?.['git_dir'], '/c/worktrees/1');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('takes a version 5 database with rows to version 6: tool_calls gain call_id (NULL), attempt_ledger empty, the rows kept (5b)', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec('PRAGMA foreign_keys = ON;');
+      for (const step of [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5]) db.exec(step);
+      db.exec('PRAGMA user_version = 5;');
+      db.prepare("INSERT INTO attempts (id, task, n, state) VALUES (7, 1, 1, 'running')").run();
+      const ins = db.prepare("INSERT INTO tool_calls (attempt, seq, tool, input, verdict, started_at) VALUES (7, ?, ?, '{}', 'allow', ?)");
+      ins.run(1, 'read', 100);
+      ins.run(2, 'bash', 200);
+      assert.ok(!all(db, 'PRAGMA table_info(tool_calls)').some((c) => c['name'] === 'call_id'), 'harness: version 5 has no call_id');
+      assert.ok(!tableNames(db).includes('attempt_ledger'), 'harness: version 5 has no ledger');
+      migrate(db);
+      assert.equal(pragmaValue(db, 'user_version', 'user_version'), SCHEMA_VERSION);
+      assert.deepEqual(all(db, 'SELECT attempt, seq, tool, verdict, started_at, call_id FROM tool_calls ORDER BY seq').map((r) => ({ ...r })), [
+        { attempt: 7, seq: 1, tool: 'read', verdict: 'allow', started_at: 100, call_id: null },
+        { attempt: 7, seq: 2, tool: 'bash', verdict: 'allow', started_at: 200, call_id: null },
+      ]);
+      assert.equal(count(db, 'attempt_ledger'), 0);
+      assert.equal(count(db, 'attempts'), 1);
+      db.prepare("UPDATE tool_calls SET call_id = 'c-1' WHERE seq = 1").run();
+      assert.equal(one(db, 'SELECT call_id FROM tool_calls WHERE seq = 1')?.['call_id'], 'c-1');
     } finally {
       db.close();
     }
