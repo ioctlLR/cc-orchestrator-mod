@@ -41,8 +41,9 @@ import assert from 'node:assert/strict';
 import type { JobResult, PassThroughResult } from 'external-subagents/core';
 import { endingToEvent } from '../../src/esa/events.ts';
 import { askParentToGroups } from '../../src/esa/questions.ts';
+import { EARLY_CAP, EsaLaunchError } from '../../src/esa/backend.ts';
 import type { CitationGroup } from '../../src/domain.ts';
-import { FILE, REV, group, launchTests, plain, rig, settle } from './backend-rig.ts';
+import { FILE, REV, group, launchTests, plain, rig, settle, testsSpec } from './backend-rig.ts';
 
 const TASK = 7;
 const G = [group('the tests written')];
@@ -251,5 +252,87 @@ describe('questions (Q1–Q4)', () => {
     assert.deepEqual(r.handled.filter((e) => e.kind === 'question').map((e) => e.kind === 'question' && e.question),
       [input.question, second.question]);
     assert.equal(r.h.store.tasks.get(l.task.id)?.state, 'needs-input');
+  });
+});
+
+// Regression rows from 1c's implementation review 1 (the rules are in the header of src/esa/backend.ts):
+//   S1 a stale attempt: once the engine ended the attempts row, the job's next call is denied and the job stopped
+//      (handoff 'file'), the handle ends, and its later ending reaches the engine as nothing.
+//   S2 a delegate that throws after its job's router failure was emitted: the monitor is told once, launch
+//      rejects with an EsaLaunchError carrying the class, and the engine gets nothing.
+//   S3 more than EARLY_CAP events before the job is known: the ending is still read.
+describe('review regressions (S1–S3)', () => {
+  it('S1: a job whose attempt row the engine ended is denied, stopped and ignored', async () => {
+    const r = rig();
+    const l = await launchTests(r);
+    for (let i = 0; i < 4; i++) await r.esa.run(l.job, 'bash', { command: `false ${i}` }, { failed: true });
+    await settle();
+    assert.equal(r.h.store.attempts.get(l.attemptId)?.state, 'failed', 'harness: the streak ended the row');
+    r.gate.attemptEnded(l.attemptId);   // what the daemon's onAttemptEnded does
+    const v = await r.esa.run(l.job, 'bash', { command: 'echo hi' });
+    assert.ok(typeof v === 'object' && v.deny === true, `denied, got ${JSON.stringify(v)}`);
+    assert.deepEqual(r.esa.calls.filter((c) => c.m === 'stop'), [{ m: 'stop', id: l.job, opts: { handoff: 'file' } }]);
+    assert.equal(l.handle.state(), 'ended');
+    assert.deepEqual(r.backend.live(), []);
+    const mark = r.handled.length;
+    const v2 = await r.esa.run(l.job, 'fleet_handoff', handoffArgs);
+    assert.ok(typeof v2 === 'object' && v2.deny === true);
+    r.esa.end(l.job, 'done', { ended_by: 'result', result_tool: 'fleet_handoff', result: handoffArgs });
+    await settle();
+    assert.equal(r.handled.length, mark, 'the old job\'s ending reaches the engine as nothing');
+    assert.equal(r.esa.calls.filter((c) => c.m === 'stop').length, 1, 'stopped once');
+  });
+
+  it('S1: a non-terminal snapshot of a stale job stops it; nothing reaches the engine', async () => {
+    const r = rig();
+    const l = await launchTests(r);
+    for (let i = 0; i < 4; i++) await r.esa.run(l.job, 'bash', { command: `false ${i}` }, { failed: true });
+    await settle();
+    const mark = r.handled.length;
+    r.esa.ask(l.job, { id: 'q-9', text: 'Still there?' });
+    await settle();
+    assert.equal(r.handled.length, mark);
+    assert.deepEqual(r.esa.calls.filter((c) => c.m === 'stop').map((c) => c.id), [l.job]);
+    assert.equal(l.handle.state(), 'ended');
+  });
+
+  it('S2: a launch that fails on a router error tells the monitor once and rejects with the class', async () => {
+    const r = rig();
+    const { spec } = await testsSpec(r);
+    const error = { class: 'router' as const, message: 'router down' };
+    let job = '';
+    r.esa.duringDelegate = (j) => {
+      job = j;
+      r.esa.end(j, 'failed', { ended_by: 'error', error });
+      throw new Error('router down');
+    };
+    r.handled.splice(0);
+    await assert.rejects(r.backend.launch(spec), (e: unknown) => {
+      assert.ok(e instanceof EsaLaunchError);
+      assert.equal(e.class, 'router');
+      assert.equal(e.job, job);
+      assert.match(e.message, /router down/);
+      return true;
+    });
+    await settle();
+    assert.deepEqual(r.monitor.reports, [error]);
+    assert.deepEqual(r.handled, []);
+    assert.deepEqual(r.backend.live(), []);
+  });
+
+  it('S3: past EARLY_CAP buffered events the ending is still read', async () => {
+    const r = rig();
+    const { spec } = await testsSpec(r);
+    r.esa.duringDelegate = (j) => {
+      for (let i = 0; i <= EARLY_CAP; i++) r.esa.event(j, { type: 'text', delta: 'x' });
+      r.esa.end(j, 'failed', { ended_by: 'error', error: { class: 'harness', message: 'boom' }, handoff: 'h' });
+    };
+    r.handled.splice(0);
+    const h = await r.backend.launch(spec);
+    await settle();
+    assert.equal(h.state(), 'ended');
+    assert.deepEqual(r.backend.live(), []);
+    assert.deepEqual(forTask(r, spec.task.id).map((e) => plain(e)),
+      [{ kind: 'attempt-failed', task: spec.task.id, failure: 'harness', handoff: 'h' }]);
   });
 });

@@ -75,6 +75,9 @@ interface Ask {
 type Deny = { deny: string };
 type Outcome = Deny | Ask[];
 
+/** DESIGN §6's global diagnostics set: CallContext.diagnosticsPrefixes for a type that declares `diagnostics`. */
+export const DIAGNOSTICS: readonly string[] = Object.freeze(['rocm-smi', 'nvidia-smi', 'df', 'free', 'ps', 'uptime']);
+
 const STOP_REASON = 'stop and hand off now: only fleet_handoff is allowed';
 const GIT_REASON = 'fleetd commits; the git dir is read-only';
 

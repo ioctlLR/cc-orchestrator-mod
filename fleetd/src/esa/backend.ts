@@ -1,0 +1,569 @@
+// EsaBackend: fleetd's local workers as ESA jobs, one job per attempt (STEP-2-PLAN §2.1, §2.2, §3 1c; DESIGN §0
+// attempt, park, hold; §2a X1–X6, X8, X11, R1, R3, R11, R12; §4 Escalation; §5 Endpoint outage; §6 Local workers,
+// Grey zone, Questions). The rules are pinned in the headers of test/esa/backend.test.ts (B, P, E) and
+// test/esa/backend-endings.test.ts (N, Q).
+//
+// launch() builds the delegate (1b's buildDelegate: the 2b worktree, the type's profile on the pool's one shared
+// lease for its model, the prompt and skills read from the config dir) and delegates exactly once. The policy hook
+// is a closure over the launch's own record, so it needs no job id: every call goes to gate.check once (ask_parent's
+// flat citations converted to groups first, G37), and the verdict per call_id is kept for the tool_result's
+// recordResult (the error streak counts denies and errors alike). The gate writes the tool_calls row and parks the
+// task itself; the backend writes neither (G184, P5).
+//
+// Events and snapshots are routed by job id. ESA's delegate starts the job before it returns (G180), so while any
+// delegate is pending, events of a job not yet known are buffered by job id and replayed in order when that job is
+// bound: at the delegate's return, or earlier at the job's first policy call (the hook's snapshot names the job).
+// A buffer holds at most EARLY_CAP items; past it events are dropped (logged once) but the newest snapshot is kept
+// in its own slot, so an ending is never lost. Once no delegate is pending, unclaimed buffers are dropped (E5), a
+// terminal router or auth error among them reported to the monitor first. A delegate that throws rejects launch
+// with an EsaLaunchError carrying the class of its job's buffered failure, when there is one.
+//
+// A stale attempt: once the engine has ended the attempts row (the error streak, a cancel), the job is no longer
+// that attempt. Its next policy call is denied and the job stopped (handoff 'file'); a snapshot of it is dropped
+// (a non-terminal one also stops it); either way the handle ends. So an old job's handoff never reaches the engine,
+// which would apply it to the task's next attempt.
+//
+// Event handling is synchronous (recordResult in tool_result order); only engine.handle is async, and its promise
+// is never awaited here. Endings come from 'job' snapshots in a terminal state (done, failed, cancelled, stopped),
+// once per job however often the snapshot repeats: endingToEvent's event to the engine, and an error of class router
+// or auth reported to the monitor. The backend never ends an attempts row (the engine does, or 5a replaces it, G29)
+// and never drops the gate's streak (the engine's onAttemptEnded does).
+//
+// Citations (G181): the gate's pinned groups are kept per call_id. An ending or a question carries those of the
+// call that made it: the last call of that tool whose tool_result succeeded, else the last one allowed; [] when
+// the gate pinned none (never the raw arguments).
+//
+// Decided here where the plan is silent: a terminal snapshot with no result is ended as a harness error (cancel or
+// stop for those states); a harness question (R15) parks nothing and is left to 5a; a non-string answer is sent as
+// its JSON; deliverAnswer with an outbox key replies once per key.
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type {
+  Engine, JobError, JobEvent, JobResult, JobSnapshot, JobState, PolicyCall, PolicyVerdict,
+} from 'external-subagents/core';
+import type { AgentBackend, AttemptHandle, LaunchSpec, WorkerEvent } from '../backends/types.ts';
+import type { FleetConfig } from '../config/types.ts';
+import type { Paths } from '../daemon/paths.ts';
+import type { CitationGroup } from '../domain.ts';
+import { DIAGNOSTICS } from '../policy/evaluate.ts';
+import type { AttemptRef, PolicyGate } from '../policy/gate.ts';
+import { defaultRealpath } from '../policy/paths.ts';
+import type { RouterMonitor } from '../router/monitor.ts';
+import type { Store } from '../store/store.ts';
+import type { TaskRow } from '../store/tasks.ts';
+import type { EngineEvent, TemplateEngine } from '../templates/engine.ts';
+import type { Clock } from '../util/clock.ts';
+import { log } from '../util/log.ts';
+import { buildDelegate, jobDirFor } from './delegate-spec.ts';
+import { endingToEvent } from './events.ts';
+import type { LeasePool } from './leases.ts';
+import { askParentToGroups } from './questions.ts';
+
+export interface EsaBackendDeps {
+  esa: Engine;
+  leases: LeasePool;
+  gate: PolicyGate;
+  engine: Pick<TemplateEngine, 'handle'>;
+  store: Store;
+  monitor: Pick<RouterMonitor, 'reportJobError'>;
+  config: () => FleetConfig;
+  paths: Paths;
+  clock: Clock;
+  emit: (e: WorkerEvent) => void;
+}
+
+/** launch() rejected: the delegate threw. `class` is the job's error class when its failure was seen first. */
+export class EsaLaunchError extends Error {
+  readonly class: JobError['class'] | undefined;
+  readonly job: string | undefined;
+  constructor(message: string, o: { cause: unknown; class?: JobError['class']; job?: string }) {
+    super(message, { cause: o.cause });
+    this.name = 'EsaLaunchError';
+    this.class = o.class;
+    this.job = o.job;
+  }
+}
+
+/** ESA's terminal states (its engine's TERMINAL is not exported from the vendored core). */
+const TERMINAL = new Set<JobState>(['done', 'failed', 'cancelled', 'stopped']);
+/** The calls whose pinned citations an ending or a question carries (G181). */
+const PINNED_CALLS = new Set(['fleet_handoff', 'fleet_escalate', 'ask_parent']);
+/** Buffered items per unknown job while a delegate is pending; past it events drop, the newest snapshot is kept. */
+export const EARLY_CAP = 2000;
+const INTERNAL = 'fleetd could not decide this call; it is denied';
+const STALE = 'this attempt has ended; stop now';
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+type Early = { event: JobEvent } | { snapshot: JobSnapshot };
+
+interface EarlyBuffer {
+  items: Early[];
+  /** The newest snapshot that arrived past the cap. */
+  tail: JobSnapshot | undefined;
+  capped: boolean;
+}
+
+interface Pinned { tool: string; groups: CitationGroup[] }
+
+/** One launch: its spec, its job once known, and what its events and calls have told the backend. */
+interface Attempt {
+  spec: LaunchSpec;
+  job: string | undefined;
+  /** call_id → whether that call was denied (the gate's verdict, or the backend's for a bad ask_parent). */
+  denied: Map<string, boolean>;
+  /** call_id → the gate's pinned groups for an allowed fleet_handoff, fleet_escalate or ask_parent (G181). */
+  pinned: Map<string, Pinned>;
+  /** Tool → the call_id of its latest call whose tool_result succeeded. */
+  made: Map<string, string>;
+  /** Calls ESA reported parked (policy_parked) and not yet settled. */
+  parkedCalls: Set<string>;
+  /** A waiting_input snapshot with an agent question, until the next running snapshot. */
+  questionParked: boolean;
+  held: boolean;
+  ended: boolean;
+  /** The ending's error, once the ending was read. */
+  endError: JobError | undefined;
+  /** Question ids already given to the engine. */
+  asked: Set<string>;
+  /** Outbox keys already delivered (deliverAnswer is idempotent per key). */
+  delivered: Set<number>;
+  handle: AttemptHandle;
+}
+
+export class EsaBackend implements AgentBackend {
+  readonly kind = 'esa' as const;
+  readonly #d: EsaBackendDeps;
+  readonly #byJob = new Map<string, Attempt>();
+  /** Events and snapshots of jobs not yet bound, by job id, kept only while a delegate is pending. */
+  readonly #early = new Map<string, EarlyBuffer>();
+  #pending = 0;
+  /** The sandbox's $HOME: ESA makes the host's home a tmpfs at the same path (sandbox.ts: spec.home ?? os.homedir()). */
+  readonly #home: string;
+
+  constructor(d: EsaBackendDeps) {
+    this.#d = d;
+    let home = os.homedir();
+    try { home = defaultRealpath(home); } catch { /* the lexical path then */ }
+    this.#home = home;
+    // Before any delegate: ESA emits from inside delegate (G180).
+    d.esa.on('event', (ev) => this.#arrive(ev.job, { event: ev }));
+    d.esa.on('job', (s) => this.#arrive(s.id, { snapshot: s }));
+  }
+
+  async launch(spec: LaunchSpec): Promise<AttemptHandle> {
+    const type = spec.type;
+    const profile = type.profile;
+    if (profile === undefined) throw new Error(`agent type ${type.name} names no ESA profile`);
+    const cfg = this.#d.config();
+    const prof = Object.hasOwn(cfg.esaProfiles, profile) ? cfg.esaProfiles[profile] : undefined;
+    if (prof === undefined) throw new Error(`unknown profile ${profile}`);
+    const prompt = fs.readFileSync(path.resolve(this.#d.paths.configDir, type.system_prompt_file), 'utf8');
+    const skills: Record<string, string> = {};
+    for (const name of type.skills) {
+      const file = cfg.skills.get(name);
+      if (file !== undefined) skills[name] = fs.readFileSync(file, 'utf8');
+    }
+
+    const a = this.#attempt(spec);
+    const delegate = buildDelegate({
+      spec, profile, profiles: cfg.esaProfiles, lease: this.#d.leases.for(prof.model),
+      onToolCall: (job, call, o) => this.#onToolCall(a, job, call, o.signal),
+      jobDir: jobDirFor(this.#d.paths.esaState, spec.task.id, spec.attemptN), prompt, skills,
+    });
+
+    this.#pending += 1;
+    try {
+      const res = await this.#d.esa.delegate(delegate);
+      // R5: a caller's lease never gets model_busy; if it ever did, nothing was started.
+      if (res.status === 'model_busy') throw new Error(`delegate returned model_busy for ${prof.model}: ${res.advice}`);
+      this.#bind(a, res.job);
+      return a.handle;
+    } catch (err) {
+      throw this.#launchFailed(a, err);
+    } finally {
+      this.#pending -= 1;
+      if (this.#pending === 0) this.#dropEarly();
+    }
+  }
+
+  live(): AttemptHandle[] {
+    return [...this.#byJob.values()].filter((a) => !a.ended).map((a) => a.handle);
+  }
+
+  /** FleetPorts' workers half: the engine's answer to the task's live job (Q3); nothing once the job ended. */
+  deliverAnswer(task: TaskRow, answer: unknown, key?: number): void {
+    let a: Attempt | undefined;
+    for (const x of this.#byJob.values()) if (!x.ended && x.spec.task.id === task.id) a = x;
+    const job = a?.job;
+    if (a === undefined || job === undefined) {
+      log('info', 'esa: an answer for a task with no live job; dropped', { task: task.id });
+      return;
+    }
+    if (key !== undefined) {
+      if (a.delivered.has(key)) return;
+      a.delivered.add(key);
+    }
+    const text = typeof answer === 'string' ? answer : JSON.stringify(answer);
+    this.#d.esa.reply(job, text).catch((err: unknown) => log('error', 'esa: reply failed', { task: task.id, job, err }));
+  }
+
+  // -------------------------------------------------------------------------------------
+  // The launch record and its handle.
+
+  #attempt(spec: LaunchSpec): Attempt {
+    const esa = this.#d.esa;
+    const jobOf = (): string => {
+      if (a.job === undefined) throw new Error(`attempt ${spec.attemptId} has no ESA job yet`);
+      return a.job;
+    };
+    const handle: AttemptHandle = {
+      attemptId: spec.attemptId,
+      get jobId(): string | undefined { return a.job; },
+      hold: async (o) => { await esa.hold(jobOf(), { keepLease: o.keepLease }); },
+      release: async () => { await esa.release(jobOf()); },
+      stop: async (o) => {
+        const r = await esa.stop(jobOf(), { handoff: o.handoff });
+        return r.handoff === undefined ? {} : { handoff: r.handoff };
+      },
+      reply: async (text) => { await esa.reply(jobOf(), text); },
+      cancel: async () => { await esa.cancel(jobOf()); },
+      state: () => {
+        if (a.ended) return 'ended';
+        if (a.held) return 'held';
+        if (a.parkedCalls.size > 0 || a.questionParked) return 'parked';
+        return 'running';
+      },
+    };
+    const a: Attempt = {
+      spec, job: undefined, denied: new Map(), pinned: new Map(), made: new Map(), parkedCalls: new Set(),
+      questionParked: false, held: false, ended: false, endError: undefined, asked: new Set(), delivered: new Set(),
+      handle,
+    };
+    return a;
+  }
+
+  /** The job is this attempt's: route its events from now on, and replay what arrived before. */
+  #bind(a: Attempt, job: string): void {
+    if (a.job === job) return;
+    if (a.job !== undefined) throw new Error(`attempt ${a.spec.attemptId} is job ${a.job}, not ${job}`);
+    a.job = job;
+    this.#byJob.set(job, a);
+    const early = this.#early.get(job);
+    this.#early.delete(job);
+    if (early === undefined) return;
+    for (const item of early.items) this.#dispatch(a, item);
+    if (early.tail !== undefined) this.#dispatch(a, { snapshot: early.tail });
+  }
+
+  #arrive(job: string, item: Early): void {
+    const a = this.#byJob.get(job);
+    if (a !== undefined) {
+      this.#dispatch(a, item);
+      return;
+    }
+    if (this.#pending === 0) return;   // not ours (E5)
+    let buf = this.#early.get(job);
+    if (buf === undefined) this.#early.set(job, (buf = { items: [], tail: undefined, capped: false }));
+    if (buf.items.length < EARLY_CAP) {
+      buf.items.push(item);
+      return;
+    }
+    if ('snapshot' in item) buf.tail = item.snapshot;
+    if (!buf.capped) {
+      buf.capped = true;
+      log('warn', 'esa: too many events before the job was known; dropping events, keeping the newest snapshot', { job, cap: EARLY_CAP });
+    }
+  }
+
+  /** The newest terminal snapshot buffered for a job, if any. */
+  #earlyEnding(buf: EarlyBuffer): JobSnapshot | undefined {
+    if (buf.tail !== undefined && TERMINAL.has(buf.tail.state)) return buf.tail;
+    for (let i = buf.items.length - 1; i >= 0; i--) {
+      const it = buf.items[i]!;
+      if ('snapshot' in it && TERMINAL.has(it.snapshot.state)) return it.snapshot;
+    }
+    return undefined;
+  }
+
+  /** A router or auth error of a job that never became an attempt still tells the monitor (1a). */
+  #reportEarly(job: string, s: JobSnapshot): JobError | undefined {
+    const err = s.result?.error ?? (s.state === 'failed' ? { class: 'harness' as const, message: s.error ?? 'failed' } : undefined);
+    if (err !== undefined && (err.class === 'router' || err.class === 'auth')) {
+      log('warn', 'esa: a job failed before it was known', { job, class: err.class, message: err.message });
+      this.#report(err);
+    }
+    return err;
+  }
+
+  /** No delegate is pending: unclaimed buffers are not ours, but their endpoint failures still count. */
+  #dropEarly(): void {
+    for (const [job, buf] of this.#early) {
+      const s = this.#earlyEnding(buf);
+      if (s !== undefined) this.#reportEarly(job, s);
+    }
+    this.#early.clear();
+  }
+
+  /** The delegate threw: nothing live, and the error carries the job's failure class when its ending was seen. */
+  #launchFailed(a: Attempt, err: unknown): EsaLaunchError {
+    const wasEnded = a.ended;
+    a.ended = true;
+    if (a.job !== undefined && this.#byJob.get(a.job) === a) this.#byJob.delete(a.job);
+    let job = a.job;
+    let cls = a.endError?.class;
+    if (job === undefined) {
+      // The job never bound: if exactly one buffered job has ended, it is this launch's.
+      const ended = [...this.#early].filter(([, b]) => this.#earlyEnding(b) !== undefined);
+      if (ended.length === 1) {
+        const [id, buf] = ended[0]!;
+        this.#early.delete(id);
+        job = id;
+        cls = this.#reportEarly(id, this.#earlyEnding(buf)!)?.class;
+      }
+    } else if (!wasEnded) {
+      log('warn', 'esa: delegate threw after the job was known', { attempt: a.spec.attemptId, job });
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    return new EsaLaunchError(message, { cause: err, ...(cls !== undefined ? { class: cls } : {}), ...(job !== undefined ? { job } : {}) });
+  }
+
+  /** Runs inside ESA's emit: nothing may throw back into it. */
+  #dispatch(a: Attempt, item: Early): void {
+    try {
+      if ('event' in item) this.#event(a, item.event);
+      else this.#snapshot(a, item.snapshot);
+    } catch (err) {
+      log('error', 'esa: handling a job event failed', { attempt: a.spec.attemptId, job: a.job, err });
+    }
+  }
+
+  // -------------------------------------------------------------------------------------
+  // A stale attempt.
+
+  /** The attempts row is still running: the job still is that attempt. */
+  #current(a: Attempt): boolean {
+    return this.#d.store.attempts.get(a.spec.attemptId)?.state === 'running';
+  }
+
+  /** The attempt is over for fleetd: the handle ends; a job still running is stopped. */
+  #retire(a: Attempt, why: string, stop: boolean): void {
+    if (a.ended) return;
+    a.ended = true;
+    if (a.job !== undefined && this.#byJob.get(a.job) === a) this.#byJob.delete(a.job);
+    log('warn', `esa: ${why}`, { attempt: a.spec.attemptId, task: a.spec.task.id, job: a.job });
+    if (stop && a.job !== undefined) {
+      const job = a.job;
+      this.#d.esa.stop(job, { handoff: 'file' })
+        .catch((err: unknown) => log('error', 'esa: stopping a stale job failed', { job, err }));
+    }
+  }
+
+  // -------------------------------------------------------------------------------------
+  // The policy hook (X1).
+
+  #ref(a: Attempt): AttemptRef {
+    const s = a.spec;
+    return {
+      task: s.task.id,
+      attempt: s.attemptId,
+      ctx: {
+        backend: 'esa',
+        type: s.type,
+        readOnly: false,
+        task: { id: s.task.id, worktree: s.worktree, exchangeDir: s.exchangeDir, artifactDir: s.artifactDir, namedPaths: [] },
+        diagnosticsPrefixes: s.type.diagnostics === true ? [...DIAGNOSTICS] : [],
+        executableConfig: this.#d.config().policy.executable_config,
+        stopping: false,
+        realpath: defaultRealpath,
+        home: this.#home,
+      },
+    };
+  }
+
+  async #onToolCall(a: Attempt, job: JobSnapshot, call: PolicyCall, signal: AbortSignal): Promise<PolicyVerdict> {
+    try {
+      // The hook's snapshot names the job: bind before delegate returns, so the call's own events are routed (G180).
+      if (a.job === undefined && !a.ended) this.#bind(a, job.id);
+      if (a.ended || !this.#current(a)) {
+        this.#retire(a, 'a call from a job whose attempt has ended; stopping it', true);
+        return { deny: true, reason: STALE };
+      }
+      let input: Record<string, unknown> = isRecord(call.input) ? call.input : {};
+      if (call.tool === 'ask_parent') {
+        const conv = askParentToGroups(call.input);
+        if (!conv.ok) {
+          a.denied.set(call.call_id, true);
+          return { deny: true, reason: conv.reason };
+        }
+        input = { ...input, citations: conv.groups };
+      }
+      const r = await this.#d.gate.check(this.#ref(a), { tool: call.tool, input }, { signal });
+      a.denied.set(call.call_id, !r.allow);
+      if (!r.allow) return { deny: true, reason: r.reason };
+      if (PINNED_CALLS.has(call.tool)) a.pinned.set(call.call_id, { tool: call.tool, groups: r.pinned ?? [] });
+      return 'allow';
+    } catch (err) {
+      log('error', 'esa: the policy hook failed; denying', { attempt: a.spec.attemptId, tool: call.tool, err });
+      a.denied.set(call.call_id, true);
+      return { deny: true, reason: INTERNAL };
+    }
+  }
+
+  /** The pinned groups of the call that made this ending or question; [] when none was pinned (G181). */
+  #pinnedFor(a: Attempt, tool: string): CitationGroup[] {
+    const made = a.made.get(tool);
+    let p = made === undefined ? undefined : a.pinned.get(made);
+    if (p === undefined) {
+      for (const x of a.pinned.values()) if (x.tool === tool) p = x;   // the last allowed, if no result was seen
+    }
+    return p?.groups ?? [];
+  }
+
+  /** A question used its call's groups: forget every ask_parent so far. */
+  #forgetAsks(a: Attempt): void {
+    for (const [id, x] of a.pinned) if (x.tool === 'ask_parent') a.pinned.delete(id);
+    a.made.delete('ask_parent');
+  }
+
+  // -------------------------------------------------------------------------------------
+  // Events (X2) and snapshots.
+
+  #emit(e: WorkerEvent): void {
+    try {
+      this.#d.emit(e);
+    } catch (err) {
+      log('error', 'esa: a worker event listener threw', { type: e.type, attempt: e.attemptId, err });
+    }
+  }
+
+  #toEngine(a: Attempt, ev: EngineEvent): void {
+    try {
+      this.#d.engine.handle(ev).catch((err: unknown) => log('error', 'esa: engine event failed', { ev, attempt: a.spec.attemptId, err }));
+    } catch (err) {
+      log('error', 'esa: engine event failed', { ev, attempt: a.spec.attemptId, err });
+    }
+  }
+
+  #report(e: JobError): void {
+    try {
+      this.#d.monitor.reportJobError(e);
+    } catch (err) {
+      log('error', 'esa: reportJobError threw', { err });
+    }
+  }
+
+  #event(a: Attempt, ev: JobEvent): void {
+    if (a.ended) return;
+    const base = { attemptId: a.spec.attemptId, session: ev.session, at: Date.parse(ev.at) };
+    switch (ev.type) {
+      case 'session_start':
+        this.#d.store.attempts.addSession(a.spec.attemptId, { esa_job: ev.job, conversation_id: ev.conversation_id });
+        this.#emit({ ...base, type: 'session', phase: 'start', conversationId: ev.conversation_id });
+        break;
+      case 'session_end':
+        this.#emit({ ...base, type: 'session', phase: 'end', how: ev.how });
+        break;
+      case 'tool_call':
+        this.#emit({ ...base, type: 'call', tool: ev.tool, callId: ev.call_id, input: ev.input });
+        break;
+      case 'tool_result': {
+        const denied = a.denied.get(ev.call_id) === true;
+        a.denied.delete(ev.call_id);
+        if (!ev.is_error && a.pinned.has(ev.call_id)) a.made.set(ev.tool, ev.call_id);
+        // A stale attempt's in-flight result must not start a new error streak for an ended attempt.
+        if (this.#current(a)) this.#d.gate.recordResult(this.#ref(a), { tool: ev.tool, isError: ev.is_error, denied });
+        this.#emit({
+          ...base, type: 'result', tool: ev.tool, callId: ev.call_id, isError: ev.is_error,
+          ...(ev.duration_ms !== undefined ? { durationMs: ev.duration_ms } : {}),
+        });
+        break;
+      }
+      case 'text':
+      case 'thinking':
+        this.#emit({ ...base, type: ev.type, delta: ev.delta });
+        break;
+      case 'model_request':
+        this.#emit({
+          ...base, type: 'request', purpose: ev.purpose, ms: ev.duration_ms,
+          ...(ev.usage !== undefined ? { usage: ev.usage } : {}),
+          ...(ev.conversation_id !== undefined ? { conversationId: ev.conversation_id } : {}),
+        });
+        break;
+      case 'hold':
+        this.#emit({ ...base, type: 'hold' });
+        break;
+      case 'held':
+        a.held = true;
+        this.#emit({ ...base, type: 'held' });
+        break;
+      case 'hold_released':
+        a.held = false;
+        this.#emit({ ...base, type: 'released' });
+        break;
+      case 'policy_parked':
+        a.parkedCalls.add(ev.call_id);
+        this.#emit({ ...base, type: 'parked', callId: ev.call_id });
+        break;
+      case 'policy_verdict':
+      case 'policy_withdrawn':
+        if (a.parkedCalls.delete(ev.call_id)) this.#emit({ ...base, type: 'unparked', callId: ev.call_id });
+        break;
+      case 'spilled':
+        this.#emit({ ...base, type: 'spilled', path: ev.path, lines: ev.lines });
+        break;
+      default:
+        // policy_check, summarized, spill_overflow (5b); lease (the pool is its source, 8b).
+        break;
+    }
+  }
+
+  #snapshot(a: Attempt, s: JobSnapshot): void {
+    if (a.ended) return;
+    if (!this.#current(a)) {
+      const terminal = TERMINAL.has(s.state);
+      this.#retire(a, `a ${s.state} snapshot of a job whose attempt has ended; dropped`, !terminal);
+      return;
+    }
+    if (TERMINAL.has(s.state)) {
+      this.#end(a, s);
+      return;
+    }
+    if (s.state === 'waiting_input' && s.question !== undefined) {
+      const q = s.question;
+      if (q.from === 'harness') return;   // R15: fleetd's reply is 5a's (G39); no park, no engine question
+      a.questionParked = true;
+      if (a.asked.has(q.id)) return;
+      a.asked.add(q.id);
+      const citations = this.#pinnedFor(a, 'ask_parent');
+      this.#forgetAsks(a);
+      this.#toEngine(a, { kind: 'question', task: a.spec.task.id, question: q.text, citations });
+      return;
+    }
+    // The answer delivered: the park ends at the next running snapshot (ESA goes `paused` first; §0).
+    if (s.state === 'running') a.questionParked = false;
+  }
+
+  #end(a: Attempt, s: JobSnapshot): void {
+    a.ended = true;
+    if (a.job !== undefined && this.#byJob.get(a.job) === a) this.#byJob.delete(a.job);
+    const r = s.result ?? this.#noResult(a, s);
+    a.endError = r.error;
+    if (r.ended_by === 'error' && (r.error?.class === 'router' || r.error?.class === 'auth')) this.#report(r.error);
+    const tool = 'result_tool' in r ? r.result_tool : undefined;
+    // Always the pinned groups for a result (never undefined, so endingToEvent never falls back to the raw arguments).
+    const ev = endingToEvent(a.spec.task.id, r, tool === undefined ? undefined : this.#pinnedFor(a, tool));
+    if (ev !== null) this.#toEngine(a, ev);
+  }
+
+  /** A terminal snapshot that carries no result (ESA always sets one first): ended by its state. */
+  #noResult(a: Attempt, s: JobSnapshot): JobResult {
+    log('warn', 'esa: a terminal snapshot with no result', { attempt: a.spec.attemptId, job: s.id, state: s.state });
+    const base = { job: s.id, kind: s.kind, sessions: s.session };
+    if (s.state === 'cancelled') return { ...base, ended_by: 'cancel' };
+    if (s.state === 'stopped') return { ...base, ended_by: 'stop' };
+    return { ...base, ended_by: 'error', error: { class: 'harness', message: s.error ?? `the job is ${s.state} with no result` } };
+  }
+}

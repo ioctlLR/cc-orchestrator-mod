@@ -59,15 +59,15 @@ import { lstatSync, readFileSync, readlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AgentType, Backend } from '../../src/config/types.ts';
-import type { Approvals, CallContext, ToolCall } from '../../src/policy/evaluate.ts';
+import { DIAGNOSTICS as SRC_DIAGNOSTICS, type Approvals, type CallContext, type ToolCall } from '../../src/policy/evaluate.ts';
 import { buildPolicyTree, type PolicyTree } from '../fixtures/policy/tree.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const agentsDir = join(here, '../fixtures/policy/agents');
 
-/** DESIGN §6's global diagnostics set. */
-export const DIAGNOSTICS = ['rocm-smi', 'nvidia-smi', 'df', 'free', 'ps', 'uptime'];
+/** DESIGN §6's global diagnostics set (the one constant, src/policy/evaluate.ts). */
+export const DIAGNOSTICS: string[] = [...SRC_DIAGNOSTICS];
 /** The `executable_config` list of fixtures/config/basic/policy.json. */
 export const EXECUTABLE_CONFIG = [
   '.claude/', '.mcp.json', 'CLAUDE.md', '.envrc', '.vscode/', '.cargo/config.toml', '.npmrc',
