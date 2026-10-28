@@ -36,6 +36,14 @@
 // Decided here where the plan is silent: a terminal snapshot with no result is ended as a harness error (cancel or
 // stop for those states); a harness question (R15) parks nothing and is left to 5a; a non-string answer is sent as
 // its JSON; deliverAnswer with an outbox key replies once per key.
+//
+// The recorder (5b, src/esa/events.ts EventRecorder; test/esa/events.test.ts W): begun at launch before the
+// delegate, it is given every event of a bound attempt (replayed early ones included; it writes the sessions rows),
+// the pool's waiting, granted, released and lost at clock.now(), and is ended at the ending, a retire and a failed
+// launch; if another launch of the same attempt is still live, only the ending job's spans and sessions end
+// (endJob). The gate's check gets ESA's call_id (G211). A deny the backend makes itself (a stale attempt, an
+// ask_parent that does not convert, an internal failure) writes its own tool_calls row (verdict 'deny', the reason,
+// the call_id) unless an open one exists, so its tool_result fills it like a gate row.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -57,7 +65,7 @@ import type { EngineEvent, TemplateEngine } from '../templates/engine.ts';
 import type { Clock } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import { buildDelegate, jobDirFor } from './delegate-spec.ts';
-import { endingToEvent } from './events.ts';
+import { EventRecorder, type LeaseFact, endingToEvent } from './events.ts';
 import type { LeasePool } from './leases.ts';
 import { askParentToGroups } from './questions.ts';
 
@@ -142,15 +150,25 @@ export class EsaBackend implements AgentBackend {
   #pending = 0;
   /** The sandbox's $HOME: ESA makes the host's home a tmpfs at the same path (sandbox.ts: spec.home ?? os.homedir()). */
   readonly #home: string;
+  readonly #rec: EventRecorder;
+  /** Launches begun in the recorder and not yet ended there. */
+  readonly #recording = new Set<Attempt>();
 
   constructor(d: EsaBackendDeps) {
     this.#d = d;
     let home = os.homedir();
     try { home = defaultRealpath(home); } catch { /* the lexical path then */ }
     this.#home = home;
+    this.#rec = new EventRecorder({ store: d.store });
     // Before any delegate: ESA emits from inside delegate (G180).
     d.esa.on('event', (ev) => this.#arrive(ev.job, { event: ev }));
     d.esa.on('job', (s) => this.#arrive(s.id, { snapshot: s }));
+    // The pool's lease facts (ESA emits none per job): the recorder's lease waits (L5).
+    const lease = (model: string, ev: LeaseFact): void => this.#rec.lease(model, ev, d.clock.now());
+    d.leases.on('waiting', (model, ev) => lease(model, ev));
+    d.leases.on('granted', (model) => lease(model, { type: 'granted' }));
+    d.leases.on('released', (model) => lease(model, { type: 'released' }));
+    d.leases.on('lost', (model) => lease(model, { type: 'lost' }));
   }
 
   async launch(spec: LaunchSpec): Promise<AttemptHandle> {
@@ -174,6 +192,8 @@ export class EsaBackend implements AgentBackend {
       jobDir: jobDirFor(this.#d.paths.esaState, spec.task.id, spec.attemptN), prompt, skills,
     });
 
+    this.#recording.add(a);
+    this.#rec.begin({ attemptId: spec.attemptId, task: spec.task.id, model: prof.model, artifactDir: spec.artifactDir }, this.#d.clock.now());
     this.#pending += 1;
     try {
       const res = await this.#d.esa.delegate(delegate);
@@ -312,6 +332,7 @@ export class EsaBackend implements AgentBackend {
     const wasEnded = a.ended;
     a.ended = true;
     if (a.job !== undefined && this.#byJob.get(a.job) === a) this.#byJob.delete(a.job);
+    this.#recEnd(a);
     let job = a.job;
     let cls = a.endError?.class;
     if (job === undefined) {
@@ -353,6 +374,7 @@ export class EsaBackend implements AgentBackend {
     if (a.ended) return;
     a.ended = true;
     if (a.job !== undefined && this.#byJob.get(a.job) === a) this.#byJob.delete(a.job);
+    this.#recEnd(a);
     log('warn', `esa: ${why}`, { attempt: a.spec.attemptId, task: a.spec.task.id, job: a.job });
     if (stop && a.job !== undefined) {
       const job = a.job;
@@ -388,6 +410,7 @@ export class EsaBackend implements AgentBackend {
       // The hook's snapshot names the job: bind before delegate returns, so the call's own events are routed (G180).
       if (a.job === undefined && !a.ended) this.#bind(a, job.id);
       if (a.ended || !this.#current(a)) {
+        this.#denyRow(a, call, STALE);
         this.#retire(a, 'a call from a job whose attempt has ended; stopping it', true);
         return { deny: true, reason: STALE };
       }
@@ -396,11 +419,12 @@ export class EsaBackend implements AgentBackend {
         const conv = askParentToGroups(call.input);
         if (!conv.ok) {
           a.denied.set(call.call_id, true);
+          this.#denyRow(a, call, conv.reason);
           return { deny: true, reason: conv.reason };
         }
         input = { ...input, citations: conv.groups };
       }
-      const r = await this.#d.gate.check(this.#ref(a), { tool: call.tool, input }, { signal });
+      const r = await this.#d.gate.check(this.#ref(a), { tool: call.tool, input }, { signal, callId: call.call_id });
       a.denied.set(call.call_id, !r.allow);
       if (!r.allow) return { deny: true, reason: r.reason };
       if (PINNED_CALLS.has(call.tool)) a.pinned.set(call.call_id, { tool: call.tool, groups: r.pinned ?? [] });
@@ -408,7 +432,21 @@ export class EsaBackend implements AgentBackend {
     } catch (err) {
       log('error', 'esa: the policy hook failed; denying', { attempt: a.spec.attemptId, tool: call.tool, err });
       a.denied.set(call.call_id, true);
+      this.#denyRow(a, call, INTERNAL);
       return { deny: true, reason: INTERNAL };
+    }
+  }
+
+  /** A deny the gate did not record: its tool_calls row, unless the call has an open one (no result yet). Never throws. */
+  #denyRow(a: Attempt, call: PolicyCall, reason: string): void {
+    try {
+      const attempts = this.#d.store.attempts;
+      if (attempts.hasToolCall(a.spec.attemptId, call.call_id, { open: true })) return;
+      attempts.recordToolCall({
+        attempt: a.spec.attemptId, tool: call.tool, input: call.input ?? null, verdict: 'deny', reason, call_id: call.call_id,
+      });
+    } catch (err) {
+      log('error', 'esa: recording a denied call failed', { attempt: a.spec.attemptId, tool: call.tool, err });
     }
   }
 
@@ -457,10 +495,10 @@ export class EsaBackend implements AgentBackend {
 
   #event(a: Attempt, ev: JobEvent): void {
     if (a.ended) return;
+    this.#rec.record(a.spec.attemptId, ev);   // the sessions row, tool_calls results, the ledger, spills (5b)
     const base = { attemptId: a.spec.attemptId, session: ev.session, at: Date.parse(ev.at) };
     switch (ev.type) {
       case 'session_start':
-        this.#d.store.attempts.addSession(a.spec.attemptId, { esa_job: ev.job, conversation_id: ev.conversation_id });
         this.#emit({ ...base, type: 'session', phase: 'start', conversationId: ev.conversation_id });
         break;
       case 'session_end':
@@ -549,6 +587,7 @@ export class EsaBackend implements AgentBackend {
   #end(a: Attempt, s: JobSnapshot): void {
     a.ended = true;
     if (a.job !== undefined && this.#byJob.get(a.job) === a) this.#byJob.delete(a.job);
+    this.#recEnd(a);
     const r = s.result ?? this.#noResult(a, s);
     a.endError = r.error;
     if (r.ended_by === 'error' && (r.error?.class === 'router' || r.error?.class === 'auth')) this.#report(r.error);
@@ -556,6 +595,18 @@ export class EsaBackend implements AgentBackend {
     // Always the pinned groups for a result (never undefined, so endingToEvent never falls back to the raw arguments).
     const ev = endingToEvent(a.spec.task.id, r, tool === undefined ? undefined : this.#pinnedFor(a, tool));
     if (ev !== null) this.#toEngine(a, ev);
+  }
+
+  /** The launch is over: the recorder ends the attempt, or only this launch's job while another launch of it lives. */
+  #recEnd(a: Attempt): void {
+    if (!this.#recording.delete(a)) return;
+    const now = this.#d.clock.now();
+    for (const x of this.#recording) {
+      if (x.spec.attemptId !== a.spec.attemptId) continue;
+      if (a.job !== undefined) this.#rec.endJob(a.spec.attemptId, a.job, now);
+      return;
+    }
+    this.#rec.end(a.spec.attemptId, now);
   }
 
   /** A terminal snapshot that carries no result (ESA always sets one first): ended by its state. */

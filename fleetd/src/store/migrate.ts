@@ -2,18 +2,19 @@
 // migrate() is idempotent: it turns on foreign keys, opens the db in WAL mode, and applies each
 // schema version the database lacks (SCHEMA_V1, then SCHEMA_V2: STEP-2-PLAN §3 0b, then SCHEMA_V3:
 // STEP-4-PLAN §3 F1, the wake queue and its floor, then SCHEMA_V4: F2, the seen cursor, then
-// SCHEMA_V5: STEP-2-PLAN §3 2b, tasks.git_dir, G154) in one transaction, recording the version in
+// SCHEMA_V5: STEP-2-PLAN §3 2b, tasks.git_dir, G154, then SCHEMA_V6: 5b, attempt_ledger and
+// tool_calls.call_id, G210, G211) in one transaction, recording the version in
 // PRAGMA user_version. A version 1 database keeps its rows.
 
 import type { DatabaseSync } from 'node:sqlite';
 
-import { SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5 } from './schema.sql.ts';
+import { SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6 } from './schema.sql.ts';
 
 /** The schema version this build of fleetd writes (PRAGMA user_version). */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 /** The DDL that takes a database from version i to i + 1, by index. */
-const STEPS: readonly string[] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5];
+const STEPS: readonly string[] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6];
 
 /** Current `PRAGMA user_version` of the database. */
 function userVersion(db: DatabaseSync): number {

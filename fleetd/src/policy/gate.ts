@@ -6,7 +6,9 @@
 // check() is the one entry both backends call. It evaluates the call (stopping forced once the
 // attempt's error streak tripped), validates the citations of the fleet result tools, and on a
 // needs-human verdict creates one ask, emits `parked`, and holds the call until approve, deny or
-// the call's AbortSignal settles it. Every check writes one tool_calls row when it settles.
+// the call's AbortSignal settles it. Every check writes one tool_calls row when it settles, with the
+// engine's call id when the caller gives one (opts.callId, 5b, G211): a parallel batch settles in any
+// order, so the recorder finds each call's row by (attempt, call_id), never by order.
 //
 // Failure rules: check never throws or rejects (an internal failure is a deny). Settling a held
 // call is one store.tx (the ask's state, any approval or grant, the tool_calls row); only after it
@@ -80,6 +82,7 @@ const INTERNAL = 'fleetd could not decide or record this call; it is denied';
 interface HeldCall {
   ref: AttemptRef;
   call: ToolCall;
+  callId: string | undefined;
   signal: AbortSignal;
   onAbort: () => void;
   resolve: (r: CheckResult) => void;
@@ -98,9 +101,9 @@ export class PolicyGate {
     this.#deps = deps;
   }
 
-  check(ref: AttemptRef, call: ToolCall, opts: { signal: AbortSignal }): Promise<CheckResult> {
+  check(ref: AttemptRef, call: ToolCall, opts: { signal: AbortSignal; callId?: string }): Promise<CheckResult> {
     try {
-      return this.#check(ref, call, opts.signal);
+      return this.#check(ref, call, opts.signal, opts.callId);
     } catch (err) {
       log('error', 'policy gate: check failed; denying', { task: ref.task, attempt: ref.attempt, tool: call.tool, err });
       return Promise.resolve({ allow: false, reason: INTERNAL });
@@ -173,13 +176,13 @@ export class PolicyGate {
   // -------------------------------------------------------------------------------------
   // check's parts.
 
-  #check(ref: AttemptRef, call: ToolCall, signal: AbortSignal): Promise<CheckResult> {
+  #check(ref: AttemptRef, call: ToolCall, signal: AbortSignal, callId: string | undefined): Promise<CheckResult> {
     const ctx: CallContext = { ...ref.ctx, stopping: ref.ctx.stopping || this.#tripped(ref.attempt) };
     const v = evaluate(call, ctx, this.#approvals(ref));
-    if (v.v === 'deny') return Promise.resolve(this.#record(ref, call, { allow: false, reason: v.reason }));
-    if (v.v === 'allow') return Promise.resolve(this.#record(ref, call, this.#resultTool(ref, call)));
-    if (signal.aborted) return Promise.resolve(this.#record(ref, call, { allow: false, reason: ABORTED_BEFORE }, 'withdrawn'));
-    return this.#hold(ref, call, v, signal);
+    if (v.v === 'deny') return Promise.resolve(this.#record(ref, call, callId, { allow: false, reason: v.reason }));
+    if (v.v === 'allow') return Promise.resolve(this.#record(ref, call, callId, this.#resultTool(ref, call)));
+    if (signal.aborted) return Promise.resolve(this.#record(ref, call, callId, { allow: false, reason: ABORTED_BEFORE }, 'withdrawn'));
+    return this.#hold(ref, call, callId, v, signal);
   }
 
   /** Type grants (read per call, so a revoke is at once) and this task's and attempt's approvals; ref is the one source of ids. */
@@ -210,8 +213,8 @@ export class PolicyGate {
     return r.ok ? { allow: true, pinned: r.pinned } : { allow: false, reason: r.reason };
   }
 
-  #hold(ref: AttemptRef, call: ToolCall, v: { reason: string; scopeKey: string; inputKey: string }, signal: AbortSignal):
-    Promise<CheckResult> {
+  #hold(ref: AttemptRef, call: ToolCall, callId: string | undefined, v: { reason: string; scopeKey: string; inputKey: string },
+    signal: AbortSignal): Promise<CheckResult> {
     const ask = this.#deps.store.asks.create({
       task: ref.task, attempt: ref.attempt, tool: call.tool, input: call.input, input_key: v.inputKey,
       scope_key: v.scopeKey, reason: v.reason, routed_to: this.#routeOf(this.#task(ref.task)),
@@ -219,7 +222,7 @@ export class PolicyGate {
     let resolve!: (r: CheckResult) => void;
     const p = new Promise<CheckResult>((r) => { resolve = r; });
     const onAbort = (): void => this.#withdraw(ask);
-    this.#held.set(ask, { ref, call, signal, onAbort, resolve });
+    this.#held.set(ask, { ref, call, callId, signal, onAbort, resolve });
     signal.addEventListener('abort', onAbort, { once: true });
     this.#emit({ kind: 'parked', task: ref.task, ask });
     return p;
@@ -245,7 +248,7 @@ export class PolicyGate {
     try {
       this.#deps.store.tx(() => {
         write();
-        this.#record(held.ref, held.call, r, verdict);
+        this.#record(held.ref, held.call, held.callId, r, verdict);
       });
     } catch (err) {
       failure = err;
@@ -261,10 +264,12 @@ export class PolicyGate {
   }
 
   /** The check's tool_calls row (one per check, written when the call settles). */
-  #record(ref: AttemptRef, call: ToolCall, r: CheckResult, verdict: string = r.allow ? 'allow' : 'deny'): CheckResult {
+  #record(ref: AttemptRef, call: ToolCall, callId: string | undefined, r: CheckResult,
+    verdict: string = r.allow ? 'allow' : 'deny'): CheckResult {
     this.#deps.store.attempts.recordToolCall({
       attempt: ref.attempt, tool: call.tool, input: call.input, verdict,
       ...(r.allow ? {} : { reason: r.reason }),
+      ...(callId !== undefined ? { call_id: callId } : {}),
     });
     return r;
   }

@@ -1,6 +1,7 @@
 // AttemptRepo: attempts, sessions, tool_calls (STEP-1-PLAN.md §2.3; DESIGN §0 attempt,
 // §6 Replacement, G29). The rules it implements are pinned in the header of
-// test/store/attempts.test.ts.
+// test/store/attempts.test.ts. tool_calls.call_id (schema v6, 5b, G211) is the engine's call id: the gate
+// writes it with the row, and the event recorder fills that row's result columns by (attempt, call_id).
 
 import type { Store } from './store.ts';
 import { fromBool, fromJson, orNull, toBool, toJson, type Raw, row, rows } from './json.ts';
@@ -34,12 +35,17 @@ export interface NewSession { esa_job?: string; engine_session_id?: string; conv
 export interface ToolCallRow {
   id: number; attempt: number; session: number | null; seq: number; tool: string; input: unknown; verdict: string;
   reason: string | null; result: unknown; is_error: boolean; started_at: number; ended_at: number | null;
+  call_id: string | null;
 }
 
+/** started_at defaults to the clock; ended_at to NULL. */
 export interface NewToolCall {
   attempt: number; session?: number; tool: string; input: unknown; verdict: string; reason?: string;
-  result?: unknown; is_error?: boolean;
+  result?: unknown; is_error?: boolean; call_id?: string; started_at?: number; ended_at?: number;
 }
+
+/** A tool_result's columns, written onto the row of its call. session undefined or null keeps the row's. */
+export interface ToolResultFill { result: unknown; is_error: boolean; ended_at: number; session?: number | null }
 
 function toAttempt(r: Raw): AttemptRow {
   return {
@@ -92,6 +98,7 @@ function toToolCall(r: Raw): ToolCallRow {
     is_error: fromBool(r.is_error),
     started_at: r.started_at as number,
     ended_at: orNull(r.ended_at),
+    call_id: orNull(r.call_id),
   };
 }
 
@@ -168,10 +175,10 @@ export class AttemptRepo {
     });
   }
 
-  /** ended_at = now; throws on an unknown session and on one already ended (a session ends once). */
-  endSession(id: number): void {
+  /** ended_at = `at` (default now); throws on an unknown session and on one already ended (a session ends once). */
+  endSession(id: number, at?: number): void {
     const r = this.store.db.prepare('UPDATE sessions SET ended_at = ? WHERE id = ? AND ended_at IS NULL')
-      .run(this.store.clock.now(), id);
+      .run(at ?? this.store.clock.now(), id);
     if (Number(r.changes) === 0) {
       const cur = row(this.store.db, 'SELECT id FROM sessions WHERE id = ?', id);
       if (!cur) throw new Error(`endSession: unknown session ${id}`);
@@ -190,13 +197,31 @@ export class AttemptRepo {
       const top = row(this.store.db, 'SELECT MAX(seq) AS seq FROM tool_calls WHERE attempt = ?', c.attempt);
       const seq = Number(top?.seq ?? 0) + 1;
       const r = this.store.db.prepare(
-        'INSERT INTO tool_calls (attempt, session, seq, tool, input, verdict, reason, result, is_error, started_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+        'INSERT INTO tool_calls (attempt, session, seq, tool, input, verdict, reason, result, is_error, started_at, ended_at, call_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       ).run(
         c.attempt, c.session ?? null, seq, c.tool, toJson(c.input), c.verdict, c.reason ?? null,
-        toJson(c.result), toBool(c.is_error), this.store.clock.now(),
+        toJson(c.result), toBool(c.is_error), c.started_at ?? this.store.clock.now(), c.ended_at ?? null, c.call_id ?? null,
       );
       return Number(r.lastInsertRowid);
     });
+  }
+
+  /**
+   * The tool_result of call `callId`: result, is_error, ended_at (and session, when given) on the attempt's latest
+   * row of that call that has no result yet (ended_at NULL). Returns the rows updated: 0 when there is none.
+   */
+  fillToolResult(attempt: number, callId: string, f: ToolResultFill): number {
+    const r = this.store.db.prepare(
+      `UPDATE tool_calls SET result = ?, is_error = ?, ended_at = ?, session = COALESCE(?, session)
+       WHERE id = (SELECT id FROM tool_calls WHERE attempt = ? AND call_id = ? AND ended_at IS NULL ORDER BY seq DESC LIMIT 1)`,
+    ).run(toJson(f.result), toBool(f.is_error), f.ended_at, f.session ?? null, attempt, callId);
+    return Number(r.changes);
+  }
+
+  /** Whether the attempt has a tool_calls row of call `callId` (with `open`, one with no result yet: ended_at NULL). */
+  hasToolCall(attempt: number, callId: string, o: { open?: boolean } = {}): boolean {
+    const open = o.open === true ? ' AND ended_at IS NULL' : '';
+    return row(this.store.db, `SELECT 1 AS x FROM tool_calls WHERE attempt = ? AND call_id = ?${open} LIMIT 1`, attempt, callId) !== undefined;
   }
 
   /** The attempt's tool calls ordered by seq; input/result parsed, is_error a boolean (false when not given). */

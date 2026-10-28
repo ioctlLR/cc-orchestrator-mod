@@ -471,3 +471,26 @@ CREATE TABLE seen_cursors (
 export const SCHEMA_V5: string = `
 ALTER TABLE tasks ADD COLUMN git_dir TEXT;
 `;
+
+// SCHEMA_V6 (STEP-2-PLAN.md §3 5b; G210, G211): the attempt ledger, one row per span of an attempt (a model
+// request, a tool run, a park, a hold, a lease wait; summaries and spill overflows as instants), read by active
+// time (7c) and the swap log (R7); and tool_calls.call_id, the engine's call id, so a tool_result fills the gate's
+// row of its own call (G184). ended_at NULL = open; detail is a JSON object. The (kind, started_at) index serves
+// LedgerRepo.overlapping.
+export const SCHEMA_V6: string = `
+ALTER TABLE tool_calls ADD COLUMN call_id TEXT;
+CREATE INDEX tool_calls_attempt_call ON tool_calls(attempt, call_id);
+
+CREATE TABLE attempt_ledger (
+  id INTEGER PRIMARY KEY,
+  attempt INTEGER NOT NULL,
+  session INTEGER,
+  kind TEXT NOT NULL CHECK(kind IN ('request', 'tool', 'park', 'hold', 'lease-wait', 'summarized', 'spill-overflow', 'spill-too-large')),
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  call_id TEXT,
+  detail TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX attempt_ledger_attempt ON attempt_ledger(attempt);
+CREATE INDEX attempt_ledger_kind_started ON attempt_ledger(kind, started_at);
+`;

@@ -98,6 +98,8 @@ import { EventRecorder, type RecordCtx } from '../../src/esa/events.ts';
 import { LedgerRepo, type LedgerKind, type LedgerRow } from '../../src/store/ledger.ts';
 import { ManifestRepo } from '../../src/store/manifests.ts';
 import { granted, lost, released, waiting } from '../helpers/fake-shared-lease.ts';
+import { ARTIFACT_MAX_BYTES } from '../../src/ports/artifacts.ts';
+import { askParentToGroups } from '../../src/esa/questions.ts';
 import { FILE, MODEL, launchTests, rig, settle, testsSpec, type Rig } from './backend-rig.ts';
 
 const T = Date.parse('2026-10-28T09:00:00.000Z');
@@ -453,5 +455,123 @@ describe('through the backend (W: wiring into src/esa/backend.ts)', () => {
     const after = r.worker.slice(n);
     assert.deepEqual(after.filter((e) => e.type === 'text' || e.type === 'thinking'), [], 'no text for the loop detector');
     assert.deepEqual(after.filter((e) => e.type === 'request').map((e) => e.type === 'request' && e.purpose), ['summarize']);
+  });
+});
+
+// Implementation review 1 regressions (5b): R1 a spill past ARTIFACT_MAX_BYTES is never read (a worker can
+// truncate a spill to any size): a spill-too-large instant { path, bytes, cap }, no artifacts row; a spill in a
+// subdirectory is not recorded. R2 a deny the backend makes itself (an ask_parent that does not convert, a stale
+// attempt, an internal failure) writes a 'deny' row with its reason and call_id, which the result fills. R3 holds
+// and parks are per job: one launch of an attempt ending while a replacement lives closes only its job's spans and
+// sessions (endJob). R4 a second result of a call writes nothing. R6 a call with no result is forgotten at its
+// session's end.
+describe('review regressions (R1–R6)', () => {
+  it('R1: a sparse 4 GiB spill is an overflow instant, read no further; a spill in a subdirectory is nothing', async () => {
+    const w = await direct();
+    w.feed(T, { type: 'session_start', conversation_id: 'c-1' });
+    const big = path.join(w.ctx.artifactDir, 'bash-big.txt');
+    fs.writeFileSync(big, 'hi');
+    fs.truncateSync(big, 4 * 1024 ** 3);
+    const sub = path.join(w.ctx.artifactDir, 'sub');
+    fs.mkdirSync(sub);
+    fs.writeFileSync(path.join(sub, 'read-s.txt'), 'small');
+    const t0 = Date.now();
+    try {
+      w.feed(T + 1, { type: 'spilled', call_id: 'b', path: big, lines: 1, tokens: 1 });
+    } finally {
+      fs.unlinkSync(big);
+    }
+    assert.ok(Date.now() - t0 < 2000, 'not read');
+    w.feed(T + 2, { type: 'spilled', call_id: 's', path: path.join(sub, 'read-s.txt'), lines: 1, tokens: 1 });
+    assert.deepEqual(w.r.h.store.artifacts.forTask(w.ctx.task), []);
+    const rows = w.ledger.forAttempt(w.ctx.attemptId, ['spill-too-large']);
+    assert.deepEqual(w.ledger.forAttempt(w.ctx.attemptId, ['spill-overflow']), [], 'not ESA\'s spill_overflow');
+    assert.deepEqual(rows.map((x: LedgerRow) => [x.started_at, x.ended_at, x.detail]),
+      [[T + 1, T + 1, { path: big, bytes: 4 * 1024 ** 3, cap: ARTIFACT_MAX_BYTES }]]);
+  });
+
+  it('R2: the backend\'s own denies are deny rows with the reason and call id, filled by their results', async () => {
+    const r = rig();
+    const l = await launchTests(r);
+    r.esa.event(l.job, { type: 'session_start', conversation_id: 'c-1' });
+    const bad = { question: 'Which?', citations: [{ path: FILE, lines: 'the top part' }] };
+    const conv = askParentToGroups(bad);
+    assert.ok(!conv.ok, 'harness: a malformed range');
+    const c1 = r.esa.call(l.job, 'ask_parent', bad, 'c-ask');
+    await c1.verdict;
+    r.esa.result(l.job, 'ask_parent', 'c-ask', true);
+    const real = r.gate.check;
+    r.gate.check = () => { throw new Error('boom'); };
+    const c2 = r.esa.call(l.job, 'read', { path: FILE }, 'c-int');
+    await c2.verdict;
+    r.gate.check = real;
+    r.h.store.attempts.end(l.attemptId, { state: 'failed' });
+    const c3 = r.esa.call(l.job, 'bash', { command: 'ls' }, 'c-stale');
+    assert.notEqual(await c3.verdict, 'allow');
+    await settle();
+    const rows = r.h.store.attempts.toolCalls(l.attemptId);
+    assert.deepEqual(rows.map((x) => [x.tool, x.verdict, x.call_id, x.reason === null]),
+      [['ask_parent', 'deny', 'c-ask', false], ['read', 'deny', 'c-int', false], ['bash', 'deny', 'c-stale', false]]);
+    assert.equal(rows[0]!.reason, conv.reason);
+    assert.deepEqual([rows[0]!.is_error, rows[0]!.ended_at === null, rows[0]!.input], [true, false, bad]);
+  });
+
+  it('R3: a hold is per job; endJob closes the ending job\'s spans and sessions only', async () => {
+    const w = await direct();
+    const id = w.ctx.attemptId;
+    const ev = (at: number, job: string, b: Body) => w.rec.record(id, je(at, b, 1, job));
+    ev(T + 1, 'j-a', { type: 'session_start', conversation_id: 'a' });
+    ev(T + 2, 'j-a', { type: 'hold', keep_lease: false });
+    w.rec.begin(w.ctx, T + 5);
+    ev(T + 6, 'j-b', { type: 'session_start', conversation_id: 'b' });
+    ev(T + 7, 'j-b', { type: 'hold', keep_lease: true });
+    ev(T + 8, 'j-b', { type: 'hold_released' });
+    w.rec.lease(MODEL, waiting(MODEL, 1), T + 9);
+    assert.deepEqual(w.ledger.forAttempt(id, ['lease-wait']), [], 'j-a still holds');
+    w.rec.endJob(id, 'j-a', T + 10);
+    w.rec.lease(MODEL, granted(MODEL), T + 20);
+    assert.deepEqual(spans(w.ledger, id, ['hold', 'lease-wait']),
+      [['hold', T + 2, T + 10, null], ['hold', T + 7, T + 8, null], ['lease-wait', T + 10, T + 20, null]]);
+    has(w.ledger.forAttempt(id, ['hold'])[0]!.detail, { closed_by: 'end' }, 'j-a\'s hold');
+    const s = w.r.h.store.attempts.sessions(id);
+    assert.deepEqual(s.map((x) => [x.esa_job, x.ended_at]), [['j-a', T + 10], ['j-b', null]]);
+  });
+
+  it('R3: through the backend, the first launch of an attempt ending while its replacement lives', async () => {
+    const r = rig();
+    const l = await launchTests(r);
+    const second = await r.backend.launch(l.spec);
+    const job2 = second.jobId!;
+    r.esa.event(l.job, { type: 'session_start', conversation_id: 'c-1' });
+    r.esa.event(l.job, { type: 'hold', keep_lease: false });
+    r.esa.event(job2, { type: 'session_start', conversation_id: 'c-2' });
+    r.esa.end(l.job, 'cancelled', { ended_by: 'cancel' });
+    await settle();
+    const ledger = new LedgerRepo(r.h.store);
+    assert.deepEqual(ledger.forAttempt(l.attemptId, ['hold']).map((x: LedgerRow) => [x.ended_at !== null, x.detail.closed_by]), [[true, 'end']]);
+    assert.deepEqual(r.h.store.attempts.sessions(l.attemptId).map((x) => [x.esa_job, x.ended_at !== null]), [[l.job, true], [job2, false]]);
+    r.esa.event(job2, { type: 'hold', keep_lease: false });
+    assert.equal(ledger.forAttempt(l.attemptId, ['hold']).length, 2, 'the replacement still records');
+  });
+
+  it('R4: a second result of a call writes nothing; R6: a call is forgotten at its session\'s end', async () => {
+    const w = await direct();
+    const id = w.ctx.attemptId;
+    w.feed(T, { type: 'session_start', conversation_id: 'c-1' });
+    w.r.h.store.attempts.recordToolCall({ attempt: id, tool: 'read', input: {}, verdict: 'allow', call_id: 'g' });
+    w.feed(T + 1, { type: 'tool_result', tool: 'read', call_id: 'g', result: { n: 1 }, is_error: false, duration_ms: 1 });
+    w.feed(T + 2, { type: 'tool_result', tool: 'read', call_id: 'g', result: { n: 2 }, is_error: true, duration_ms: 1 });
+    w.feed(T + 3, { type: 'tool_call', tool: 'read', call_id: 'e', input: { path: 'x' } });
+    w.feed(T + 4, { type: 'tool_result', tool: 'read', call_id: 'e', result: { n: 3 }, is_error: true });
+    w.feed(T + 5, { type: 'tool_result', tool: 'read', call_id: 'e', result: { n: 4 }, is_error: false });
+    w.feed(T + 6, { type: 'tool_call', tool: 'bash', call_id: 'late', input: { command: 'ls' } });
+    w.feed(T + 7, { type: 'session_end', how: 'relay' });
+    w.feed(T + 8, { type: 'session_start', conversation_id: 'c-2' }, 2);
+    w.feed(T + 9, { type: 'tool_result', tool: 'bash', call_id: 'late', result: {}, is_error: true }, 2);
+    const rows = w.r.h.store.attempts.toolCalls(id);
+    assert.deepEqual(rows.map((x) => [x.call_id, x.verdict, x.result, x.is_error, x.ended_at, x.input]), [
+      ['g', 'allow', { n: 1 }, false, T + 1, {}], ['e', 'engine', { n: 3 }, true, T + 4, { path: 'x' }],
+      ['late', 'engine', {}, true, T + 9, null]]);
+    assert.equal(w.ledger.forAttempt(id, ['tool']).length, 1, 'the second result adds no span');
   });
 });
