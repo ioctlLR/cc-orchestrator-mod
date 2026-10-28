@@ -202,6 +202,11 @@ export class SocketServer {
     }
   }
 
+  /** G353 (9b): whether a git_stream is open on the clone (false with no git_stream route). */
+  streamOpen(clone: string): boolean {
+    return this.#streams?.openOn(clone) ?? false;
+  }
+
   /** Stop accepting, kill live git streams, end open connections, clear the sweeper and unlink the socket. */
   async close(): Promise<void> {
     if (this.#sweeper !== undefined) {

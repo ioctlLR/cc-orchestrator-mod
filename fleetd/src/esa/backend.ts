@@ -496,7 +496,7 @@ export class EsaBackend implements AgentBackend {
         backend: 'esa',
         type: s.type,
         readOnly: false,
-        task: { id: s.task.id, worktree: s.worktree, exchangeDir: s.exchangeDir, artifactDir: s.artifactDir, namedPaths: [] },
+        task: { id: s.task.id, worktree: s.worktree, exchangeDir: s.exchangeDir, artifactDir: s.artifactDir, namedPaths: s.namedPaths ?? [] },
         diagnosticsPrefixes: s.type.diagnostics === true ? [...DIAGNOSTICS] : [],
         executableConfig: this.#d.config().policy.executable_config,
         stopping: a.trip !== undefined,

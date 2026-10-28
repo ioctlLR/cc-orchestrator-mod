@@ -1,5 +1,5 @@
 // StoreIssues: FleetPorts' default `issues` sub-port (STEP-2-PLAN.md §1 "FleetPorts", §3 0e):
-// raiseIssue writes through store.issues.raise, as StepOnePorts did. It never throws: a store
+// raiseIssue writes through store.issues.raise, as step 1's ports did. It never throws: a store
 // failure is logged (the engine calls it as an effect after its transaction has committed). The
 // outbox's `key` (0b, §2.4) goes to raise, which dedupes on issue_events.effect: a re-issue with
 // the same key appends no second event.

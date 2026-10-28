@@ -20,19 +20,6 @@
 //   The engine and gate wiring past what the socket shows (onAttemptEnded, the gate's tree dep)
 //   cannot be observed over the socket in step 1; it is stated here, not tested.
 //
-//   src/templates/step1-ports.ts (new, the implementer's): the engine's Ports in step 1, where
-//   git, issues chats and ESA jobs do not exist yet (step 2). main.ts passes this to the engine.
-//     export class StepOnePorts implements Ports { constructor(deps: { store: Store }) }
-//     - every effect is logged (util/log.ts), none throws synchronously;
-//     - raiseIssue(i) writes through store.issues.raise (an open issue row for i.account);
-//     - commitGate and snapshotAndReset reject with an Error whose message says "step 2";
-//       pollExternal does not throw and polls nothing (logged as "not available until step 2");
-//     - chooseType(candidates) resolves the first candidate;
-//     - ownsRef → false (no refs exist before step 2);
-//     - writeArtifact(task, name, v) keeps v in memory; readArtifact(task, name) returns it,
-//       undefined when none was written;
-//     - stopTask, deliverAnswer: logged only.
-//
 //   status gains one field (G3: "every error is listed in status"):
 //     config_errors: ConfigError[]   // source.current().errors, { file, kind, message } each
 //   shown only to an allowlisted peer (ctx.actingAccount set), like the router key status (G10):
@@ -75,12 +62,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { RouterFake } from '../helpers/router-fake.ts';
 import { call, type Reply } from '../helpers/socket-client.ts';
 import { basicJson, copyBasic } from '../helpers/config-tree.ts';
-import { memoryStore, seedPipeline } from '../helpers/store.ts';
 import { removeTree } from '../helpers/tmp.ts';
 import { PROTOCOL } from '../../src/socket/protocol.ts';
-import type { Ports } from '../../src/templates/ports.ts';
-import type { Store } from '../../src/store/store.ts';
-import type { TaskRow } from '../../src/store/tasks.ts';
 import {
   startDaemon, waitForSocket, waitExit, killAll, canConnect, pollUntil, daemonDirs,
   EXIT_LOCK_HELD, type DaemonDirs, type Proc,
@@ -337,59 +320,5 @@ describe('fleetd without --dev: the peer is the fleet uid (an issue chat\'s view
     assert.ok(proc.child.kill('SIGTERM'));
     assert.equal((await waitExit(proc, 10_000)).code, 0, proc.stderr());
     assertNoKey(proc.stdout() + proc.stderr(), 'the output');
-  });
-});
-
-describe('StepOnePorts (src/templates/step1-ports.ts): the engine\'s ports before step 2', () => {
-  // Imported dynamically so a missing module fails this block only, not the daemon tests above.
-  async function ports(store: Store): Promise<Ports> {
-    const mod = await import('../../src/templates/step1-ports.ts') as { StepOnePorts: new (d: { store: Store }) => Ports };
-    return new mod.StepOnePorts({ store });
-  }
-  const row = (id: number, root: number): TaskRow => ({ id, root, node: 'a', state: 'running' }) as unknown as TaskRow;
-
-  it('raiseIssue writes an open issue through IssueRepo', async () => {
-    const store = memoryStore();
-    try {
-      const p = await ports(store);
-      const root = seedPipeline(store, { account: 'owner' });
-      p.raiseIssue({ account: 'owner', kind: 'escalation', root, title: 'needs you', text: 'details' });
-      const open = store.issues.open('owner');
-      assert.equal(open.length, 1);
-      assert.equal(open[0]!.root, root);
-      assert.equal(open[0]!.title, 'needs you');
-      assert.equal(open[0]!.kind, 'escalation');
-    } finally {
-      store.close();
-    }
-  });
-
-  it('commitGate and snapshotAndReset fail with "step 2"; pollExternal does not throw', async () => {
-    const store = memoryStore();
-    try {
-      const p = await ports(store);
-      await assert.rejects(p.commitGate(row(2, 1)), /step 2/);
-      await assert.rejects(p.snapshotAndReset(1, 'last_gate'), /step 2/);
-      assert.doesNotThrow(() => p.pollExternal(row(2, 1)));
-      assert.equal(p.ownsRef(1, 'refs/heads/x'), false);
-    } finally {
-      store.close();
-    }
-  });
-
-  it('chooseType resolves the first candidate; artifacts read back; the rest are logged only', async () => {
-    const store = memoryStore();
-    try {
-      const p = await ports(store);
-      assert.equal(await p.chooseType(['implementer', 'fixer'], row(2, 1)), 'implementer');
-      assert.equal(p.readArtifact(row(2, 1), 'brief'), undefined);
-      p.writeArtifact(row(2, 1), 'brief', { text: 'x' });
-      assert.deepEqual(p.readArtifact(row(2, 1), 'brief'), { text: 'x' });
-      assert.equal(p.readArtifact(row(3, 1), 'brief'), undefined);
-      assert.doesNotThrow(() => p.stopTask(row(2, 1), 'cancel'));
-      assert.doesNotThrow(() => p.deliverAnswer(row(2, 1), 'yes'));
-    } finally {
-      store.close();
-    }
   });
 });

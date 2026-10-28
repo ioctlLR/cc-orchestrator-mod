@@ -1,0 +1,546 @@
+// wireFleetd: every fleetd component, in Lifecycle order (STEP-2-PLAN §1 "FleetPorts", "The outbox", §3 9b "main";
+// DESIGN §4 Commits and snapshots, Cleanup, §4a, §5 Paused, §11a; G46, G54, G59, G75, G99, G240, G243, G311, G313,
+// G328, G353, G400, R22). The seam and rules W1–W8 are pinned in the header of test/daemon/wiring.test.ts, C1 and C2
+// in test/daemon/wiring-close.test.ts. main.ts is its thin caller (args, paths, the lock, signals, exit codes).
+//
+// Startup, one component at a time: config → store → esa (the ESA engine, built once from the config at start) →
+// monitor → leases → engine (git, issues, artifacts, FleetPorts, the TemplateEngine) → gate (and its sweep) →
+// egress → backends (EsaBackend, the dev ScriptedBackend, the workers sub-port) → runners (bootstrap, test, integrate,
+// land, merge, external checks, cleanup, the script acts, the LaunchSpec builder) → outbox (resumeEffects) →
+// cleanup (startup's leftovers of closed pipelines, G46) → external (resume, G243) → merge (the forge poll) → socket
+// → jobs → scheduler. So when the scheduler starts, a pending effect has settled and a closed pipeline's leftovers
+// are gone (W4).
+//
+// Shutdown is Lifecycle's reverse: the scheduler is closed first (no tick, no launch); then `jobs` stops every live
+// local job with a handoff, /fleet stop's path (5a's stopAttempt: 'model' only on a resident model with no lease
+// wait and no swap open), leaving its attempts row running with that handoff for the next start's replacement
+// (G59); then the socket, the polls and the rest. R22: the pool's and ESA's shutdowns are each bounded
+// (CLOSE_BOUND_MS), since ESA's requeue timer after a forced revoke is not cancelled by close().
+//
+// At each attempt's end (the engine's onAttemptEnded): the gate drops its streak, the attempt is snapshotted under
+// refs/fleet/<root>/<task>/<attempt>/<seq> when its root has a worktree (G400; serial() on the worktree's git dir
+// orders it before a close's cleanup), and the scheduler ticks. Socket calls that reach the engine or the gate kick
+// a tick after them, as do the events the backends, the gate and the runners deliver.
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { Engine } from 'external-subagents/core';
+import { ScriptedBackend } from '../backends/scripted.ts';
+import type { AttemptHandle, LaunchSpec } from '../backends/types.ts';
+import type { ConfigSource, FleetConfig, TemplateDef } from '../config/types.ts';
+import { getentResolver } from '../config/users.ts';
+import { watchConfig } from '../config/watch.ts';
+import { EgressProxy, type Refusal } from '../egress/proxy.ts';
+import { EsaBackend } from '../esa/backend.ts';
+import { LeasePool } from '../esa/leases.ts';
+import { stopAttempt, workersPort } from '../esa/replace.ts';
+import { ensureExchangeDir } from '../exchange/dirs.ts';
+import { buildFirstTurn } from '../exchange/first-turn.ts';
+import { GitCommits } from '../git/commits.ts';
+import { gitEnv } from '../git/env.ts';
+import { git } from '../git/run.ts';
+import { gitActive, GitSnapshots } from '../git/snapshots.ts';
+import { gateTree, treeAtCall } from '../git/tree-view.ts';
+import { GitWorktrees } from '../git/worktrees.ts';
+import { createCitationValidator } from '../policy/citations.ts';
+import { PolicyGate } from '../policy/gate.ts';
+import { ARTIFACT_DIR_MODE, artifactDir, DiskArtifacts } from '../ports/artifacts.ts';
+import { closePort, type ClosePort } from '../ports/close.ts';
+import { FleetPorts, type SubPorts } from '../ports/fleet-ports.ts';
+import { StoreIssues } from '../ports/issues.ts';
+import { makeEngine } from '../router/esa-config.ts';
+import { RouterMonitor } from '../router/monitor.ts';
+import { readRouterKey } from '../router/router-key.ts';
+import { Bootstrapper } from '../runners/bootstrap/index.ts';
+import { Cleanup } from '../runners/cleanup.ts';
+import { ExternalChecks } from '../runners/external.ts';
+import { Integrate, integrateEvent } from '../runners/integrate.ts';
+import { Land } from '../runners/land.ts';
+import { Merge, mergeEvent } from '../runners/merge.ts';
+import { ScriptRunner } from '../runners/run.ts';
+import { TestRun, testRunEvent } from '../runners/test-run.ts';
+import { Scheduler, type LaunchSpecInput, type ScriptAct } from '../scheduler/loop.ts';
+import { buildCalls } from '../socket/handlers/index.ts';
+import { gcCall } from '../socket/handlers/gc.ts';
+import { guideCall } from '../socket/handlers/guide.ts';
+import { parcelImportCall } from '../socket/handlers/parcel-import.ts';
+import { parcelCalls, type ParcelDeps } from '../socket/handlers/parcels.ts';
+import { pauseCall } from '../socket/handlers/pause.ts';
+import { projectAddCall } from '../socket/handlers/project-add.ts';
+import { resultCall } from '../socket/handlers/result.ts';
+import { resumeCall } from '../socket/handlers/resume.ts';
+import { stopCall } from '../socket/handlers/stop.ts';
+import { peerCred } from '../socket/peer.ts';
+import { SocketServer } from '../socket/server.ts';
+import { Store } from '../store/store.ts';
+import { TemplateEngine, type EngineEvent } from '../templates/engine.ts';
+import { landingRung } from '../templates/ladder.ts';
+import { validateTemplates } from '../templates/validate.ts';
+import { WakeQueue } from '../wakes/queue.ts';
+import { realClock, type Clock, type TimerHandle } from '../util/clock.ts';
+import { log } from '../util/log.ts';
+import type { Args } from './args.ts';
+import { Lifecycle, type Component } from './lifecycle.ts';
+import type { Paths } from './paths.ts';
+import { fleetToolchains, fleetTools } from './tools.ts';
+
+/** The gate's sweep (aged asks → issues): how often it runs. */
+const SWEEP_MS = 10_000;
+/** How long a pipeline marked stale stays before fleetd cancels it (G246: unspecified; G352: belongs in policy.json). */
+const STALE_GRACE_MS = 3 * 24 * 60 * 60 * 1000;
+/** 6d's external:ci poll and the forge-merge poll (G421: not in policy.json yet). */
+export const EXTERNAL_POLL_MS = 60_000;
+export const FORGE_POLL_MS = 60_000;
+/** R22: the most shutdown waits on the lease pool's close and on ESA's shutdown, each. */
+export const CLOSE_BOUND_MS = 3000;
+/** The most shutdown waits for cleanups still running (idempotent: startup cleanup retakes what they leave). */
+export const CLEANUP_BOUND_MS = 3000;
+/** The most shutdown waits for the live jobs' handoff stops. */
+export const JOB_STOP_BOUND_MS = 30_000;
+
+/** Config files read only at start (the ESA engine's router URL and profiles, the monitor's cadences). */
+const RESTART_FILES = new Set(['endpoints.json', 'esa-profiles.json']);
+
+/** fleetd's own git hooks (git_stream's core.hooksPath): shipped with fleetd, outside every clone. */
+const GIT_HOOKS_DIR = path.resolve(import.meta.dirname, '..', '..', 'assets', 'git-hooks');
+
+/** Where G75's refused-egress log goes: <state>/egress/refused.jsonl, one Refusal as JSON per line. */
+const EGRESS_LOG = 'refused.jsonl';
+
+export interface WireDeps { args: Args; paths: Paths; clock?: Clock }
+
+export interface FleetdParts {
+  store: Store; engine: TemplateEngine; ports: FleetPorts; subPorts: SubPorts; gate: PolicyGate;
+  esa: Engine; leases: LeasePool; monitor: RouterMonitor; esaBackend: EsaBackend; scripted?: ScriptedBackend;
+  egress: EgressProxy; cleanup: Cleanup; external: ExternalChecks; merge: Merge;
+  scripts: Record<string, ScriptAct>; launchSpec: (i: LaunchSpecInput) => Promise<LaunchSpec>;
+  scheduler: Scheduler; server: SocketServer;
+}
+
+export interface Fleetd {
+  /** The very objects registered with Lifecycle, in order. */
+  readonly components: Component[];
+  /** Each part set when its component starts. */
+  readonly parts: Partial<FleetdParts>;
+  start(): Promise<void>;
+  stop(): Promise<void>;
+}
+
+const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** G422: worker events reach no ResyncWatcher yet, so a manifest edit by a worker is not synced; said at each load. */
+function warnUnsynced(cfg: FleetConfig): void {
+  const keys = [...cfg.projects.values()].filter((pr) => (pr.merge?.ecosystems.length ?? 0) > 0 || (pr.merge?.inputs.length ?? 0) > 0)
+    .map((pr) => pr.key);
+  if (keys.length > 0) {
+    log('warn', 'resync is not wired yet (G422): a worker\'s edit to a bootstrap input is not synced until the next bootstrap', { projects: keys });
+  }
+}
+
+/** `p`, or undefined once `ms` passed (the timer unref'd): shutdown never hangs on it. */
+async function bounded<T>(what: string, p: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => { log('warn', `shutdown: ${what} did not settle in ${ms} ms; not waiting`); resolve(undefined); }, ms);
+    timer.unref();
+  });
+  try {
+    return await Promise.race([p, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function wireFleetd(d: WireDeps): Fleetd {
+  const { args, paths: p } = d;
+  const clock = d.clock ?? realClock;
+  const fleetUid = process.getuid!();
+  const parts: Partial<FleetdParts> = {};
+  const components: Component[] = [];
+  const add = (c: Component): void => { components.push(c); };
+
+  let source!: ConfigSource;
+  let store!: Store;
+  let esa!: Engine;
+  let esaLive = false;
+  let monitor!: RouterMonitor;
+  let leases!: LeasePool;
+  let worktrees!: GitWorktrees;
+  let snapshots!: GitSnapshots;
+  let ports!: FleetPorts;
+  let artifacts!: DiskArtifacts;
+  let issues!: StoreIssues;
+  let engine!: TemplateEngine;
+  let gate!: PolicyGate;
+  let sweeper: TimerHandle | undefined;
+  let egress!: EgressProxy;
+  let esaBackend!: EsaBackend;
+  let scripted: ScriptedBackend | undefined;
+  let close!: ClosePort;
+  let cleanup!: Cleanup;
+  let external!: ExternalChecks;
+  let merge!: Merge;
+  let server: SocketServer | undefined;
+  let scheduler: Scheduler | undefined;
+  const config = (): FleetConfig => source.current();
+  const kick = (): void => { scheduler?.kick(); };
+  /** The engine's handle for everything outside the scheduler: a tick follows each event. */
+  const events = { handle: async (ev: EngineEvent): Promise<void> => { try { await engine.handle(ev); } finally { kick(); } } };
+  const live = (): AttemptHandle[] => [...esaBackend.live(), ...(scripted?.live() ?? [])];
+
+  add({
+    name: 'config',
+    start: () => {
+      source = watchConfig(p.configDir, { users: getentResolver(), fleetUid, dev: args.dev, validateTemplates, clock });
+      const errors = source.current().errors;
+      if (errors.length > 0) log('warn', 'config errors', { count: errors.length, files: errors.map((e) => e.file) });
+      warnUnsynced(source.current());
+      source.on('change', (cfg) => warnUnsynced(cfg));
+    },
+    stop: () => { source.close(); },
+  });
+  add({
+    name: 'store',
+    start: () => { store = Store.open(p.db, clock); parts.store = store; },
+    stop: () => { store.close(); },
+  });
+  add({
+    name: 'esa',
+    start: () => {
+      esa = makeEngine(config(), p);
+      parts.esa = esa;
+      // Built once: an edit to what it (or the monitor's cadences) reads applies only on a restart.
+      // ConfigSource has no off(), so a flag silences the listener after stop.
+      esaLive = true;
+      source.on('change', (_cfg, files) => {
+        const needRestart = files.filter((f) => RESTART_FILES.has(f));
+        if (esaLive && needRestart.length > 0) log('warn', `restart fleetd to apply ${needRestart.join(', ')}`);
+      });
+    },
+    stop: async () => { esaLive = false; await bounded('the ESA engine\'s shutdown', esa.shutdown(), CLOSE_BOUND_MS); },
+  });
+  add({
+    name: 'monitor',
+    start: () => {
+      monitor = new RouterMonitor({ reads: esa.router, keyFile: p.routerKey, config, store, clock });
+      parts.monitor = monitor;
+      monitor.start();
+    },
+    stop: () => monitor.stop(),
+  });
+  add({
+    name: 'leases',
+    start: () => { leases = new LeasePool({ esa, clock }); parts.leases = leases; },
+    // R22: a forced revoke leaves ESA's requeue timer pending; shutdown does not wait on the pool.
+    stop: async () => { await bounded('the lease pool\'s close', leases.close(), CLOSE_BOUND_MS); },
+  });
+  add({
+    name: 'engine',
+    start: () => {
+      worktrees = new GitWorktrees({ paths: p, store, config });
+      snapshots = new GitSnapshots({ paths: p, store, worktrees });
+      const commits = new GitCommits({ paths: p, store, worktrees });
+      issues = new StoreIssues({ store });
+      artifacts = new DiskArtifacts({ store, paths: p });
+      ports = new FleetPorts({
+        store, paths: p, issues, artifacts,
+        git: {
+          commitGate: (t, k) => commits.commitGate(t, k),
+          snapshotAndReset: (root, to, k) => snapshots.snapshotAndReset(root, to, k),
+          ownsRef: (root, ref) => snapshots.ownsRef(root, ref),
+        },
+      });
+      parts.ports = ports;
+      // The gate starts after the engine (it holds the engine); an attempt cannot end before both exist.
+      engine = new TemplateEngine({
+        store, config, ports, clock, steering: () => false,
+        onAttemptEnded: (a) => attemptEnded(a),
+      });
+      parts.engine = engine;
+    },
+    stop: () => {},
+  });
+  /** G400: the gate's streak dropped, the attempt's end snapshotted (when its root has a worktree), a tick. */
+  const attemptEnded = (attempt: number): void => {
+    try {
+      gate.attemptEnded(attempt);
+    } catch (e) {
+      log('error', 'gate: attemptEnded failed', { attempt, err: errText(e) });
+    }
+    const row = store.attempts.get(attempt);
+    const task = row === undefined ? undefined : store.tasks.get(row.task);
+    const root = task === undefined ? undefined : store.tasks.get(task.root);
+    if (root?.worktree !== null && root?.worktree !== undefined) {
+      snapshots.snapshot(attempt, 'end').catch((e: unknown) => log('warn', 'snapshot at an attempt\'s end failed', { attempt, err: errText(e) }));
+    }
+    kick();
+  };
+  add({
+    name: 'gate',
+    start: () => {
+      // The gate's tree is the one fleetd writes at each result-tool call (7a, §4a Out: write-tree, no ref).
+      gate = new PolicyGate({
+        store, config, clock, engine: events, citations: createCitationValidator(), tree: gateTree({ store, snapshots, worktrees }),
+      });
+      parts.gate = gate;
+      sweeper = clock.setInterval(() => {
+        try {
+          gate.sweep(clock.now());
+        } catch (error) {
+          log('error', 'gate sweep failed', { error });
+        }
+      }, SWEEP_MS);
+    },
+    stop: () => {
+      if (sweeper !== undefined) clock.clearInterval(sweeper);
+      sweeper = undefined;
+    },
+  });
+  add({
+    name: 'egress',
+    start: () => {
+      // G75: refusals persisted as JSONL under <state>/egress/ (kept apart from the proxy's runDir).
+      const dir = path.join(p.stateDir, 'egress');
+      const file = path.join(dir, EGRESS_LOG);
+      egress = new EgressProxy({
+        runDir: p.egressRun, clock,
+        log: (r: Refusal) => {
+          try {
+            fs.mkdirSync(dir, { recursive: true, mode: 0o750 });
+            fs.appendFileSync(file, `${JSON.stringify(r)}\n`, { mode: 0o640 });
+          } catch (e) {
+            log('error', 'egress: persisting a refusal failed', { sandbox: r.sandbox, reason: r.reason, err: errText(e) });
+          }
+        },
+      });
+      parts.egress = egress;
+    },
+    stop: () => {},
+  });
+  add({
+    name: 'backends',
+    start: () => {
+      esaBackend = new EsaBackend({
+        esa, leases, gate, engine: events, store, monitor, config, paths: p, clock,
+        // 6b's ResyncWatcher reads worker events once it is wired (G422); nothing else consumes them yet.
+        emit: () => {},
+        treeHash: (root) => snapshots.treeHash(root),   // G328
+      });
+      parts.esaBackend = esaBackend;
+      if (args.dev) {
+        scripted = new ScriptedBackend({ configDir: p.configDir, dev: true, gate, engine: events, store, config, clock });
+        parts.scripted = scripted;
+      }
+      // The engine's stop and answers: a cancelled or superseded task's handoff is never read, so its job stops
+      // with the session-file handoff, never a model turn (as the loop's stale stop, G294).
+      ports.set({
+        workers: workersPort({
+          store, resident: () => false,
+          backend: { live, deliverAnswer: (t, a, k) => esaBackend.deliverAnswer(t, a, k) },
+        }),
+      });
+    },
+    stop: () => {},
+  });
+  add({
+    name: 'runners',
+    start: () => {
+      const runner = new ScriptRunner({ paths: p, worktrees, home: os.homedir(), egress });
+      const tools = fleetTools();
+      const bootstrap = new Bootstrapper({
+        paths: p, store, config, clock, runner, tools, toolchains: fleetToolchains(tools), home: os.homedir(), issues,
+        // G423: neither is built yet; a project with no ecosystems (step 2's exit) reaches neither.
+        asks: { decide: async () => ({ state: 'denied', ask: 0, reason: 'bootstrap asks are not wired yet (G423)' }) },
+        download: async (dl) => { throw new Error(`fleetd's own downloads are not wired yet (G423): ${dl.url}`); },
+        failRoot: (f) => failRoot(f),
+      });
+      const testRun = new TestRun({ paths: p, store, config, worktrees, runner, issues });
+      const integrate = new Integrate({ paths: p, store, config, worktrees, runner, bootstrap, artifacts, issues });
+      const land = new Land({ paths: p, store, config, worktrees, runner, artifacts, issues });
+      merge = new Merge({
+        paths: p, store, config, worktrees, runner, wakes: new WakeQueue(store), issues, events, clock, intervalMs: FORGE_POLL_MS,
+      });
+      parts.merge = merge;
+      external = new ExternalChecks({ paths: p, store, config, artifacts, issues, events, clock, intervalMs: EXTERNAL_POLL_MS });
+      parts.external = external;
+      cleanup = new Cleanup({
+        paths: p, store, config, clock, issues, events, staleGraceMs: STALE_GRACE_MS,
+        streamOpen: (clone) => server?.streamOpen(clone) ?? false,   // G353
+        gitBusy: (clone) => gitActive(clone),                         // G313: fleetd's serial() git acts
+      });
+      parts.cleanup = cleanup;
+      close = closePort({ store, issues, cleanup, worktrees, live, clock });
+      ports.set({ external, cleanup: close });
+      parts.subPorts = ports.subPorts();
+      // W3: the script acts (G380). An outcome with no event (G241, G334, G370) leaves the task running and the
+      // runner's issue standing.
+      const scripts: Record<string, ScriptAct> = {
+        test: async (t) => testRunEvent(await testRun.run(t)),
+        integrate: async (t) => integrateEvent(t, await integrate.run(t)),
+        land: (t) => land.run(t),
+        merge: async (t) => mergeEvent(t, await merge.run(t)),
+      };
+      parts.scripts = scripts;
+      parts.launchSpec = (i) => launchSpec(i, bootstrap);
+    },
+    stop: () => {},
+  });
+  /**
+   * G423, DESIGN §4 Bootstrap "a failing bootstrap fails the pipeline root before any attempt starts": each running
+   * task of the root (the one being launched) has its attempts row ended cancelled (no attempt used) and escalates with
+   * a bootstrap trigger, through the engine's own ops; with none running, an issue for the account instead.
+   */
+  const failRoot = async (f: { root: number; reason: string; report?: string }): Promise<void> => {
+    const trigger = { kind: 'bootstrap', root: f.root, reason: f.reason, ...(f.report !== undefined ? { report: f.report } : {}) };
+    const running = store.tasks.byRoot(f.root).filter((t) => t.state === 'running'
+      && store.attempts.byTask(t.id).some((a) => a.state === 'running'));
+    for (const t of running) {
+      await engine.execute([
+        { op: 'end-attempt', task: t.id, end: { state: 'cancelled', ended_by: 'bootstrap' } },
+        { op: 'escalate', task: t.id, trigger, reason: `the bootstrap of its worktree failed: ${f.reason}`, rung: landingRung(trigger) },
+      ]).catch((e: unknown) => log('error', 'bootstrap: escalating a failed bootstrap failed', { root: f.root, task: t.id, err: errText(e) }));
+    }
+    kick();
+    if (running.length > 0) return;
+    const pl = store.pipelines.get(f.root);
+    if (pl === undefined) return;
+    issues.raiseIssue({ account: pl.account, kind: 'bootstrap', root: f.root, title: `the bootstrap of pipeline ${f.root} failed`,
+      text: `${f.reason}${f.report !== undefined ? ` (report: ${f.report})` : ''}` });
+  };
+  /** The LaunchSpec for a claimed task (W5): its worktree (bootstrapped once), artifact and exchange dirs, first turn. */
+  const launchSpec = async (i: LaunchSpecInput, bootstrap: Bootstrapper): Promise<LaunchSpec> => {
+    const t = i.task;
+    const pl = store.pipelines.get(t.root);
+    if (pl === undefined) throw new Error(`launch: task ${t.id} has no pipeline`);
+    if (t.project === null) throw new Error(`launch: task ${t.id} has no project, so no worktree to run in`);
+    const card = (pl.template_def as TemplateDef).parent !== undefined;
+    const rec = card ? await worktrees.ensureCard(t.root) : await worktrees.ensureSpec(t.root);
+    // DESIGN §4 Bootstrap: once per worktree, before the first attempt in it; a card's failure fails its root.
+    if (card) {
+      const spec = pl.parent_task === null ? undefined : store.tasks.get(pl.parent_task)?.root;
+      if (spec !== undefined && bootstrap.status(spec) === undefined) await bootstrap.bootstrap({ root: spec, kind: 'spec' });
+    }
+    // A card whose last bootstrap failed is bootstrapped again (a retry after its escalation, G423).
+    let st = bootstrap.status(t.root);
+    if (st === undefined || (card && !st.ok)) st = await bootstrap.bootstrap({ root: t.root, kind: card ? 'card' : 'spec' });
+    // failRoot has escalated the task: this launch delivers nothing (the loop's attempt-failed is then refused).
+    if (!st.ok && card) throw new Error(`the bootstrap of card ${t.root}'s worktree failed: ${st.reason ?? 'no reason given'}`);
+    const art = artifactDir(p, t.id);
+    fs.mkdirSync(art, { recursive: true, mode: ARTIFACT_DIR_MODE });
+    const session = i.replacement ? store.attempts.sessions(i.attemptId).length + 1 : 1;
+    const exch = ensureExchangeDir(p, t.id, i.attemptId, session);
+    const ft = await buildFirstTurn({
+      paths: p, store, engine, artifacts, citations: createCitationValidator(),
+      current: (revs, cited) => treeAtCall({ store, snapshots, worktrees }, t.id, { revs, paths: cited }),
+    }, {
+      task: t.id, attempt: i.attemptId, worktree: rec.worktree, exchangeDir: exch,
+      ...(i.handoff !== undefined ? { handoff: { summary: i.handoff, citations: [] } } : {}),
+    });
+    return {
+      task: t, attemptId: i.attemptId, attemptN: i.attemptN, type: i.type, account: i.account,
+      worktree: rec.worktree, gitDir: rec.gitDir, artifactDir: art, exchangeDir: exch, firstTurn: ft.text,
+      replacement: i.replacement, ...(i.handoff !== undefined ? { handoff: i.handoff } : {}), namedPaths: ft.namedPaths,
+    };
+  };
+  add({
+    // STEP-2-PLAN §1 "The outbox" (0b): effects a previous process committed but did not settle are re-issued
+    // before anything can start work. Never rejects.
+    name: 'outbox',
+    start: () => engine.resumeEffects(),
+    stop: () => {},
+  });
+  add({
+    // G46: leftovers of pipelines that closed while no cleanup ran (a crash, or a close before 9b), after the
+    // resumed effects' own cleanups.
+    name: 'cleanup',
+    start: async () => {
+      await close.settled();
+      await cleanup.startup();
+    },
+    stop: async () => { await bounded('pending cleanups', close.settled(), CLEANUP_BOUND_MS); },
+  });
+  add({
+    name: 'external',
+    start: () => { external.resume(); },   // G243: poll-external settles when issued, so the polls resume here
+    stop: () => { external.stop(); },
+  });
+  add({
+    name: 'merge',
+    start: () => { merge.start(); },        // 6d's forge-merge poll
+    stop: () => { merge.stop(); },
+  });
+  add({
+    name: 'socket',
+    start: async () => {
+      const parcelDeps: ParcelDeps = {
+        store, config, parcelsDir: p.parcels, projectsDir: p.projects,
+        git: { run: (gitDir, a, o) => git(gitEnv(p, { gitDir }), a, o) },
+      };
+      // A socket call that reaches the engine or the gate is followed by a tick.
+      const kicking = {
+        assign: (...a: Parameters<TemplateEngine['assign']>) => { try { return engine.assign(...a); } finally { kick(); } },
+        handle: events.handle,
+        approveAhead: (...a: Parameters<TemplateEngine['approveAhead']>) => { try { engine.approveAhead(...a); } finally { kick(); } },
+      };
+      const gateCalls = {
+        approve: (...a: Parameters<PolicyGate['approve']>) => { try { gate.approve(...a); } finally { kick(); } },
+        deny: (...a: Parameters<PolicyGate['deny']>) => { try { gate.deny(...a); } finally { kick(); } },
+      };
+      const sched = {
+        pause: () => { scheduler?.pause(); },
+        resume: () => { scheduler?.resume(); },
+        stop: () => scheduler?.stop() ?? 0,
+        state: () => scheduler?.state() ?? 'running',
+      };
+      const calls = [
+        ...buildCalls({ engine: kicking, gate: gateCalls, monitor, keyStatus: () => readRouterKey(p.routerKey), store, config, dev: args.dev }),
+        projectAddCall({ paths: p, configDir: p.configDir, config }),
+        ...parcelCalls(parcelDeps), parcelImportCall(parcelDeps),
+        resultCall({ store, config, paths: p }), guideCall({ store, config }), gcCall({ store, config, cleanup }),
+        pauseCall({ config, scheduler: sched }), resumeCall({ config, scheduler: sched }), stopCall({ config, scheduler: sched }),
+      ];
+      server = new SocketServer({
+        store, config: source, clock, peerCred, fleetUid, dev: args.dev, calls,
+        gitStream: { paths: p, hooksDir: GIT_HOOKS_DIR },
+      });
+      parts.server = server;
+      await server.listen(p.socket);
+    },
+    stop: async () => { await server?.close(); },
+  });
+  add({
+    // W6: started just before the scheduler, so it stops right after the scheduler closed and before anything else:
+    // each live local job stopped with a handoff, its attempts row left running with it (G59).
+    name: 'jobs',
+    start: () => {},
+    stop: async () => {
+      const resident = (model: string): boolean => monitor.view().models[model]?.resident === true
+        && leases.waiting(model) === null && store.endpoints.openSwaps('llama-router').length === 0;
+      const stops = esaBackend.live().map((h) => stopAttempt({ store, resident }, h)
+        .catch((e: unknown) => log('error', 'shutdown: stopping a job failed', { attempt: h.attemptId, err: errText(e) })));
+      await bounded('the live jobs\' stops', Promise.allSettled(stops), JOB_STOP_BOUND_MS);
+    },
+  });
+  add({
+    name: 'scheduler',
+    start: async () => {
+      scheduler = new Scheduler({
+        store, engine, monitor, leases, esa: esaBackend, ...(scripted !== undefined ? { scripted } : {}),
+        scripts: parts.scripts!, launchSpec: parts.launchSpec!, config, paths: p, clock, dev: args.dev,
+      });
+      parts.scheduler = scheduler;
+      await scheduler.start();
+    },
+    stop: async () => { await scheduler?.close(); },
+  });
+
+  const lc = new Lifecycle();
+  for (const c of components) lc.register(c);
+  return {
+    components,
+    parts,
+    start: () => lc.start(),
+    stop: () => lc.stop(),
+  };
+}

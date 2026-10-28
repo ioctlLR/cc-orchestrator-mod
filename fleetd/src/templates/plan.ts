@@ -86,6 +86,8 @@ export type Op =
   | { op: 'stop'; task: TaskId; why: 'cancel' | 'superseded' }
   | { op: 'write-artifact'; task: TaskId; name: string; value: unknown }
   | { op: 'deliver-answer'; task: TaskId; answer: unknown }
+  /** §4 Cleanup (G46, G240): a closed pipeline's worktree, branch, refs/fleet/<root>/ and job dirs; queued by `close`. */
+  | { op: 'cleanup'; root: TaskId }
   /** Async: ports.commitGate(task); follow-up [set-last-gate on its root, ...then]. */
   | { op: 'commit-gate'; task: TaskId; then: Plan }
   /** Async: ports.snapshotAndReset(root, to); follow-up `then`. `task` carries a failure's escalation. */
@@ -93,7 +95,7 @@ export type Op =
 
 export type Plan = Op[];
 
-export const EFFECT_OPS = ['raise-issue', 'poll-external', 'stop', 'write-artifact', 'deliver-answer', 'commit-gate',
+export const EFFECT_OPS = ['raise-issue', 'poll-external', 'stop', 'write-artifact', 'deliver-answer', 'cleanup', 'commit-gate',
   'snapshot-reset'] as const;
 export type EffectOp = Extract<Op, { op: typeof EFFECT_OPS[number] }>;
 /** Effects that resolve later and carry a follow-up plan: only handle() and execute() may issue them.

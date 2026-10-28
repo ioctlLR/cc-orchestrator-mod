@@ -237,6 +237,26 @@ describe('ScriptedBackend (G54)', () => {
     });
   }
 
+  it('S5: two cite files with one basename are copied to distinct paths (their layout under scripted/ kept)', async () => {
+    const cite = [{ header: 'a', file: 'a/sheet.md' }, { header: 'b', file: 'b/sheet.md' }];
+    const w = world({ scripted: { 'fact-gatherer.json': JSON.stringify({ facts: [{ handoff: { outcome: 'done', summary: 'two sheets', cite } }] }) } });
+    for (const d of ['a', 'b']) {
+      fs.mkdirSync(path.join(w.configDir, 'scripted', d));
+      fs.writeFileSync(path.join(w.configDir, 'scripted', d, 'sheet.md'), `${d}1\n${d}2\n`);
+    }
+    const cardRoot = await cardAt(w.h, 'facts');
+    const facts = latest(w.h.store, cardRoot, 'facts');
+    const spec = specFor(w, facts, 'fact-gatherer');
+    await w.backend.launch(spec);
+    await until('the handoff', () => ofTask(w, facts.id).length > 0);
+    const ev = ofTask(w, facts.id)[0]!;
+    assert.equal(ev.kind, 'handoff', JSON.stringify(ev));
+    if (ev.kind !== 'handoff') return;
+    const paths = ev.citations.map((g) => g.citations[0]!.path);
+    assert.deepEqual(paths, [path.join(spec.artifactDir, 'a', 'sheet.md'), path.join(spec.artifactDir, 'b', 'sheet.md')]);
+    assert.deepEqual(paths.map((f) => fs.readFileSync(f, 'utf8')), ['a1\na2\n', 'b1\nb2\n']);
+  });
+
   it('S7: an answer the gate denies fails the attempt harness (fleet_verdict at a produce node)', async () => {
     const step = { verdict: { decision: 'accept', notes: 'not a check' } };
     const w = world({ scripted: { 'fact-gatherer.json': JSON.stringify({ facts: [step] }) } });

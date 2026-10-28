@@ -7,7 +7,9 @@
 //   exactly the arguments it was given (rest parameters, so a trailing argument such as 0b's
 //   effect key reaches the sub-port), and returns what it returned;
 // - no error handling here: a throw or rejection reaches the caller unchanged;
-// - with no sub-ports set it behaves as StepOnePorts, except that artifacts are on disk.
+// - with no sub-ports set, the effects that need git, workers, external checks or cleanup are refused
+//   (commitGate, snapshotAndReset) or only logged; issues go to the store and artifacts to disk.
+// 9b adds the `cleanup` sub-port (G46, G240: the engine's `cleanup` effect on close; main wires 6d's Cleanup).
 
 import type { TaskId } from '../domain.ts';
 import type { Paths } from '../daemon/paths.ts';
@@ -24,6 +26,7 @@ export type ExternalPort = Pick<Ports, 'pollExternal'>;
 export type IssuesPort = Pick<Ports, 'raiseIssue'>;
 export type ArtifactsPort = Pick<Ports, 'readArtifact' | 'writeArtifact'>;
 export type ChooserPort = Pick<Ports, 'chooseType'>;
+export type CleanupPort = Pick<Ports, 'cleanup'>;
 
 export interface SubPorts {
   git: GitPort;
@@ -32,6 +35,7 @@ export interface SubPorts {
   issues: IssuesPort;
   artifacts: ArtifactsPort;
   chooser: ChooserPort;
+  cleanup: CleanupPort;
 }
 
 const LATER = 'not available until step 2';
@@ -71,6 +75,13 @@ class NoExternal implements ExternalPort {
   }
 }
 
+/** Until 9b wires 6d's Cleanup: nothing removed; logged only (startup cleanup takes the leftovers later). */
+class NoCleanup implements CleanupPort {
+  cleanup(root: TaskId): void {
+    log('info', 'ports: cleanup skipped', { root, why: 'no cleanup wired' });
+  }
+}
+
 /** Until step 3's Haiku: the first candidate. */
 class FirstCandidate implements ChooserPort {
   async chooseType(candidates: string[], task: TaskRow): Promise<string> {
@@ -81,7 +92,7 @@ class FirstCandidate implements ChooserPort {
   }
 }
 
-const KEYS: readonly (keyof SubPorts)[] = ['git', 'workers', 'external', 'issues', 'artifacts', 'chooser'];
+const KEYS: readonly (keyof SubPorts)[] = ['git', 'workers', 'external', 'issues', 'artifacts', 'chooser', 'cleanup'];
 
 export class FleetPorts implements Ports {
   readonly #sub: SubPorts;
@@ -94,8 +105,14 @@ export class FleetPorts implements Ports {
       issues: new StoreIssues({ store: d.store }),
       artifacts: new DiskArtifacts({ store: d.store, paths: d.paths }),
       chooser: new FirstCandidate(),
+      cleanup: new NoCleanup(),
     };
     this.set(d);
+  }
+
+  /** A copy of the current sub-ports (9b's wiring shows them). */
+  subPorts(): SubPorts {
+    return { ...this.#sub };
   }
 
   /** Replaces the named sub-ports (an undefined value is ignored); the rest are kept. */
@@ -144,5 +161,9 @@ export class FleetPorts implements Ports {
 
   writeArtifact(...args: Parameters<Ports['writeArtifact']>): ReturnType<Ports['writeArtifact']> {
     return this.#sub.artifacts.writeArtifact(...args);
+  }
+
+  cleanup(...args: Parameters<Ports['cleanup']>): ReturnType<Ports['cleanup']> {
+    return this.#sub.cleanup.cleanup(...args);
   }
 }

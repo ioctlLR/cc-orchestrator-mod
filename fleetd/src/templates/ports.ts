@@ -37,6 +37,9 @@ export interface Ports {
   readArtifact(task: TaskRow, name: string): unknown;
   /** An effect: the pipeline input on its root, and the implicit spec parent's `cards[]` on its decompose. */
   writeArtifact(task: TaskRow, name: string, value: unknown, key?: number): void;
+  /** §4 Cleanup (G46, G240): a closed or cancelled pipeline's leftovers removed; fire and forget, idempotent
+   *  (startup cleanup re-runs what a crash left). */
+  cleanup(root: TaskId, key?: number): void;
 }
 
 /** One item of a list artifact (`cards[]`, `qa-runs[]`); `deps` are 0-based indices of earlier items of the same list. */

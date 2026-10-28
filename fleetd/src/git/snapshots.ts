@@ -80,6 +80,13 @@ export function serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return mine;
 }
 
+/** G313 (9b): whether a serial() act (a commit, snapshot, reset or tree hash) is queued or running on a git dir under `dir`. */
+export function gitActive(dir: string): boolean {
+  const base = path.resolve(dir);
+  for (const k of turns.keys()) if (k === base || k.startsWith(`${base}${path.sep}`)) return true;
+  return false;
+}
+
 /** The commit `rev` names, or undefined. */
 export async function commitOf(e: GitEnv, rev: string): Promise<string | undefined> {
   const r = await git(e, ['rev-parse', '--verify', '-q', `${rev}^{commit}`], { okCodes: [0, 1] });

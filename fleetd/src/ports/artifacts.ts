@@ -1,6 +1,6 @@
 // DiskArtifacts: artifacts on disk with an `artifacts` index row (STEP-2-PLAN.md §3 0e; §6 G47;
 // DESIGN §8 Storage, §4 Templates "Nodes declare named artifacts"). FleetPorts' default
-// `artifacts` sub-port; it replaces StepOnePorts' in-memory map. The rules are pinned in the
+// `artifacts` sub-port; it replaces step 1's in-memory map. The rules are pinned in the
 // header of test/ports/artifacts.test.ts. Both methods are synchronous (the engine reads inside
 // its transaction); logs carry ids and names only, never a value.
 //

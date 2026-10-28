@@ -182,6 +182,13 @@ export class GitStreams {
     socket.resume();
   }
 
+  /** G353 (9b): whether a stream is live on the clone at `clone` (<projects>/<key>): cleanup's pruneIncoming and gc skip it. */
+  openOn(clone: string): boolean {
+    const want = path.resolve(clone);
+    for (const s of this.#live) if (path.join(this.#deps.paths.projects, ...s.project.split('/')) === want) return true;
+    return false;
+  }
+
   /** Kills every live stream ('shutdown'), refuses new ones, and resolves once each git has settled. The server destroys the other upgraded sockets. */
   async close(): Promise<void> {
     this.#closed = true;

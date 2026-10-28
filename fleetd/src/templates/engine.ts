@@ -476,6 +476,7 @@ export class TemplateEngine {
       case 'stop': this.#ports.stopTask(this.#task(op.task), op.why, key); return undefined;
       case 'write-artifact': this.#ports.writeArtifact(this.#task(op.task), op.name, op.value, key); return undefined;
       case 'deliver-answer': this.#ports.deliverAnswer(this.#task(op.task), op.answer, key); return undefined;
+      case 'cleanup': this.#ports.cleanup(op.root, key); return undefined;
       case 'commit-gate': {
         const t = this.#task(op.task);
         const then = op.then;
@@ -522,7 +523,7 @@ export class TemplateEngine {
     if (isEffectOp(op)) {
       if (ASYNC_EFFECT_OPS.has(op.op) && !tx.allowAsync) throw new Error(`${op.op} is async: not allowed in assign or promote`);
       const task = 'task' in op ? this.#task(op.task) : undefined;
-      const root = op.op === 'snapshot-reset' ? op.root : op.op === 'raise-issue' ? op.issue.root : task?.root;
+      const root = op.op === 'snapshot-reset' || op.op === 'cleanup' ? op.root : op.op === 'raise-issue' ? op.issue.root : task?.root;
       tx.fx.push(this.#store.effects.add(op, task?.id, root));
       return;
     }
@@ -577,6 +578,9 @@ export class TemplateEngine {
       case 'close':
         this.#setState(op.root, op.as === 'closed' ? 'done' : 'cancelled', op.as === 'closed' ? 'pipeline closed' : 'pipeline cancelled');
         this.#store.pipelines.close(op.root, op.as);
+        // G46, G240: the cleanup is an outbox effect, so a crash between the close and the clean re-runs it (startup
+        // cleanup takes what is left). Its port also raises G99's completion (the wiring's close port, src/ports/close.ts).
+        this.#applyOp(tx, { op: 'cleanup', root: op.root });
         return;
       case 'cancel-pipeline': this.#apply(tx, planCancel(this.#openTree(op.root))); return;
       case 'supersede': this.#supersede(tx, op.root, op.except); return;

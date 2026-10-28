@@ -21,6 +21,9 @@
 //   headers, paths and notes; summaries keep their newlines only). The first line and the `Worktree:` last line
 //   are fleetd's own.
 // - What one first turn copies is capped (FIRST_TURN_DELIVERY_BYTES); past it the rest is listed undelivered.
+// - 9b (the exit run's second tests attempt): a check's send-back notes on the task (`notes.send_back`) are quoted,
+//   fenced, after the inputs and before the handoff. Review findings, a red run's report and conflict groups are not
+//   yet (first-turn.test.ts's "Open").
 
 import { isAbsolute, posix } from 'node:path';
 import type { Paths } from '../daemon/paths.ts';
@@ -146,6 +149,11 @@ export async function buildFirstTurn(d: FirstTurnDeps, o: { task: TaskId; attemp
     sections.push({ intro, ...got });
   }
 
+  const back = sendBack(task.notes);
+  if (back !== undefined) {
+    sections.push({ intro: [`Sent back by task ${back.from ?? '(unknown)'}; its notes:`], quoted: textLines(back.text), groups: [], undelivered: [] });
+  }
+
   const handoff = o.handoff ?? ownHandoff(task.handoff);
   if (handoff !== undefined) {
     const got = deliver(task.id, handoff.citations);
@@ -178,6 +186,15 @@ export async function buildFirstTurn(d: FirstTurnDeps, o: { task: TaskId; attemp
     manifest,
     undelivered: sections.flatMap((s) => s.undelivered),
   };
+}
+
+/** A check's send-back notes on the appended task (routing.ts: `notes.send_back`, a string or G21's { kind, text }). */
+function sendBack(notes: unknown): { text: string; from?: number } | undefined {
+  if (!isRecord(notes)) return undefined;
+  const n = notes.send_back;
+  const text = typeof n === 'string' ? n : isRecord(n) && typeof n.text === 'string' ? n.text : undefined;
+  if (text === undefined || text === '') return undefined;
+  return { text, ...(typeof notes.from === 'number' ? { from: notes.from } : {}) };
 }
 
 /** The task's own kept handoff, when it has a summary or citations. */

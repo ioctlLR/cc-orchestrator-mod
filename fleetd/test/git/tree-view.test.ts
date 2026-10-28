@@ -491,12 +491,12 @@ describe('T12: the gate\'s tree dep (main.ts wiring)', { timeout: 60_000 }, () =
     assert.equal(none.rev, v.rev, 'no citations: the same tree, nothing to count');
   });
 
-  it('main.ts builds the gate with gateTree, and NO_TREE is gone', () => {
-    const src = fs.readFileSync(path.join(fleetdDir, 'src/main.ts'), 'utf8');
+  it('wire.ts builds the gate with gateTree, and NO_TREE is gone (9b moved it from main.ts)', () => {
+    const src = fs.readFileSync(path.join(fleetdDir, 'src/daemon/wire.ts'), 'utf8');
     assert.ok(!src.includes('NO_TREE'), 'NO_TREE is gone');
-    assert.match(src, /import\s*\{[^}]*\bgateTree\b[^}]*\}\s*from\s*'\.\/git\/tree-view\.ts'/, 'gateTree is imported from git/tree-view.ts');
+    assert.match(src, /import\s*\{[^}]*\bgateTree\b[^}]*\}\s*from\s*'\.\.\/git\/tree-view\.ts'/, 'gateTree is imported from git/tree-view.ts');
     const at = src.indexOf('new PolicyGate(');
-    assert.ok(at >= 0, 'main.ts builds a PolicyGate');
+    assert.ok(at >= 0, 'wire.ts builds a PolicyGate');
     assert.match(src.slice(at, at + 600), /\btree:\s*gateTree\(/, 'the gate\'s tree dep is gateTree(...)');
   });
 });

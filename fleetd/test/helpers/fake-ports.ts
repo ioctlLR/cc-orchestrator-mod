@@ -14,6 +14,7 @@
 //       deliverAnswer(task: TaskRow, answer: unknown): void;
 //       readArtifact(task: TaskRow, name: string): unknown;           // a query: may run inside the tx
 //       writeArtifact(task: TaskRow, name: string, value: unknown): void;  // an effect: after commit
+//       cleanup(root: TaskId): void;                                   // 9b (G46, G240): queued by every close
 //     }
 //     interface SpawnItem { input: unknown; deps?: number[] }       // a list artifact's item (`cards[]`)
 //
@@ -160,6 +161,10 @@ export class FakePorts implements Ports {
   writeArtifact(task: TaskRow, name: string, value: unknown): void {
     this.#record('writeArtifact', [task, name, value]);
     this.#artifacts.set(key(task.id, name), structuredClone(value));
+  }
+
+  cleanup(root: TaskId): void {
+    this.#record('cleanup', [root]);
   }
 
   #record(method: PortMethod, args: unknown[]): void {

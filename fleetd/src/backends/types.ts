@@ -1,5 +1,5 @@
 // One backend interface for both engines (STEP-2-PLAN §1 "One backend interface", §2.1). EsaBackend (1c)
-// implements it now, ClaudeBackend (item 4) and ScriptedBackend (9b) later. The scheduler, loop detection, active
+// and ScriptedBackend (9b, dev only) implement it; ClaudeBackend (item 4) later. The scheduler, loop detection, active
 // time and the recorder read one WorkerEvent stream, so a new backend adds a producer, not consumers.
 
 import type { AgentType } from '../config/types.ts';
@@ -12,6 +12,8 @@ export interface LaunchSpec {
   firstTurn: string;                 // 7a's manifest text (task, inputs' citations, handoff), never content
   handoff?: string;                  // X10 replacement
   replacement: boolean;
+  /** G311: 7a's namedPaths(card), the worktree-relative paths the card names, for the evaluator's ctx.task. */
+  namedPaths?: string[];
 }
 
 export interface AttemptHandle {
