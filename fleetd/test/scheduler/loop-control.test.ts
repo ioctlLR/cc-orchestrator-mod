@@ -1,0 +1,363 @@
+// Sub-item 8b: pause, resume and stop; Anthropic-typed tasks (G54); script acts; startup (the seam and rules T,
+// I, L: loop-tick.test.ts's header). Rig: loop-rig.ts.
+//
+// Rules pinned here [sources]:
+//   P1 pause(): state 'paused' (a stopped loop stays 'stopped'); the planner sees paused (8a P11: every in-flight
+//      attempt held without its lease, nothing launched); Anthropic-typed launches and script acts go on.
+//      resume(): state 'running'; the planner releases the held attempts (P5 room). [§5 Paused "holds every local
+//      job, giving up its lease (X3), and stops launches"; "Anthropic agents need no GPU and keep running under a
+//      pause"; script acts need no GPU either (G383)]
+//   P2 stop(): state 'stopped'; returns how many live local handles it began stopping, at once (a 'model' handoff
+//      can take minutes; the socket answers at once). Each through 5a's stopAttempt ('model' for a running job on
+//      a model the view shows resident, else 'file'; the handoff on the row), then, once that stop resolved,
+//      engine outage for its task (no attempt used: the row stays running, the task requeued) (G384). A stop that
+//      rejects requeues nothing. While stopped: the planner sees paused, and no Anthropic-typed launch and no
+//      script act starts (G383). resume() → 'running': the requeued tasks launch as replacements carrying the
+//      stop's handoff. [§5 Paused "/fleet stop stops launches and stops every local job with a handoff (X9) ...
+//      /fleet resume starts replacements from the handoffs (X10)"; R6]
+//   A  An Anthropic-typed ready task (an agent type with `model`; a judge-performed task as config's type `judge`,
+//      G395): under dev with deps.scripted: claim → attempts.start({ endpoint 'anthropic', model: the type's,
+//      account, defs }) → started → launchSpec → scripted.launch; outside the planner (never in `ready`); not held
+//      by pause; launched while the router is down; not while stopped. Without dev, or with no scripted backend:
+//      left ready, state_reason ANTHROPIC_NOT_BUILT, no row, no launch. [G54; STEP-2-PLAN §1 "Anthropic seams"]
+//   X  A ready task performed by script:<name> with deps.scripts[name] (G380: the loop dispatches the acts, as 6d's
+//      runners say: "run() ... returns the script event for the caller (8b) to deliver"): claim → started →
+//      scripts[name](the running row), once → a non-null event delivered with engine.handle. No attempts row (an
+//      act is no worker's run, DESIGN §0; the engine's end-attempt is a no-op without one). No runner for the name:
+//      left ready, state_reason `no runner for script:<name>`. null (mergeEvent's unrouted outcomes, G241): nothing
+//      delivered, the task left running. A throw: logged, the task left running, not run again by this process
+//      (G387). They run under pause and outage, not while stopped. `external:*` checks are not acts: the engine's
+//      poll-external effect (6d's ExternalChecks) answers them.
+//   S  start(): 5a's replaceAfterRestart first (every running row of a running task gets its handoff and its task
+//      is requeued, G59); then every `assigned` worker task is requeued by engine outage (claimed before the
+//      restart, never started; 5a left it open; G386); then every running script-performed task is run again
+//      (6d's runners are re-runnable: land opens no second PR, merge dedupes its ff request; G386); then the first
+//      tick; then the timer. resumeEffects() has run before (main's outbox component; the loop does not call it).
+//      [§11a "a replacement ... for every job running or parked when fleetd last stopped, with no attempt used"]
+// S follows DESIGN §8, which stores no paused or stopped state: a restart after /fleet stop launches the
+// replacements at startup without a resume. §5's "/fleet resume starts replacements from the handoffs" can be read
+// as a stop that survives a restart; that reading is the owner's to rule on (G385, open), and nothing here pins
+// either way. Left open also: a parked job at /fleet stop is requeued too, so planOutage
+// withdraws its ask (G201's consequence); who reads a judge's project/general kind for the scripted type.
+
+import { describe, it, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+
+import type { EngineEvent } from '../../src/templates/engine.ts';
+import type { TaskRow } from '../../src/store/tasks.ts';
+import { ANTHROPIC_NOT_BUILT, SCHEDULER_TICK_MS, type ScriptAct } from '../../src/scheduler/loop.ts';
+import {
+  FIX, IMPLEMENT, ACT_ONLY, ACT_OTHER, JUDGE_ONLY, canned, closeRigs, direct, launchReady, model, pipelineOf, runningRow, setup,
+  switchable, task, tick, typeOf, type Rig,
+} from './loop-rig.ts';
+
+afterEach(closeRigs);
+
+const last = <T>(xs: T[]): T => { const x = xs.at(-1); assert.ok(x !== undefined, 'non-empty'); return x; };
+
+/** A script act that records the rows it was given and answers with `answer` (an event maker, null, or a throw). */
+function act(answer: ((t: TaskRow) => EngineEvent) | null | Error = (t) => ({ kind: 'script', task: t.id, ok: true })) {
+  const seen: TaskRow[] = [];
+  const fn: ScriptAct = async (t: TaskRow): Promise<EngineEvent | null> => {
+    seen.push(structuredClone(t));
+    if (answer instanceof Error) throw answer;
+    return answer === null ? null : answer(t);
+  };
+  return { fn, seen };
+}
+
+// =============================================================================================
+describe('P: pause, resume, stop', () => {
+  it('P1 pause holds every local job without its lease and launches nothing local; resume releases', async () => {
+    const noop = act();
+    const r = setup({ dev: true, scripted: true, scripts: { noop: noop.fn } });
+    await r.s.start();
+    const t1 = direct(r, 'implementer');
+    await tick(r);
+    const h1 = r.esa.handle(runningRow(r, t1).id);
+    r.s.pause();
+    assert.equal(r.s.state(), 'paused');
+    const t2 = direct(r, 'implementer');
+    const fg = direct(r, 'fact-gatherer');
+    const run = pipelineOf(r, ACT_ONLY.name);
+    await tick(r);
+    assert.equal(last(r.inputs).paused, true);
+    assert.deepEqual(h1.calls, ['hold:false']);
+    assert.equal(task(r, t2).state, 'ready', 'no local launch while paused');
+    assert.equal(r.esa.specs.length, 1);
+    assert.deepEqual(r.scripted!.specs.map((s) => s.task.id), [fg], 'Anthropic agents need no GPU');
+    assert.equal(noop.seen.length, 1, 'nor do script acts');
+    assert.equal(task(r, run).state, 'done');
+
+    r.s.resume();
+    assert.equal(r.s.state(), 'running');
+    await tick(r);
+    assert.equal(last(r.inputs).paused, false);
+    assert.deepEqual(h1.calls, ['hold:false', 'release']);
+    assert.equal(task(r, t2).state, 'running');
+  });
+
+  it('P2 stop: each local job stopped (model on a resident model, else file), its task requeued; resume replaces', async () => {
+    const p = switchable(canned([]));
+    const r = setup({ plan: p.fn });
+    r.monitor.models(model(IMPLEMENT), model(FIX, { resident: false }));
+    await r.s.start();
+    const [t1, t2, t3] = [direct(r, 'implementer'), direct(r, 'implementer'), direct(r, 'fixer')];
+    p.use(canned([{ launch: [t1, t2, t3] }]));
+    await tick(r);
+    const [a1, a2, a3] = [t1, t2, t3].map((t) => runningRow(r, t).id) as [number, number, number];
+    const [h1, h2, h3] = [a1, a2, a3].map((a) => r.esa.handle(a));
+    p.use(canned([{ hold: [{ attempt: a2, keepLease: false }] }]));
+    await tick(r);
+
+    assert.equal(r.s.stop(), 3, 'answered at once with the jobs it began stopping');
+    assert.equal(r.s.state(), 'stopped');
+    await r.s.idle();
+    assert.deepEqual([h1!.calls.at(-1), h2!.calls.at(-1), h3!.calls.at(-1)], ['stop:model', 'stop:file', 'stop:file']);
+    for (const [t, a, h] of [[t1, a1, h1], [t2, a2, h2], [t3, a3, h3]] as const) {
+      const row = r.store.attempts.get(a)!;
+      assert.deepEqual([row.state, row.handoff], ['running', h!.stopHandoff], `attempt ${a}: the row keeps running with the handoff`);
+      assert.ok(['queued', 'ready'].includes(task(r, t).state), `task ${t} requeued`);
+      assert.equal(task(r, t).failed_attempts, 0, 'no attempt used');
+    }
+
+    // From here a planner that launches every ready task unless paused (8a's P11 in short).
+    p.use((i) => (i.paused ? { launch: [], hold: [], release: [], waitMessages: [], turn: i.turn } : launchReady(i)));
+    r.s.pause();
+    assert.equal(r.s.state(), 'stopped', 'pause does not undo a stop');
+    await tick(r);
+    assert.equal(last(r.inputs).paused, true, 'stopped: the planner sees paused');
+    assert.equal(r.esa.specs.length, 3, 'nothing launched while stopped');
+
+    r.s.resume();
+    assert.equal(r.s.state(), 'running');
+    await tick(r);
+    const by = new Map(r.specInputs.slice(3).map((i) => [i.task.id, i]));
+    for (const [t, a, h] of [[t1, a1, h1], [t2, a2, h2], [t3, a3, h3]] as const) {
+      const i = by.get(t);
+      assert.ok(i, `task ${t} relaunched`);
+      assert.deepEqual([i.replacement, i.attemptId, i.handoff], [true, a, h!.stopHandoff]);
+    }
+    assert.equal(r.store.attempts.byTask(t1).length, 1);
+  });
+
+  it('P2 a stop that rejects requeues nothing; stopping with no live job answers 0', async () => {
+    const r = setup({ plan: launchReady });
+    await r.s.start();
+    const t = direct(r, 'implementer');
+    await tick(r);
+    const h = r.esa.handle(runningRow(r, t).id);
+    h.stopError = new Error('esa refused the stop');
+    assert.equal(r.s.stop(), 1);
+    await r.s.idle();
+    assert.equal(task(r, t).state, 'running', 'not requeued: the job may still be running');
+    r.s.resume();
+    h.st = 'ended';
+    assert.equal(r.s.stop(), 0);
+  });
+});
+
+// =============================================================================================
+describe('A: Anthropic-typed tasks (G54)', () => {
+  for (const o of [{ dev: false, scripted: false }, { dev: true, scripted: false }, { dev: false, scripted: true }]) {
+    it(`left ready with the reason (dev ${o.dev}, scripted backend ${o.scripted})`, async () => {
+      const r = setup(o);
+      await r.s.start();
+      const fg = direct(r, 'fact-gatherer');
+      const judge = pipelineOf(r, JUDGE_ONLY.name);
+      await tick(r);
+      await tick(r);
+      for (const t of [fg, judge]) {
+        assert.equal(task(r, t).state, 'ready');
+        assert.equal(task(r, t).state_reason, ANTHROPIC_NOT_BUILT);
+        assert.equal(r.store.attempts.byTask(t).length, 0);
+      }
+      assert.equal(r.esa.specs.length + (r.scripted?.specs.length ?? 0), 0);
+      assert.deepEqual(last(r.inputs).ready, [], 'never in the planner\'s input');
+    });
+  }
+
+  it('under dev, ScriptedBackend launches them: the anthropic endpoint, the type\'s model, started first', async () => {
+    const r = setup({ dev: true, scripted: true });
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    const judge = pipelineOf(r, JUDGE_ONLY.name);
+    await tick(r);
+    assert.deepEqual(r.scripted!.specs.map((s) => s.task.id).sort((a, b) => a - b), [fg, judge].sort((a, b) => a - b));
+    assert.deepEqual(r.scripted!.stateAtLaunch, ['running', 'running']);
+    assert.equal(r.esa.specs.length, 0);
+    for (const [t, type] of [[fg, 'fact-gatherer'], [judge, 'judge']] as const) {
+      const a = runningRow(r, t);
+      assert.deepEqual([a.endpoint, a.model, a.account, a.n], ['anthropic', 'opus', 'owner', 1]);
+      assert.deepEqual(a.agent_type_def, JSON.parse(JSON.stringify(typeOf(r, type))));
+      const i = r.specInputs.find((x) => x.task.id === t)!;
+      assert.deepEqual(i.type, typeOf(r, type));
+      assert.equal(i.replacement, false);
+    }
+    assert.deepEqual(last(r.inputs).ready, []);
+  });
+
+  it('they launch while the router is down, and not while stopped', async () => {
+    const r = setup({ dev: true, scripted: true });
+    await r.s.start();
+    r.monitor.down();
+    const a = direct(r, 'fact-gatherer');
+    await tick(r);
+    assert.equal(task(r, a).state, 'running');
+    r.monitor.up();
+    r.s.stop();
+    await r.s.idle();
+    const b = direct(r, 'fact-gatherer');
+    await tick(r);
+    assert.equal(task(r, b).state, 'ready');
+    assert.equal(r.scripted!.handles[0]!.calls.length, 0, 'stop stops local jobs only');
+    r.s.resume();
+    await tick(r);
+    assert.equal(task(r, b).state, 'running');
+  });
+});
+
+// =============================================================================================
+describe('X: script acts (G380)', () => {
+  it('claim, started, the act once with the running row, its event delivered; no attempts row', async () => {
+    const noop = act();
+    const r = setup({ scripts: { noop: noop.fn } });
+    await r.s.start();
+    const t = pipelineOf(r, ACT_ONLY.name);
+    await tick(r);
+    assert.equal(noop.seen.length, 1);
+    assert.equal(noop.seen[0]!.id, t);
+    assert.equal(noop.seen[0]!.state, 'running');
+    assert.equal(task(r, t).state, 'done', 'the script event was delivered');
+    assert.equal(r.store.attempts.byTask(t).length, 0);
+    await tick(r);
+    assert.equal(noop.seen.length, 1);
+  });
+
+  it('each act gets only its own tasks: script:noop and script:other', async () => {
+    const noop = act();
+    const other = act();
+    const r = setup({ scripts: { noop: noop.fn, other: other.fn } });
+    await r.s.start();
+    const [n1, o1, n2] = [pipelineOf(r, ACT_ONLY.name), pipelineOf(r, ACT_OTHER.name), pipelineOf(r, ACT_ONLY.name)];
+    await tick(r);
+    assert.deepEqual(noop.seen.map((t) => t.id).sort((x, y) => x - y), [n1, n2].sort((x, y) => x - y));
+    assert.deepEqual(other.seen.map((t) => t.id), [o1]);
+    for (const t of [n1, o1, n2]) assert.equal(task(r, t).state, 'done');
+  });
+
+  it('no runner for the name: left ready with the reason', async () => {
+    const r = setup({ scripts: {} });
+    await r.s.start();
+    const t = pipelineOf(r, ACT_ONLY.name);
+    await tick(r);
+    assert.equal(task(r, t).state, 'ready');
+    assert.equal(task(r, t).state_reason, 'no runner for script:noop');
+  });
+
+  for (const [what, answer] of [['null', null], ['a throw', new Error('git exploded')]] as const) {
+    it(`an act answering ${what} leaves its task running and is not run again`, async () => {
+      const noop = act(answer);
+      const r = setup({ scripts: { noop: noop.fn } });
+      await r.s.start();
+      const t = pipelineOf(r, ACT_ONLY.name);
+      await tick(r);
+      await tick(r);
+      await r.clock.advanceAsync(SCHEDULER_TICK_MS);
+      await r.s.idle();
+      assert.equal(task(r, t).state, 'running');
+      assert.equal(noop.seen.length, 1);
+    });
+  }
+
+  it('acts run while the router is down, and not while stopped', async () => {
+    const noop = act();
+    const r = setup({ scripts: { noop: noop.fn } });
+    await r.s.start();
+    r.monitor.down();
+    const t1 = pipelineOf(r, ACT_ONLY.name);
+    await tick(r);
+    assert.equal(task(r, t1).state, 'done');
+    r.monitor.up();
+    r.s.stop();
+    const t2 = pipelineOf(r, ACT_ONLY.name);
+    await tick(r);
+    assert.equal(task(r, t2).state, 'ready');
+    r.s.resume();
+    await tick(r);
+    assert.equal(task(r, t2).state, 'done');
+  });
+});
+
+// =============================================================================================
+describe('S: startup', () => {
+  it('a row running at the restart is replaced: same row, its handoff, no attempt used; then normal ticks', async () => {
+    const r = setup({ plan: launchReady });
+    await r.s.start();
+    const [t1, t2] = [direct(r, 'implementer'), direct(r, 'implementer')];
+    await tick(r);
+    const [a1, a2] = [runningRow(r, t1), runningRow(r, t2)];
+    r.store.attempts.setHandoff(a2.id, 'left by a /fleet stop');
+
+    const r2 = await r.restart({ plan: launchReady });
+    await r2.s.start();
+    const by = new Map(r2.specInputs.map((i) => [i.task.id, i]));
+    assert.deepEqual([by.get(t1)?.replacement, by.get(t1)?.attemptId, by.get(t1)?.handoff], [true, a1.id, undefined],
+      'no session ever started: no transcript, no handoff (5a R1)');
+    assert.deepEqual([by.get(t2)?.replacement, by.get(t2)?.attemptId, by.get(t2)?.handoff], [true, a2.id, 'left by a /fleet stop']);
+    for (const t of [t1, t2]) {
+      assert.equal(r2.store.attempts.byTask(t).length, 1);
+      assert.equal(task(r2, t).failed_attempts, 0);
+      assert.equal(task(r2, t).state, 'running');
+    }
+    const n = r2.inputs.length;
+    await r2.clock.advanceAsync(SCHEDULER_TICK_MS);
+    await r2.s.idle();
+    assert.equal(r2.inputs.length, n + 1, 'the timer runs after start()');
+  });
+
+  it('an assigned task is requeued and launched: fresh with no row, a replacement with one', async () => {
+    const r = setup({ plan: canned([]) });
+    const [fresh, rowed] = [direct(r, 'implementer'), direct(r, 'implementer')];
+    r.engine.promote();
+    r.engine.claim(fresh);
+    r.engine.claim(rowed);
+    const a = r.store.attempts.start({
+      task: rowed, endpoint: 'llama-router', model: IMPLEMENT, account: 'owner', agent_type_def: null, template_def: null,
+    });
+    const r2 = await r.restart({ plan: launchReady });
+    await r2.s.start();
+    const by = new Map(r2.specInputs.map((i) => [i.task.id, i]));
+    assert.deepEqual([by.get(fresh)?.replacement, by.get(fresh)?.attemptN], [false, 1]);
+    assert.deepEqual([by.get(rowed)?.replacement, by.get(rowed)?.attemptId], [true, a]);
+    assert.equal(task(r2, fresh).state, 'running');
+    assert.equal(task(r2, rowed).state, 'running');
+  });
+
+  it('an assigned task no worker performs is left alone at start()', async () => {
+    const r = setup({ plan: canned([]) });
+    const root = r.store.tasks.get(direct(r, 'implementer'))!.root;
+    const check = r.store.tasks.insert({
+      template: '@task', node: 'approve', fn: 'check', root, performer: { kind: 'user' }, state: 'queued',
+      max_attempts: 2, budget_active_ms: null, created_by: 'test',
+    });
+    r.store.db.prepare("UPDATE tasks SET state = 'assigned' WHERE id = ?").run(check);
+    const r2 = await r.restart({ plan: canned([]) });
+    await r2.s.start();
+    assert.equal(task(r2, check).state, 'assigned', 'only worker tasks (isWorker) are requeued');
+  });
+
+  it('a script act running at the restart runs again, once', async () => {
+    const r = setup({ scripts: {} });
+    const t = pipelineOf(r, ACT_ONLY.name);
+    r.engine.promote();
+    const { attempt } = r.engine.claim(t);
+    await r.engine.handle({ kind: 'started', task: t, attempt });
+    const noop = act();
+    const r2 = await r.restart({ scripts: { noop: noop.fn } });
+    await r2.s.start();
+    await tick(r2);
+    assert.equal(noop.seen.length, 1);
+    assert.equal(task(r2, t).state, 'done');
+  });
+});
