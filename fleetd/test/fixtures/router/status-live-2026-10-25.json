@@ -1,0 +1,281 @@
+{
+  "status": "idle",
+  "lifecycle": "idle",
+  "gpu_status": {
+    "0": "idle",
+    "1": "idle"
+  },
+  "num_gpus": 2,
+  "queue": {
+    "depth": 0
+  },
+  "models": {
+    "Gemma-4-31B": {
+      "state": "unloaded",
+      "engine": "llama.cpp",
+      "gpus": [
+        0
+      ],
+      "ports": [],
+      "inflight": 0,
+      "slots": 1,
+      "queued": 0,
+      "idle_s": null,
+      "leases": [],
+      "recent": {
+        "decode_tok_s": 30.4,
+        "decode_n": 8,
+        "prefill_tok_s": 656.5,
+        "prefill_n": 8
+      },
+      "footprint": {
+        "projected_vram_mib": 30248.146484375,
+        "measured_vram_p95_mib": null,
+        "correction": null
+      }
+    },
+    "Heretic": {
+      "state": "unloaded",
+      "engine": "llama.cpp",
+      "gpus": [
+        0
+      ],
+      "ports": [],
+      "inflight": 0,
+      "slots": 1,
+      "queued": 0,
+      "idle_s": null,
+      "leases": [],
+      "recent": {
+        "decode_tok_s": 34.3,
+        "decode_n": 8,
+        "prefill_tok_s": 774.8,
+        "prefill_n": 8
+      },
+      "footprint": {
+        "projected_vram_mib": 25706.939453125,
+        "measured_vram_p95_mib": null,
+        "correction": null
+      }
+    },
+    "Kolibri-1": {
+      "state": "unloaded",
+      "engine": "llama.cpp",
+      "gpus": [
+        0
+      ],
+      "ports": [],
+      "inflight": 0,
+      "slots": 1,
+      "queued": 0,
+      "idle_s": null,
+      "leases": [],
+      "recent": {
+        "decode_tok_s": 34.3,
+        "decode_n": 8,
+        "prefill_tok_s": 1519.8,
+        "prefill_n": 8
+      },
+      "footprint": {
+        "projected_vram_mib": 31029.2724609375,
+        "measured_vram_p95_mib": null,
+        "correction": null
+      }
+    },
+    "Qwen3-Coder-Next": {
+      "state": "unloaded",
+      "engine": "llama.cpp",
+      "gpus": [
+        0
+      ],
+      "ports": [],
+      "inflight": 0,
+      "slots": 2,
+      "queued": 0,
+      "idle_s": null,
+      "leases": [],
+      "recent": {
+        "decode_tok_s": 39.8,
+        "decode_n": 8,
+        "prefill_tok_s": 2184.2,
+        "prefill_n": 6
+      },
+      "footprint": {
+        "projected_vram_mib": 29556.7509765625,
+        "measured_vram_p95_mib": null,
+        "correction": null
+      }
+    },
+    "Qwen3.6-35B-A3B": {
+      "state": "unloaded",
+      "engine": "llama.cpp",
+      "gpus": [
+        0
+      ],
+      "ports": [],
+      "inflight": 0,
+      "slots": 5,
+      "queued": 0,
+      "idle_s": null,
+      "leases": [],
+      "recent": {
+        "decode_tok_s": 145.6,
+        "decode_n": 8,
+        "prefill_tok_s": 3162,
+        "prefill_n": 8
+      },
+      "footprint": {
+        "projected_vram_mib": 25218.88330078125,
+        "measured_vram_p95_mib": null,
+        "correction": null
+      }
+    },
+    "Qwen3.8-27B": {
+      "state": "unloaded",
+      "engine": "llama.cpp",
+      "gpus": [
+        0
+      ],
+      "ports": [],
+      "inflight": 0,
+      "slots": 2,
+      "queued": 0,
+      "idle_s": null,
+      "leases": [],
+      "recent": {
+        "decode_tok_s": 42.6,
+        "decode_n": 8,
+        "prefill_tok_s": 879.4,
+        "prefill_n": 8
+      },
+      "footprint": {
+        "projected_vram_mib": 23919.984375,
+        "measured_vram_p95_mib": null,
+        "correction": null
+      }
+    },
+    "Qwen3.8-Flash-Next-Q4": {
+      "state": "unloaded",
+      "engine": "strata",
+      "gpus": [
+        0
+      ],
+      "ports": [],
+      "inflight": 0,
+      "slots": 1,
+      "queued": 0,
+      "idle_s": null,
+      "leases": [],
+      "recent": {
+        "decode_tok_s": 62.8,
+        "decode_n": 8,
+        "prefill_tok_s": 198.1,
+        "prefill_n": 8
+      },
+      "footprint": {
+        "projected_vram_mib": 7180.41162109375,
+        "measured_vram_p95_mib": null,
+        "correction": null
+      }
+    },
+    "Qwen3.8-Flash-Next": {
+      "state": "unloaded",
+      "engine": "strata",
+      "gpus": [
+        0
+      ],
+      "ports": [],
+      "inflight": 0,
+      "slots": 1,
+      "queued": 0,
+      "idle_s": null,
+      "leases": [],
+      "recent": {
+        "decode_tok_s": 69.9,
+        "decode_n": 8,
+        "prefill_tok_s": 2655.1,
+        "prefill_n": 8
+      },
+      "footprint": {
+        "projected_vram_mib": 8325.50439453125,
+        "measured_vram_p95_mib": null,
+        "correction": null
+      }
+    },
+    "gpt-oss-20b-256k": {
+      "state": "unloaded",
+      "engine": "llama.cpp",
+      "gpus": [
+        0
+      ],
+      "ports": [],
+      "inflight": 0,
+      "slots": 2,
+      "queued": 0,
+      "idle_s": null,
+      "leases": [],
+      "recent": {
+        "decode_tok_s": 149.3,
+        "decode_n": 8,
+        "prefill_tok_s": 3413.7,
+        "prefill_n": 8
+      },
+      "footprint": {
+        "projected_vram_mib": 19040.337646484375,
+        "measured_vram_p95_mib": null,
+        "correction": null
+      }
+    },
+    "gpt-oss-20b": {
+      "state": "unloaded",
+      "engine": "llama.cpp",
+      "gpus": [
+        0
+      ],
+      "ports": [],
+      "inflight": 0,
+      "slots": 5,
+      "queued": 0,
+      "idle_s": null,
+      "leases": [],
+      "recent": {
+        "decode_tok_s": 128,
+        "decode_n": 8,
+        "prefill_tok_s": 2969.1,
+        "prefill_n": 8
+      },
+      "footprint": {
+        "projected_vram_mib": 20758.400146484375,
+        "measured_vram_p95_mib": null,
+        "correction": null
+      }
+    }
+  },
+  "lease_queue": [],
+  "footprint": {
+    "unattributed": {
+      "0000:03:00.0": {
+        "last": 57.328125,
+        "p95": 57.328125,
+        "max": 57.328125
+      },
+      "0000:7b:00.0": {
+        "last": 1566.6328125,
+        "p95": 1566.6328125,
+        "max": 1566.6328125
+      }
+    },
+    "device": {
+      "0000:03:00.0": {
+        "used_mib": 57.328125,
+        "total_mib": 32624
+      },
+      "0000:7b:00.0": {
+        "used_mib": 1566.6328125,
+        "total_mib": 2048
+      }
+    }
+  },
+  "replicas": [],
+  "time": 1792990667.934
+}

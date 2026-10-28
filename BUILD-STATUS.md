@@ -56,7 +56,7 @@ Human section checked: 2026-10-23 12:30 -05:00
 
 | Step | State |
 |---|---|
-| 1, fleetd core | built, except 7c (needs the router key) |
+| 1, fleetd core | built; 7c (live router check) passed 2026-10-25 |
 | 0, checks needing nothing | done: `SO_PEERCRED` (SPIKE §8), `$.prompt.submit` (§9), bootstrap (§11; cargo not checked, not installed); the rest need you (queue below) |
 | 2 | on `build/step-2`: 0a–0e, 1a, 1b, 1d, 3a, 3b, 8a, 9a done; 2a's tests committed, its implementation **blocked on your G133 answer** (uncommitted in the tree, all tests green); the rest waits on 2a or on item 4's setup-token |
 | 4 | on `build/step-2`: done (4a–4h, L1, F1–F4; the mod suite 362/362; 4h's live run in SPIKE §10) except 4f's end-to-end test, which waits on 2a |
@@ -77,7 +77,6 @@ STEP-2-PLAN.md §3 0f has the detail. Building uses the stopgaps the plan names.
 
 | What | Unblocks |
 |---|---|
-| Router key: add a `client` key named `fleetd` to llama-router's `api_keys_file`, then in `fleetd/` run `node --import tsx src/cli/fleet.ts router-key set` (it prompts with echo off, so the key stays out of shell history) and `FLEET_LIVE_ROUTER=1 npm run test:live` (read-only: no model load or swap) | step 1 item 7c, the live `/status` check; I record the result in SPIKE.md and DESIGN §13 |
 | `claude setup-token` | step 0 A-S checks, step 2 Anthropic half |
 | Create the `fleet` user | bare-clone checks, step 7 |
 | Issue-chat checks that need the app or your phone (N-S5 to N-S9) | N-P6, N-P5, step 5a |

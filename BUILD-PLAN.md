@@ -18,7 +18,7 @@ Human section checked: 2026-10-23 12:45 -05:00
 | # | Build | Starts | Waits on |
 |---|---|---|---|
 | 0 | Checks that need no fleet code (list in the agent detail) | those needing nothing from you **done** (2026-10-23; SPIKE.md §8–§11) | your token, the router key, the `fleet` user, depending on the check |
-| 1 | fleetd core: config, store, templates and routing rules, policy evaluator, socket with the peer allowlist, router monitors | **built** (2026-10-20) | the router key, only for the last check against the live router (7c) |
+| 1 | fleetd core: config, store, templates and routing rules, policy evaluator, socket with the peer allowlist, router monitors | **built** (2026-10-20); 7c live router check passed 2026-10-25 | nothing |
 | 2 | Agents and git: local jobs through ESA, the Anthropic launcher behind the proxy, git acts, bootstrap, scheduler | after 1 | the A-S checks, then the `fleet` user check before `fleet project add` |
 | 3 | Real judges, Fable, Haiku and the Anthropic producers | after 2 | nothing new |
 | 4 | Client mod: `/fleet on`, the `fleet_*` tools, attach, digests | **built** (2026-10-23), except the push's end-to-end test | step 2's `fleet project add` (2a), for that test |
