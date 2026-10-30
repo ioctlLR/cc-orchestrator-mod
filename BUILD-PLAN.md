@@ -2,8 +2,8 @@
 
 ## For humans
 
-What changed: 2026-10-28 08:40 -05:00: step 4 is complete; step 2's local half is built and its exit run passes. What is left of step 2 is the Anthropic half, which needs your `setup-token`. Progress and rulings: BUILD-STATUS.md.
-Human section checked: 2026-10-28 08:40 -05:00
+What changed: 2026-10-30 10:48 -05:00: step 2 gains one small item that does not wait on you: keep evidence past pipeline close and give policy rules stable ids, because history closed before it lands is lost. 2026-10-28 08:40 -05:00: step 4 is complete; step 2's local half is built and its exit run passes. What is left of step 2 is the Anthropic half, which needs your `setup-token`. Progress and rulings: BUILD-STATUS.md.
+Human section checked: 2026-10-30 10:48 -05:00
 
 **Read this first**
 
@@ -86,6 +86,7 @@ Engine checks follow CLAUDE.md's spike rules: a trusted git root, a fresh enviro
 7. **Citations and exchange dirs**, loop detection, and active time with holds excluded.
 8. **Scheduler**: ordering through X3 and X4 with `swap_quantum`, wait classes, the D-P2 yield, pause and stop, per-model limits including the null-`slots` rule, the swap log, outages, and replacements from handoffs, on startup too.
 9. **Templates** `spec`, `software` and `qa` as data. The step ends with §16's exit run: one card, its fact sheet written by hand, through tests ⇄ judge-tests with a fixed verdict.
+10. **Evidence and rule ids** (DESIGN.md §4 Cleanup, §6 Prose and guards), before step 8's first real task: `runners/cleanup.ts` writes `tasks/<task>/evidence/` before it removes anything, the Anthropic half's transcripts included once they exist; `evidence_grace_days` joins `policy.json` for the later review, unused until then; `policy/evaluate.ts` returns a stable `rule` with each deny and ask, and `tool_calls` records it.
 
 ### Steps 3 to 8
 
