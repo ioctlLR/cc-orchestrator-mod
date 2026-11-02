@@ -2,14 +2,14 @@
 
 ## For humans
 
-What changed: 2026-10-30 10:48 -05:00: step 2 gains one small item that does not wait on you: keep evidence past pipeline close and give policy rules stable ids, because history closed before it lands is lost. 2026-10-28 08:40 -05:00: step 4 is complete; step 2's local half is built and its exit run passes. What is left of step 2 is the Anthropic half, which needs your `setup-token`. Progress and rulings: BUILD-STATUS.md.
-Human section checked: 2026-10-30 10:48 -05:00
+What changed: 2026-11-02 09:34 -06:00: step 2's item 10 is built, so a closed pipeline keeps its evidence and every deny and ask records a rule id. The `fleet` user and the router key are done, so of your setup only `setup-token` remains before step 2's Anthropic half. 2026-10-30 10:48 -05:00: step 2 gains one small item that does not wait on you: keep evidence past pipeline close and give policy rules stable ids, because history closed before it lands is lost. 2026-10-28 08:40 -05:00: step 4 is complete; step 2's local half is built and its exit run passes. What is left of step 2 is the Anthropic half, which needs your `setup-token`. Progress and rulings: BUILD-STATUS.md.
+Human section checked: 2026-11-02 09:34 -06:00
 
 **Read this first**
 
 - Everything up to your own first real task can be built now: §16 steps 1–4, 6, 7 and 8 for your side, and the launcher part of step 5. No open ruling blocks any of it.
 - Build in the order below. DESIGN.md §16 says what each step contains, and each step ends runnable and tested before the next one starts.
-- You need to do four things along the way: add a router key for fleetd, make a `setup-token` token, create the `fleet` user, and later rule on N-P6 and N-P4 (table below).
+- You still need to do two things: make a `setup-token` token, and later rule on N-P6 and N-P4 (table below). The router key and the `fleet` user are done.
 - Still blocked: issue-chat lifecycle and approvals, and the second person's side as a whole. They wait for the N-P6 and N-P4 rulings and for checks done with her login and laptop.
 - A set of checks can start today, alongside step 1. Some of them feed the open rulings: N-S7 feeds N-P6, and N-S6 feeds N-P5.
 
@@ -19,12 +19,12 @@ Human section checked: 2026-10-30 10:48 -05:00
 |---|---|---|---|
 | 0 | Checks that need no fleet code (list in the agent detail) | those needing nothing from you **done** (2026-10-23; SPIKE.md §8–§11) | your token, the router key, the `fleet` user, depending on the check |
 | 1 | fleetd core: config, store, templates and routing rules, policy evaluator, socket with the peer allowlist, router monitors | **built** (2026-10-20); 7c live router check passed 2026-10-25 | nothing |
-| 2 | Agents and git: local jobs through ESA, the Anthropic launcher behind the proxy, git acts, bootstrap, scheduler | local half **built**, exit run passing (2026-10-28); the Anthropic half next | the A-S checks for the Anthropic half; the `fleet` user for S5 and step 7 |
+| 2 | Agents and git: local jobs through ESA, the Anthropic launcher behind the proxy, git acts, bootstrap, scheduler | local half **built**, exit run passing (2026-10-28), item 10 built (2026-11-02); the Anthropic half next | the A-S checks for the Anthropic half |
 | 3 | Real judges, Fable, Haiku and the Anthropic producers | after 2 | nothing new |
 | 4 | Client mod: `/fleet on`, the `fleet_*` tools, attach, digests | **built** (2026-10-23; the push's end-to-end test 2026-10-28) | nothing |
 | 5a | Issue chats, part one: the checks, the launcher, delivery into a chat | after 4 | nothing new |
 | 6 | UI: band, pane, `/fleet` commands (approvals at the terminal live here) | after 4 | nothing new |
-| 7 | The `fleet` user's service, `fleet deploy`, GitHub tokens | after 2 | the `fleet` user |
+| 7 | The `fleet` user's service, `fleet deploy`, GitHub tokens | after 2 | nothing new |
 | 8 | End to end for you: one spec with two cards on a scratch repo, then a real task | after 7 | nothing new |
 | 5b | Issue chats, part two: lifecycle and caps, approvals in chat, the second person end to end | when ruled | N-P4 and N-P6 (N-P2 for starting new work away from a terminal); N-S1 and N-S2 with the second person |
 
@@ -32,9 +32,7 @@ Human section checked: 2026-10-30 10:48 -05:00
 
 | What | Needed by |
 |---|---|
-| Add a `client` key named `fleetd` to llama-router's `api_keys_file` (DESIGN.md §8) | step 1's live `/status` check; local jobs in step 2 |
 | Run `claude setup-token` on your account | the A-S checks, before step 2's Anthropic half |
-| Create `fleet` (home `/home/fleet`, `loginctl enable-linger fleet`, you in group `fleet`, then log in again) | the bare-clone checks before step 2's `fleet project add`; step 7 |
 | Rule N-P6 and N-P4, and N-P2 if wanted (`RULINGS-DRAFT-2026-10-19.md`) | step 5b |
 | With the second person: her login on the fleet host, her Windows desktop app | N-S1, N-S2, step 5b |
 
