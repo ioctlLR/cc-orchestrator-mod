@@ -23,6 +23,8 @@ import {
 import { workCommit } from './fixture-6d.ts';
 import { HOOKS, rig as rigOf, type Rig } from './integrate-rig.ts';
 import { markerLines, plantHook } from '../helpers/git-repo.ts';
+import { Cleanup, type CleanupDeps } from '../../src/runners/cleanup.ts';
+import zlib from 'node:zlib';
 
 const g = gitShim();
 const rig = (fx: Fx, boot?: FakeBootstrap): Rig => rigOf(g, fx, boot);
@@ -100,6 +102,27 @@ describe('integrate: a conflict goes back to the losing card (I6, I7)', { skip: 
     const c = await conflicted(fx, { 'README.md': 'hello, A\n', 'bin.dat': '\u0000A\u0000\n' }, { 'README.md': null, 'bin.dat': '\u0000B\u0000\n' });
     checkGroups(fx, c, ['README.md', 'bin.dat'], () => undefined);
     assert.equal(mergeHead(c.b.rec.gitDir), c.s1);
+  });
+
+  it("10b: evidence of a card that took the spec in, cleaned after the spec's branch is gone: from the spec head it took, so other cards' work is not in it", async () => {
+    const fx = fixture();
+    const { sp, b, s1 } = await conflicted(fx, TEXT_A, TEXT_B);
+    edit(b.rec.worktree, { 'conf.txt': CONF.replace('two', 'two, A and B').replace('eight', 'eight, A and B'), 'README.md': 'hello, A and B\n' });
+    assert.equal((await rig(fx).integ.run(nextIntegrate(fx, b))).kind, 'integrated');
+    fx.store.pipelines.close(b.root, 'closed');
+    fx.store.pipelines.close(sp.root, 'closed');
+    const c = new Cleanup({
+      paths: fx.p, store: fx.store, config: () => fx.cfg, clock: fx.clock, issues: fx.issues,
+      events: { handle: async (): Promise<void> => {} }, streamOpen: () => false, staleGraceMs: 1,
+    } as CleanupDeps);
+    await c.cleanup(sp.root);
+    await c.cleanup(b.root);
+    const ev = path.join(fx.p.tasks, String(b.root), 'evidence');
+    const d = zlib.gunzipSync(fs.readFileSync(path.join(ev, 'diff.patch.gz'))).toString('utf8');
+    assert.match(d, /two, A and B/);
+    assert.doesNotMatch(d, /a, by C/, 'C integrated before B took the spec in; the start would show it');
+    const items = (JSON.parse(fs.readFileSync(path.join(ev, 'manifest.json'), 'utf8')) as { items: { source: string; base?: string }[] }).items;
+    assert.equal(items.find((i) => i.source === 'diff')?.base, s1);
   });
 
   it('the later integrate commits the resolved tree with parents [card head, the spec head it took in], though the spec moved since', async () => {

@@ -71,6 +71,7 @@ const MIN = 60_000;
 
 // policy.json with nothing given (DESIGN §4 Escalation, §5, §12, §4a; G6, G30). Values the docs do not
 // give are G31's: ask_issue_after_ms 1 h, stop_ignored_denies 3, retention_days 30, stale_days 14,
+// evidence_grace_days 7 (10b; §4 Cleanup "Evidence"; read by nothing until the harness review),
 // parcel_caps 100 MiB / 50 MiB / 100 items, token_expiry_warn_days 30, min_release_age_days 7.
 const EXECUTABLE_CONFIG_DEFAULT = [
   '.claude/', '.mcp.json', 'CLAUDE.md', '.envrc', '.vscode/', '.cargo/config.toml', '.npmrc',
@@ -84,6 +85,7 @@ const POLICY_DEFAULTS: PolicyConfig = {
   defaults: { max_attempts: 2, rounds: { test: 3, review: 3, qa: 2 }, active_ms: 45 * MIN, priority: 0 },
   retention_days: 30,
   stale_days: 14,
+  evidence_grace_days: 7,
   haiku: { input_tokens: 8000 },
   citation_header_words: 40,
   swap_quantum_ms: 10 * MIN,
@@ -411,6 +413,12 @@ describe('policy (§12, §4 Escalation, §5, §4a, G6, G30)', () => {
     assert.equal(p.swap_quantum_ms, 5 * MIN);
     assert.equal(p.retention_days, 7);
     assert.equal(p.defaults.priority, -2);
+  });
+
+  it('evidence_grace_days: 7 by default, a positive integer, anything else refused (10b)', () => {
+    assert.equal(accepts(PolicySchema, {}).evidence_grace_days, 7);
+    assert.equal(accepts(PolicySchema, { evidence_grace_days: 3 }).evidence_grace_days, 3);
+    for (const bad of [0, -1, 1.5, '7', null]) rejects(PolicySchema, { evidence_grace_days: bad });
   });
 
   it('priority is an integer (G30)', () => {

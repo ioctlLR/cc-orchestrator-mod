@@ -114,7 +114,7 @@ describe('loadConfig: the basic tree', () => {
   it('reads the singleton files', () => {
     assert.deepEqual(cfg.endpoints, basicJson('endpoints.json'));
     assert.deepEqual(cfg.loops, basicJson('loops.json'));
-    assert.deepEqual(cfg.policy, basicJson('policy.json'));
+    assert.deepEqual(cfg.policy, { evidence_grace_days: 7, ...(basicJson('policy.json') as object) });
     assert.deepEqual(cfg.esaProfiles, basicJson('esa-profiles.json'));
   });
 

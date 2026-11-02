@@ -194,6 +194,13 @@ if (argv.includes('update-ref') && process.env.GIT_CONFIG_GLOBAL !== '/dev/null'
   fs.renameSync(hook, hook + '.ran');
   spawnSync('/bin/sh', [hook + '.ran'], { stdio: 'inherit' });
 }
+// A test's one-shot hook: fleetd's next \`git diff\` runs this script instead, with the diff's stdout (10b).
+const diffHook = path.join(__dirname, 'hook-diff');
+if (argv.includes('diff') && process.env.GIT_CONFIG_GLOBAL !== '/dev/null' && fs.existsSync(diffHook)) {
+  fs.renameSync(diffHook, diffHook + '.ran');
+  const h = spawnSync('/bin/sh', [diffHook + '.ran'], { stdio: 'inherit' });
+  process.exit(h.status === null ? 137 : h.status);
+}
 const r = spawnSync('/usr/bin/git', argv, { stdio: 'inherit' });
 process.exit(r.status === null ? 128 + (require('node:os').constants.signals[r.signal] ?? 9) : r.status);
 `;
@@ -230,11 +237,15 @@ function jsonl(file: string): Rec[] {
 export const ghCalls = (s: Shims): Rec[] => jsonl(path.join(s.dir, 'gh.jsonl'));
 export const gitCalls = (s: Shims): Rec[] => jsonl(path.join(s.dir, 'git.jsonl'));
 export function resetCalls(s: Shims): void {
-  for (const f of ['gh.jsonl', 'git.jsonl', 'hook-update-ref', 'hook-update-ref.ran']) fs.rmSync(path.join(s.dir, f), { force: true });
+  for (const f of ['gh.jsonl', 'git.jsonl', 'hook-update-ref', 'hook-update-ref.ran', 'hook-diff', 'hook-diff.ran']) fs.rmSync(path.join(s.dir, f), { force: true });
 }
 /** A shell script the git shim runs once, just before fleetd's next update-ref. */
 export function beforeUpdateRef(s: Shims, script: string): void {
   fs.writeFileSync(path.join(s.dir, 'hook-update-ref'), script);
+}
+/** A shell script the git shim runs once in place of fleetd's next `git diff`, its stdout the diff's. */
+export function onNextDiff(s: Shims, script: string): void {
+  fs.writeFileSync(path.join(s.dir, 'hook-diff'), script);
 }
 export function setGh(s: Shims, st: GhState): void {
   fs.writeFileSync(path.join(s.dir, 'gh-state.json'), JSON.stringify(st));
