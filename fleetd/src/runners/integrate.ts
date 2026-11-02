@@ -64,7 +64,7 @@ import type { Paths } from '../daemon/paths.ts';
 import type { Citation, CitationGroup, TaskId } from '../domain.ts';
 import { git, type GitEnv } from '../git/run.ts';
 import { branchHead, buildTree, commitOf, dropTemp, refreshWorkerIndex, resetTo, tempBase, withIndex } from '../git/snapshots.ts';
-import type { WorktreeRecord, Worktrees } from '../git/worktrees.ts';
+import { recordBase, type WorktreeRecord, type Worktrees } from '../git/worktrees.ts';
 import type { Violation } from '../store/snapshots.ts';
 import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
@@ -511,6 +511,14 @@ export class Integrate {
     const commit = (await git(ce, ['commit-tree', built.tree, ...parents], { input: this.#cardMessage(c, head, taken) })).stdout.trim();
     await git(ce, ['update-ref', '-m', `fleetd: integrate ${c.task.id} commits card ${c.card}'s tree`, `refs/heads/${cardRec.branch}`, commit, head]);
     if (mh !== undefined) await git(ce, ['merge', '--quit']);
+    if (taken !== undefined) {
+      // 10b: the evidence diff's base, once the take-in is in the head and not before: one abandoned leaves it alone.
+      try {
+        await recordBase(ce, c.card, taken);
+      } catch (e) {
+        log('warn', 'integrate: the evidence base was not recorded', { card: c.card, error: errText(e) });
+      }
+    }
     const violations = [...ref.violations, ...built.violations];
     const worker = this.#d.store.snapshots.workerAttempt(c.card, c.task.id);
     if (worker !== undefined && violations.length > 0) this.#d.store.snapshots.addViolations(worker, violations);

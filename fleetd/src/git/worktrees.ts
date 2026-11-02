@@ -25,6 +25,10 @@
 // - `branch.autoSetupMerge=false` is in run.ts's -c set: a branch that vanished between the check
 //   and the add would otherwise be DWIMed from a remote-tracking ref with tracking.
 // - One ensure at a time per root (ensureCard's nested ensureSpec takes the spec's turn).
+// - 10b: refs/fleet/<root>/base is where the branch's own work starts, for cleanup's evidence diff. Written before
+//   `worktree add` wherever the branch is about to start at `start` (a stale one from a crash before the add, with
+//   the target moved since, is replaced); adoption of a branch already in use leaves it alone. Moved later only by
+//   recordBase's callers: merge's clean take-in and landing, integrate's concluded take-in.
 // - G335: every ensure that returns a record (the no-git fast path included) writes `* !merge` to
 //   `<clone>/info/attributes` before returning, when it is not there (ensureMergeAttributes; a clone
 //   made before G335 gets it at its next ensure, a new one at project-create).
@@ -276,6 +280,7 @@ export class GitWorktrees implements Worktrees {
         if (cur !== start) {
           throw new Error(`task ${task.id}: ${wt} is a locked worktree of ${branch}, which is at ${cur ?? 'no commit'}, not at ${start} where it would start; fleetd does not take it`);
         }
+        await recordBase(where.env, task.id, start);
         if (lexists(wt)) {
           await git(where.env, ['worktree', 'remove', '-f', '-f', wt]);
           await git(where.env, ['worktree', 'add', '-q', wt, branch]);
@@ -294,6 +299,7 @@ export class GitWorktrees implements Worktrees {
     if (cur !== undefined && cur !== start) {
       throw new Error(`task ${task.id}: branch ${branch} exists at ${cur}, not at ${start} where it would start; fleetd does not move it`);
     }
+    await recordBase(where.env, task.id, start);
     await git(where.env, cur !== undefined
       ? ['worktree', 'add', '-q', wt, branch]
       : ['worktree', 'add', '-q', '--no-track', '-b', branch, wt, start]);
@@ -307,6 +313,14 @@ export class GitWorktrees implements Worktrees {
     ensureMergeAttributes(clone);
     return rec;
   }
+}
+
+/** The ref holding where a root's branch's own work starts (10b); under refs/fleet/<root>/, so cleanup deletes it. */
+export const baseRef = (root: TaskId): string => `refs/fleet/${root}/base`;
+
+/** Points baseRef(root) at `commit`. `e` is the clone's env or a worktree's: the ref is shared. */
+export async function recordBase(e: GitEnv, root: TaskId, commit: string): Promise<void> {
+  await git(e, ['update-ref', baseRef(root), commit]);
 }
 
 /** What `<clone>/info/attributes` holds (G335): no merge attribute of the repo's steers fleetd's merges. */

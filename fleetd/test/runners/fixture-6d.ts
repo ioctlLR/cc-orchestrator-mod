@@ -194,6 +194,13 @@ if (argv.includes('update-ref') && process.env.GIT_CONFIG_GLOBAL !== '/dev/null'
   fs.renameSync(hook, hook + '.ran');
   spawnSync('/bin/sh', [hook + '.ran'], { stdio: 'inherit' });
 }
+// A test's one-shot fault: fleetd's next git with this subcommand fails (10b).
+const failHook = path.join(__dirname, 'hook-fail');
+if (process.env.GIT_CONFIG_GLOBAL !== '/dev/null' && fs.existsSync(failHook) && argv.includes(fs.readFileSync(failHook, 'utf8'))) {
+  fs.rmSync(failHook);
+  process.stderr.write('injected failure\\n');
+  process.exit(128);
+}
 // A test's one-shot hook: fleetd's next \`git diff\` runs this script instead, with the diff's stdout (10b).
 const diffHook = path.join(__dirname, 'hook-diff');
 if (argv.includes('diff') && process.env.GIT_CONFIG_GLOBAL !== '/dev/null' && fs.existsSync(diffHook)) {
@@ -237,7 +244,7 @@ function jsonl(file: string): Rec[] {
 export const ghCalls = (s: Shims): Rec[] => jsonl(path.join(s.dir, 'gh.jsonl'));
 export const gitCalls = (s: Shims): Rec[] => jsonl(path.join(s.dir, 'git.jsonl'));
 export function resetCalls(s: Shims): void {
-  for (const f of ['gh.jsonl', 'git.jsonl', 'hook-update-ref', 'hook-update-ref.ran', 'hook-diff', 'hook-diff.ran']) fs.rmSync(path.join(s.dir, f), { force: true });
+  for (const f of ['gh.jsonl', 'git.jsonl', 'hook-update-ref', 'hook-update-ref.ran', 'hook-diff', 'hook-diff.ran', 'hook-fail']) fs.rmSync(path.join(s.dir, f), { force: true });
 }
 /** A shell script the git shim runs once, just before fleetd's next update-ref. */
 export function beforeUpdateRef(s: Shims, script: string): void {
@@ -246,6 +253,10 @@ export function beforeUpdateRef(s: Shims, script: string): void {
 /** A shell script the git shim runs once in place of fleetd's next `git diff`, its stdout the diff's. */
 export function onNextDiff(s: Shims, script: string): void {
   fs.writeFileSync(path.join(s.dir, 'hook-diff'), script);
+}
+/** Fleetd's next git run with this subcommand exits 128. */
+export function failNextGit(s: Shims, sub: string): void {
+  fs.writeFileSync(path.join(s.dir, 'hook-fail'), sub);
 }
 export function setGh(s: Shims, st: GhState): void {
   fs.writeFileSync(path.join(s.dir, 'gh-state.json'), JSON.stringify(st));

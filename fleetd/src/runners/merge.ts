@@ -31,7 +31,7 @@ import type { Paths } from '../daemon/paths.ts';
 import type { AccountName, ProjectKey, TaskId } from '../domain.ts';
 import { branchProblem } from '../git/names.ts';
 import { git, type GitEnv } from '../git/run.ts';
-import type { Worktrees } from '../git/worktrees.ts';
+import { recordBase, type Worktrees } from '../git/worktrees.ts';
 import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
 import { WakeRepo } from '../store/wakes.ts';
@@ -132,6 +132,7 @@ export class Merge {
       if (old === spec) return { kind: 'merged', head: spec, ...this.#requestFf(w, target, spec) };   // a re-run, or a crash before the request
       if (await isAncestor(env, spec, old)) return contained(task, w, old);
       if (!await isAncestor(env, old, spec)) return this.#takeIn(task, w, old, fail);
+      await this.#recordLanding(w.root, env, old);
       try {
         await git(env, ['update-ref', '-m', `fleetd: merge ${rec.branch} into ${target}`, targetRef, spec, old]);
       } catch (e) {
@@ -160,6 +161,19 @@ export class Merge {
     };
   }
 
+  /**
+   * 10b: the evidence diff's base moves to the target the spec already holds (a take-in, or just before landing,
+   * however the target got in). Evidence only: a failure is logged and the merge goes on.
+   */
+  async #recordLanding(root: TaskId, env: GitEnv, commit: string | (() => Promise<string | undefined>)): Promise<void> {
+    try {
+      const at = typeof commit === 'string' ? commit : await commit();
+      if (at !== undefined) await recordBase(env, root, at);
+    } catch (e) {
+      log('warn', 'merge: the evidence base was not recorded', { root, error: errText(e) });
+    }
+  }
+
   /** One ff request for the checkout (none without one), reused when this root, target and head have one. */
   #requestFf(w: Where, target: string, head: string): { ff?: number } {
     if (w.checkout === undefined) return {};
@@ -178,6 +192,7 @@ export class Merge {
       const r = await git(env, ['merge', '--no-ff', '--no-edit', '-m', msg, target], { okCodes: [0, 1] });
       if (r.code === 0) {
         const head = (await git(env, ['rev-parse', '--verify', 'HEAD^{commit}'])).stdout.trim();
+        await this.#recordLanding(w.root, env, target);   // only now: an abandoned take-in leaves the base in the head
         log('info', 'merge: took the moved target in; QA again', { task: task.id, root: w.root, target, head });
         return { kind: 'target-taken', head };
       }
@@ -213,7 +228,13 @@ export class Merge {
     const at = typeof pr.headRefOid === 'string' ? pr.headRefOid : 'no head';
     if (pr.state === 'MERGED') {
       // Merged on the forge: the approval, but only of the head QA passed.
-      if (at === spec) return { kind: 'merged', head: spec };
+      if (at === spec) {
+        await this.#recordLanding(w.root, env, async () => {
+          const clone = await commitOf(env, `refs/heads/${w.merge.target}`);
+          return clone !== undefined && clone !== spec && await isAncestor(env, clone, spec) ? clone : undefined;
+        });
+        return { kind: 'merged', head: spec };
+      }
       return fail(`the PR for ${branch} was merged on the forge at ${at}, but the spec head is ${spec}: what was merged is not what QA passed`);
     }
     if (pr.state !== 'OPEN') return fail(`the PR for ${branch} is ${String(pr.state)}, not open`);
@@ -224,6 +245,7 @@ export class Merge {
     if (old === spec || await isAncestor(env, spec, old)) return contained(task, w, old);
     if (!await isAncestor(env, old, spec)) return this.#takeIn(task, w, old, fail);
     if (at !== spec) return fail(`the PR for ${branch} is at ${at}, not at the spec head ${spec}: land again before merging`);
+    await this.#recordLanding(w.root, env, old);
     const m = await gh(p, ['pr', 'merge', String(pr.number), '--repo', repo, '--merge', '--match-head-commit', spec], token);
     if (m.code !== 0) return fail(`gh pr merge ${String(pr.number)} exited ${m.code}: ${m.stderr}`);
     return { kind: 'merged', head: spec };

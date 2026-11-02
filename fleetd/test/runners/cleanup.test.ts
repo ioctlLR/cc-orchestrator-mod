@@ -24,7 +24,7 @@
 //   }
 //   CleanupDeps.gitBusy?(clone): boolean                    // a fleetd git act in flight on the clone (9b wires it)
 //   CleanupDeps.evidence?: {                                // 10b: the limits, optional (each default the export below)
-//     fileBytes?: number; pipelineBytes?: number; diffBytes?: number; timeoutMs?: number;
+//     fileBytes?: number; pipelineBytes?: number; diffBytes?: number; timeoutMs?: number; deadlineMs?: number; maxEntries?: number;
 //     compressor?: () => Transform;                         //   default zlib.createGzip: every capture streams through it
 //   }
 //   export const EVIDENCE_FILE_BYTES, EVIDENCE_PIPELINE_BYTES, EVIDENCE_DIFF_BYTES, EVIDENCE_TIMEOUT_MS: number;
@@ -70,6 +70,8 @@
 //   - startup(): cleanup() for every closed or cancelled pipeline with leftovers (its worktree dir, its
 //     branch or refs under refs/fleet/<root>/), returning those roots; clean and open pipelines untouched.
 //     [STEP-2-PLAN 6d "idempotent and re-run at startup for closed pipelines with leftovers"]
+//     Its options: roots limits it to wire.ts's snapshot taken before listen; stopped() ends it between pipelines;
+//     busy(root) skips a root the close port is cleaning.
 //
 //   - Evidence (10b; §4 Cleanup "Evidence"; §12b reads it): cleanup(root) writes it BEFORE it removes anything,
 //     for closed and cancelled pipelines alike; an open one is refused with none written. Under
@@ -92,6 +94,10 @@
 //     and non-blocking. A symlink at a file or dir position (job dir, sessions, a session subdir, projects, a
 //     level under it, the attempt or session dir, <workers>/<task>) is a skipped item naming that path, and its
 //     target's content appears nowhere. A file with nlink > 1 is skipped. A FIFO is skipped and never hangs.
+//   - After the open the fd's /proc path must be exactly the one scanned, under the real job or workers root: a dir
+//     level swapped for a link after the scan is a skipped item. A name that is not UTF-8 is a skipped item.
+//   - The walk visits at most evidence.maxEntries names (any name, dirs too) and stops; past evidence.deadlineMs the
+//     walk, captures and diff stop; each is recorded.
 //   - Limits: over evidence.fileBytes a file is truncated (a valid gzip of a prefix) or skipped; over
 //     evidence.pipelineBytes the rest is truncated or skipped; both recorded. A sparse 10 TiB file costs next
 //     to nothing. Compression is node:zlib streaming: the event loop keeps turning.
@@ -160,7 +166,7 @@ const GRACE = 2 * DAY_MS;
 const STALE = 14 * DAY_MS;      // the basic policy's stale_days
 const RETAIN = 30 * DAY_MS;     // and retention_days
 
-interface Limits { fileBytes?: number; pipelineBytes?: number; diffBytes?: number; timeoutMs?: number; compressor?: () => Transform }
+interface Limits { fileBytes?: number; pipelineBytes?: number; diffBytes?: number; timeoutMs?: number; deadlineMs?: number; maxEntries?: number; compressor?: () => Transform }
 interface Rig { c: Cleanup; events: EngineEvent[]; open: Set<string>; busy: Set<string> }
 function rig(fx: Fx, o: { clock?: Clock; evidence?: Limits } = {}): Rig {
   const events: EngineEvent[] = [];
@@ -427,6 +433,17 @@ describe('pruneIncoming() (G148) and startup()', { skip: SKIP, timeout: 120_000 
     assert.equal(exists(fresh), true, 'a young one may be a push in flight');
     assert.equal(exists(busy), true, 'a clone with a stream open is left alone');
     assert.deepEqual(removed.map((d: string) => path.basename(d)), ['tmp_objdir-incoming-aaaa']);
+  });
+
+  it('startup(): a stopped pass ends between pipelines, and a root being closed is left to its close', async () => {
+    const fx = fixture(s);
+    const t = await tree(fx);
+    fx.store.pipelines.close(t.card, 'closed');
+    const r = rig(fx);
+    assert.deepEqual(await r.c.startup({ stopped: () => true }), []);
+    assert.deepEqual(await r.c.startup({ busy: (root) => root === t.card }), []);
+    assert.deepEqual(await r.c.startup({ roots: [] }), [], 'closed after the snapshot: not its to touch');
+    assert.equal(exists(t.cardWt), true);
   });
 
   it('startup() cleans every closed pipeline with leftovers and leaves clean and open ones alone', async () => {
@@ -718,6 +735,47 @@ describe('cleanup(root): evidence sources are untrusted (10b)', { skip: SKIP, ti
     assert.equal(fs.readFileSync(secretFile, 'utf8'), SECRET, 'and nothing outside is touched');
   });
 
+  it('a session dir swapped for a link during the capture of an earlier file: caught on the opened fd, its target appears nowhere', async () => {
+    const fx = fixture(s);
+    const t = await tree(fx);
+    const out = path.join(fx.root, 'outside');
+    put(path.join(out, 'b.jsonl'), SECRET);
+    session(fx, t.card, 'a.jsonl', '{"kept":1}\n', { k: '1' });
+    const b = session(fx, t.card, 'b.jsonl', '{"inside":1}\n', { k: '2' });
+    const dir2 = path.dirname(b);
+    let swapped = false;
+    const compressor = (): Transform => {
+      if (!swapped) {   // the root's first capture is a.jsonl: its scan is done, and b.jsonl is planned
+        swapped = true;
+        fs.rmSync(dir2, { recursive: true });
+        fs.symlinkSync(out, dir2);
+      }
+      return zlib.createGzip();
+    };
+    fx.store.pipelines.close(t.card, 'closed');
+    await rig(fx, { evidence: { compressor } }).c.cleanup(t.card);
+    assert.equal(swapped, true);
+    assert.ok(!evidenceText(fx, [t.card]).includes(SECRET));
+    const it = items(fx, t.card).find((i) => i.source === b);
+    assert.equal(it?.skipped, true, JSON.stringify(it));
+    assert.equal(exists(path.join(evDir(fx, t.card), 'esa/1/2/b.jsonl.gz')), false);
+    assert.equal(gun(path.join(evDir(fx, t.card), 'esa/1/1/a.jsonl.gz')).toString(), '{"kept":1}\n');
+    assert.equal(fs.readFileSync(path.join(out, 'b.jsonl'), 'utf8'), SECRET);
+  });
+
+  it('a name that is not UTF-8 is recorded, not lost', async () => {
+    const fx = fixture(s);
+    const t = await tree(fx);
+    session(fx, t.cardNode, 'real.jsonl', '{}\n');
+    const dir = Buffer.from(path.join(jobDir(fx, t.cardNode), 'sessions', '1') + path.sep);
+    fs.writeFileSync(Buffer.concat([dir, Buffer.from([0xff, 0xfe]), Buffer.from('.jsonl')]), SECRET);
+    fx.store.pipelines.close(t.card, 'closed');
+    await rig(fx).c.cleanup(t.card);
+    const it = items(fx, t.cardNode).find((i) => i.reason?.includes('UTF-8') === true);
+    assert.equal(it?.skipped, true, JSON.stringify(items(fx, t.cardNode)));
+    assert.ok(exists(path.join(evDir(fx, t.cardNode), 'esa/1/1/real.jsonl.gz')));
+  });
+
   it('a hard link (nlink > 1) is skipped and recorded', async () => {
     const fx = fixture(s);
     const t = await tree(fx);
@@ -827,6 +885,33 @@ describe('cleanup(root): evidence limits (10b)', { skip: SKIP, timeout: 120_000 
     }
     assert.ok(total <= cap, `${total} bytes kept`);
     assert.equal(exists(jobDir(fx, t.cardNode)), false);
+  });
+
+  it('the walk stops at the entry cap, counting names it would ignore and dirs, and says so', async () => {
+    const fx = fixture(s);
+    const t = await tree(fx);
+    const projects = path.join(cfgDir(fx, t.cardNode), 'projects');
+    for (let i = 0; i < 300; i++) put(path.join(projects, `d${i}`, 'noise.txt'), '');
+    fx.store.pipelines.close(t.card, 'closed');
+    await rig(fx, { evidence: { maxEntries: 50 } }).c.cleanup(t.card);
+    const stop = items(fx, t.cardNode).filter((i) => /stopped/.test(i.reason ?? ''));
+    assert.equal(stop.length, 1, JSON.stringify(items(fx, t.cardNode)));
+    assert.equal(stop[0]!.skipped, true);
+    assert.equal(exists(cfgDir(fx, t.cardNode)), false, 'cleanup finished');
+  });
+
+  it('past the deadline: no scan, no captures, no diff, all recorded; cleanup finishes', async () => {
+    const fx = fixture(s);
+    const { card } = await cardOnMovedSpec(fx);
+    const src = session(fx, card, 'a.jsonl', '{}\n');
+    fx.store.attempts.start({ task: card, endpoint: 'local', model: 'm', account: 'owner', agent_type_def: {}, template_def: {} });
+    fx.store.pipelines.close(card, 'cancelled');
+    await rig(fx, { evidence: { deadlineMs: -1 } }).c.cleanup(card);
+    assert.equal(exists(path.join(evDir(fx, card), 'esa/1/1/a.jsonl.gz')), false);
+    assert.equal(exists(path.join(evDir(fx, card), 'diff.patch.gz')), false);
+    assert.match(diffItem(fx, card).reason ?? '', /out of time/);
+    assert.ok(items(fx, card).some((i) => /out of time/.test(i.reason ?? '') && i.source !== 'diff'), `${src}: ${JSON.stringify(items(fx, card))}`);
+    assert.equal(refOf(fx, BUILD_KEY, `refs/heads/fleet/${card}`), null);
   });
 
   it('compression does not block the event loop: its worst stall is well under what gzipSync of the same data costs here', async () => {
@@ -1104,6 +1189,8 @@ describe('cleanup(root): evidence failure and idempotence (10b)', { skip: SKIP, 
       return new Transform({ transform(chunk: Buffer, _enc, done): void {
         if (seen++ === 0) done(null, zlib.gzipSync(chunk));
         else done(new Error('ENOSPC: injected'));
+      }, flush(done): void {
+        done(new Error('ENOSPC: injected'));   // a source read in one chunk reaches here
       } });
     };
     fx.store.pipelines.close(t.card, 'closed');

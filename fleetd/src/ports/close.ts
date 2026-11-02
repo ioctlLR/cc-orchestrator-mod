@@ -43,6 +43,8 @@ export interface ClosePortDeps {
 export interface ClosePort extends CleanupPort {
   /** Resolves once every cleanup begun so far has settled. */
   settled(): Promise<void>;
+  /** Whether a cleanup of this root, begun here, has not settled. */
+  closing(root: TaskId): boolean;
 }
 
 /** Up pipelines.parent_task to the pipeline that has none (one issue per top-level pipeline, §9). */
@@ -63,6 +65,7 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
 
 export function closePort(d: ClosePortDeps): ClosePort {
   const running = new Set<Promise<void>>();
+  const roots = new Map<TaskId, number>();
 
   const completion = (root: TaskId, key?: number): void => {
     const p = d.store.pipelines.get(root);
@@ -99,8 +102,15 @@ export function closePort(d: ClosePortDeps): ClosePort {
         log('warn', 'close: cleanup failed; startup cleanup retries it', { root, err: errText(e) });
       });
       running.add(p);
-      void p.finally(() => running.delete(p));
+      roots.set(root, (roots.get(root) ?? 0) + 1);
+      void p.finally(() => {
+        running.delete(p);
+        const n = (roots.get(root) ?? 1) - 1;
+        if (n > 0) roots.set(root, n);
+        else roots.delete(root);
+      });
     },
+    closing: (root: TaskId): boolean => roots.has(root),
     async settled(): Promise<void> {
       while (running.size > 0) await Promise.allSettled([...running]);
     },

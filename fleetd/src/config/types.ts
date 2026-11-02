@@ -79,6 +79,7 @@ export interface PolicyConfig {
 	defaults: { max_attempts: number; /* 2 */ rounds: Record<RoundName, number>; /* 3,3,2 */ active_ms: number; /* 45 min */ priority: number; /* 0 */ };
 	retention_days: number;
 	stale_days: number;
+	evidence_grace_days: number; /* 7; §4 Cleanup Evidence: read by nothing until the harness review */
 	haiku: { input_tokens: number; /* 8000 */ };
 	citation_header_words: number; /* 40 */
 	swap_quantum_ms: number; /* 10 min */

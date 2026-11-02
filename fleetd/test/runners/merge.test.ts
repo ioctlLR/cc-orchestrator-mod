@@ -88,12 +88,13 @@ import type { FleetConfig } from '../../src/config/types.ts';
 import type { EngineEvent } from '../../src/templates/engine.ts';
 import type { ProjectKey, TaskId } from '../../src/domain.ts';
 import {
-  BUILD_KEY, NOCO_KEY, PR_KEY, TOKENS, allText, beforeUpdateRef, fixture, forgeFor, ghCalls, ghState, ghSub, moveTarget, node, refOf,
-  seedSpec, shims, specHead, splitGit, workCommit, SKIP, type Fx, type Rec, type Spec,
+  BUILD_KEY, NOCO_KEY, PR_KEY, TOKENS, allText, beforeUpdateRef, failNextGit, fixture, forgeFor, ghCalls, ghState, ghSub, moveTarget, node, refOf,
+  seedSpec, shims, specHead, splitGit, workCommit, SKIP, type Fx, type Shims, type Rec, type Spec,
 } from './fixture-6d.ts';
 import { gitTry, sh, until } from '../helpers/git-repo.ts';
 
 const s = shims();
+const gitCallsFailed = (sh_: Shims): boolean => !fs.existsSync(path.join(sh_.dir, 'hook-fail'));
 const KEYS = [BUILD_KEY, NOCO_KEY, PR_KEY];
 const INTERVAL = 60_000;
 
@@ -119,7 +120,7 @@ function rig(fx: Fx, o: { config?: () => FleetConfig } = {}): Rig {
 
 const target = (fx: Fx, key: ProjectKey): string | null => refOf(fx, key, 'refs/heads/main');
 /** fleetd's update-ref argvs, a reflog `-m <msg>` taken out. */
-const updateRefs = (fx: Fx): string[][] => fx.fleetGit().map((x) => splitGit(x.argv).args).filter((a) => a[0] === 'update-ref')
+const updateRefs = (fx: Fx): string[][] => fx.fleetGit().map((x) => splitGit(x.argv).args).filter((a) => a[0] === 'update-ref' && !/^refs\/fleet\/[0-9]+\/base$/.test(a[1] ?? ''))   // 10b's evidence base
   .map((a) => { const i = a.indexOf('-m'); return i > 0 ? [...a.slice(0, i), ...a.slice(i + 2)] : a; });
 const ffs = (fx: Fx, account = 'owner') => new WakeQueue(fx.store).repo.pendingFf(account);
 const mergedPr = (fx: Fx, sp: Spec, key: ProjectKey, state: 'OPEN' | 'MERGED' | 'CLOSED'): void => {
@@ -285,6 +286,15 @@ describe('merge: the target moved', { skip: SKIP, timeout: 120_000 }, () => {
 });
 
 describe('merge pr: gh pr merge, or the PR already merged on the forge', { skip: SKIP, timeout: 120_000 }, () => {
+  it('10b: a git failure while recording the evidence base does not turn a PR merged on the forge into a rejection', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    const sp = await seedSpec(fx, PR_KEY);
+    mergedPr(fx, sp, PR_KEY, 'MERGED');
+    failNextGit(s, 'merge-base');
+    assert.equal((await rig(fx).merge.run(sp.merge)).kind, 'merged');
+    assert.equal(gitCallsFailed(s), true, 'the fault fired');
+  });
+
   it('merges the open PR with --match-head-commit <spec head>, one method, no --admin, the account\'s GH_TOKEN', async () => {
     const fx = fixture(s, { keys: KEYS });
     const sp = await seedSpec(fx, PR_KEY);

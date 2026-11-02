@@ -7,9 +7,9 @@
 // monitor → leases → engine (git, issues, artifacts, FleetPorts, the TemplateEngine) → gate (and its sweep) →
 // egress → backends (EsaBackend, the dev ScriptedBackend, the workers sub-port) → runners (bootstrap, test, integrate,
 // land, merge, external checks, cleanup, the script acts, the LaunchSpec builder) → outbox (resumeEffects) →
-// cleanup (startup's leftovers of closed pipelines, G46) → external (resume, G243) → merge (the forge poll) → socket
-// → jobs → scheduler. So when the scheduler starts, a pending effect has settled and a closed pipeline's leftovers
-// are gone (W4).
+// cleanup → external (resume, G243) → merge (the forge poll) → socket → startup-cleanup (a closed pipeline's leftovers,
+// G46, in the background) → jobs → scheduler. So when the scheduler starts, a pending effect has settled; leftovers
+// may still be going, and nothing waits on them (W4).
 //
 // Shutdown is Lifecycle's reverse: the scheduler is closed first (no tick, no launch); then `jobs` stops every live
 // local job with a handoff, /fleet stop's path (5a's stopAttempt: 'model' only on a resident model with no lease
@@ -450,14 +450,12 @@ export function wireFleetd(d: WireDeps): Fleetd {
     start: () => engine.resumeEffects(),
     stop: () => {},
   });
+  let startupRoots: number[] = [];
   add({
-    // G46: leftovers of pipelines that closed while no cleanup ran (a crash, or a close before 9b), after the
-    // resumed effects' own cleanups.
+    // Stopped after everything that can close a pipeline. The startup pass is its own component, after the socket;
+    // what it may clean is fixed here, before listen and the scheduler: anything closing later has its own effect.
     name: 'cleanup',
-    start: async () => {
-      await close.settled();
-      await cleanup.startup();
-    },
+    start: () => { startupRoots = store.pipelines.ended().map((pl) => pl.root); },
     stop: async () => { await bounded('pending cleanups', close.settled(), CLEANUP_BOUND_MS); },
   });
   add({
@@ -508,6 +506,23 @@ export function wireFleetd(d: WireDeps): Fleetd {
       await server.listen(p.socket);
     },
     stop: async () => { await server?.close(); },
+  });
+  let startupStopping = false;
+  let startupPass: Promise<unknown> = Promise.resolve();
+  add({
+    // G46: leftovers of pipelines that closed while no cleanup ran (a crash, or a close before 9b), after the
+    // resumed effects' own cleanups. In the background, after listen: evidence can take its whole deadline per
+    // pipeline, and nothing waits on it (these roots are closed; no new work uses their worktrees, refs or dirs).
+    name: 'startup-cleanup',
+    start: () => {
+      startupPass = close.settled()
+        .then(() => cleanup.startup({ roots: startupRoots, stopped: () => startupStopping, busy: (root) => close.closing(root) }))
+        .catch((e: unknown) => { log('warn', 'startup cleanup failed; the next start retakes it', { err: errText(e) }); });
+    },
+    stop: async () => {
+      startupStopping = true;
+      await bounded('the startup cleanup', startupPass, CLEANUP_BOUND_MS);
+    },
   });
   add({
     // W6: started just before the scheduler, so it stops right after the scheduler closed and before anything else:

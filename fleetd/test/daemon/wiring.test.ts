@@ -36,10 +36,10 @@
 //      resolve null (the task left running, the runner's issue stands): a pre-judge on a project with no merge.json
 //      is null and one engineer issue (G334's decision for 9b; G241's and G370's nulls likewise). Each act calls
 //      its own runner's run(): test TestRun, integrate Integrate, land Land, merge Merge.
-//   W4 startup: engine.resumeEffects(), Cleanup.startup() (G46: leftovers of closed pipelines), ExternalChecks.resume()
-//      (G243) and Merge.start() (the forge poll, 6d) each run once, all before Scheduler.start(): when the
-//      scheduler starts, a pending effect from the last run has settled and a cancelled pipeline's branch and
-//      refs/fleet/<root>/ refs are gone [§1 "before the scheduler starts, engine.resumeEffects()"; §11a].
+//   W4 startup (10b review: Cleanup.startup(), G46, runs once in the background after listen, bounded at shutdown):
+//      engine.resumeEffects(), ExternalChecks.resume() (G243) and Merge.start() (the forge poll, 6d) each run once,
+//      all before Scheduler.start(): when the scheduler starts, a pending effect from the last run has settled. The
+//      startup pass cleans only the ended pipelines snapshotted before listen; a later close is its effect's [§1 "before the scheduler starts, engine.resumeEffects()"; §11a].
 //   W5 the launch path under --dev: a software card's facts runs on the ScriptedBackend through the gate's git
 //      tree; its attempt end is snapshotted under refs/fleet/<root>/<task>/<attempt>/ (DESIGN §4 "Every attempt's
 //      end ... is also snapshotted"; nothing called snapshot('end') before 9b: G400); tests is launched on the
@@ -59,7 +59,8 @@
 //
 // Rig: wiring-rig.ts. Until src/daemon/wire.ts and src/backends/scripted.ts exist this file fails to import.
 
-import { describe, it, afterEach } from 'node:test';
+import { after, describe, it, afterEach } from 'node:test';
+import { SocketServer } from '../../src/socket/server.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -199,7 +200,7 @@ describe('fleetd wiring (9b)', () => {
     }
   });
 
-  it('W4: resumeEffects, startup cleanup, the external and forge polls, all before the scheduler starts', async () => {
+  it('W4: resumeEffects and the polls before the scheduler; startup cleanup after listen, in the background, and start does not wait on it', async () => {
     let root = 0;
     let head = '';
     const w = await world({
@@ -217,6 +218,13 @@ describe('fleetd wiring (9b)', () => {
     assert.equal(refs(w.clone, `refs/fleet/${root}/`, `refs/heads/fleet/${root}`).length, 2, 'the leftovers are planted');
     const seen: { pending: number; refs: string[] }[] = [];
     spy(w.log, TemplateEngine.prototype, 'resumeEffects', 'resumeEffects');
+    const listen = SocketServer.prototype.listen;
+    SocketServer.prototype.listen = async function (this: SocketServer, ...a: Parameters<typeof listen>) {
+      const r = await listen.apply(this, a);
+      w.log.push('server.listen:done');
+      return r;
+    };
+    after(() => { SocketServer.prototype.listen = listen; });
     spy(w.log, Cleanup.prototype, 'startup', 'cleanup.startup');
     spy(w.log, ExternalChecks.prototype, 'resume', 'external.resume');
     spy(w.log, Merge.prototype, 'start', 'merge.start');
@@ -225,12 +233,57 @@ describe('fleetd wiring (9b)', () => {
     });
     await w.d.start();
     const calls = w.log.filter((l) => !l.includes(':'));
-    for (const c of ['resumeEffects', 'cleanup.startup', 'external.resume', 'merge.start', 'scheduler.start']) {
+    for (const c of ['resumeEffects', 'external.resume', 'merge.start', 'scheduler.start']) {
       assert.equal(calls.filter((x) => x === c).length, 1, `${c} once: ${JSON.stringify(calls)}`);
       if (c !== 'scheduler.start') assert.ok(calls.indexOf(c) < calls.indexOf('scheduler.start'), `${c} before the scheduler`);
     }
-    assert.deepEqual(seen, [{ pending: 0, refs: [] }], 'at the scheduler\'s start the effect settled and the leftovers are gone');
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]!.pending, 0, 'at the scheduler\'s start the effect settled');
+    await until('the leftovers cleaned in the background', () => refs(w.clone, `refs/fleet/${root}/`, `refs/heads/fleet/${root}`).length === 0);
+    assert.equal(w.log.filter((l) => l === 'cleanup.startup').length, 1);
+    const at = (l: string): number => w.log.indexOf(l);
+    assert.ok(at('resumeEffects') >= 0 && at('resumeEffects') < at('cleanup.startup'), `after resumeEffects: ${JSON.stringify(w.log)}`);
+    assert.ok(at('server.listen:done') >= 0 && at('server.listen:done') < at('cleanup.startup'), `after listen: ${JSON.stringify(w.log)}`);
     assert.ok((part(w, 'store') as Store).issues.open('owner').some((i) => i.title === 'seeded'), 'the resumed effect raised its issue');
+  });
+
+  it('W4: a pipeline closing after the snapshot taken before listen is not touched by the startup pass', async () => {
+    let early = 0;
+    let late = 0;
+    const w = await world({
+      seed: (store, s) => {
+        const head = sh(s.clone, ['rev-parse', 'refs/heads/main']).trim();
+        early = seedPipeline(store, { account: 'owner', template: 'software', project: KEY });
+        store.db.prepare("UPDATE pipelines SET state = 'cancelled' WHERE root = ?").run(early);
+        store.db.prepare("UPDATE tasks SET state = 'cancelled' WHERE id = ?").run(early);
+        late = seedPipeline(store, { account: 'owner', template: 'software', project: KEY });
+        for (const r of [early, late]) sh(s.clone, ['update-ref', `refs/heads/fleet/${r}`, head]);
+      },
+    });
+    // Committed closed once the pass has begun, its cleanup effect not issued: as engine.ts leaves it between effects.
+    spy(w.log, Cleanup.prototype, 'startup', 'cleanup.startup', () => {
+      (part(w, 'store') as Store).db.prepare("UPDATE pipelines SET state = 'cancelled' WHERE root = ?").run(late);
+    });
+    await w.d.start();
+    await until('the snapshot\'s pipeline cleaned', () => refs(w.clone, `refs/heads/fleet/${early}`).length === 0);
+    assert.equal((part(w, 'store') as Store).pipelines.get(late)!.state, 'cancelled', 'it did close meanwhile');
+    await w.d.stop();
+    assert.equal(refs(w.clone, `refs/heads/fleet/${late}`).length, 1, 'left to its own cleanup effect');
+  });
+
+  it('W4: a startup cleanup that never ends holds neither start nor stop', async () => {
+    const orig = Cleanup.prototype.startup;
+    Cleanup.prototype.startup = () => new Promise<never>(() => {});
+    try {
+      const w = await world();
+      await w.d.start();
+      assert.ok(part(w, 'scheduler') instanceof Scheduler, 'the scheduler started');
+      const t0 = Date.now();
+      await w.d.stop();
+      assert.ok(Date.now() - t0 < 15_000, 'bounded');
+    } finally {
+      Cleanup.prototype.startup = orig;
+    }
   });
 
   it('W5, W6: facts scripted, tests launched with its LaunchSpec; shutdown stops the job with a handoff after the scheduler', async () => {

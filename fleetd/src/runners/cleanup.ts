@@ -6,8 +6,9 @@
 //   and the clone's stale entries pruned; the branch (fleet/<root> or fleet/spec/<root>) and every ref
 //   under refs/fleet/<root>/ deleted; for each task of the pipeline <workers>/<task>/ and the ESA job dir
 //   <esa>/jobs/<task>-<n> of each attempt removed. A symlink is removed, never followed. <tasks>/<task>/ is
-//   retention's. Idempotent.
-// - retention(): <tasks>/<task>/ of every task of a pipeline closed more than retention_days ago, unless
+//   retention's. Idempotent. Before any of it, evidence.ts writes <tasks>/<task>/evidence/ (10b); its failures
+//   are logged and recorded and never stop the removal.
+// - retention(): <tasks>/<task>/, evidence included, of every task of a pipeline closed more than retention_days ago, unless
 //   its parent pipeline is still open (G247).
 // - stale(): an open pipeline with no task state change (its own tasks and its open descendants') for
 //   stale_days, and nobody waited on, is marked and gets an issue for its account; staleGraceMs after the
@@ -36,7 +37,10 @@ import type { EngineEvent } from '../templates/engine.ts';
 import type { Ports } from '../templates/ports.ts';
 import type { Clock } from '../util/clock.ts';
 import { log } from '../util/log.ts';
+import { captureEvidence, type EvidenceLimits } from './evidence.ts';
 import { cloneOf, errText } from './forge.ts';
+
+export { EVIDENCE_DIFF_BYTES, EVIDENCE_FILE_BYTES, EVIDENCE_MAX_ENTRIES, EVIDENCE_MAX_ITEMS, EVIDENCE_PIPELINE_BYTES, EVIDENCE_TIMEOUT_MS } from './evidence.ts';
 
 export interface CleanupDeps {
   paths: Paths; store: Store; config: () => FleetConfig; clock: Clock;
@@ -48,6 +52,8 @@ export interface CleanupDeps {
   staleGraceMs: number;
   /** gc(): whether fleetd has a git act (a worktree ensure, a snapshot) in flight on the clone (9b wires it). */
   gitBusy?(clone: string): boolean;
+  /** 10b: the evidence limits, each defaulting to evidence.ts's export. */
+  evidence?: EvidenceLimits;
 }
 
 /** gc(): unreferenced objects younger than this many days are kept (longer than a pinned tree is read, G272). */
@@ -141,6 +147,11 @@ export class Cleanup {
     const rootTask = this.#d.store.tasks.get(root);
     if (rootTask === undefined) throw new Error(`cleanup: pipeline ${root} has no root task`);
     const c = this.#clone(rootTask.project);
+    try {
+      await captureEvidence(this.#d, root, c);
+    } catch (e) {
+      log('warn', 'cleanup: the evidence capture failed', { root, error: errText(e) });
+    }
     if (c !== undefined) {
       const wt = this.#worktreeOf(rootTask, c);
       const st = lstatOrNull(wt);
@@ -315,15 +326,23 @@ export class Cleanup {
     return out;
   }
 
-  async startup(): Promise<TaskId[]> {
+  /**
+   * Runs in the background once the socket is up (wire.ts). `roots` is the ended pipelines as wire.ts snapshotted
+   * them before listen: a pipeline closing later has its own cleanup effect, with its wait for live jobs and its
+   * serial(), and is never touched here (default: every ended pipeline now). `stopped` ends the pass between
+   * pipelines at shutdown; `busy` names a root the close port is cleaning now.
+   */
+  async startup(o: { roots?: readonly TaskId[]; stopped?: () => boolean; busy?: (root: TaskId) => boolean } = {}): Promise<TaskId[]> {
     const out: TaskId[] = [];
-    for (const pl of this.#d.store.pipelines.ended()) {
+    for (const root of o.roots ?? this.#d.store.pipelines.ended().map((pl) => pl.root)) {
+      if (o.stopped?.() === true) break;
+      if (o.busy?.(root) === true) continue;
       try {
-        if (!(await this.#leftovers(pl.root))) continue;
-        await this.cleanup(pl.root);
-        out.push(pl.root);
+        if (!(await this.#leftovers(root))) continue;
+        await this.cleanup(root);
+        out.push(root);
       } catch (e) {
-        log('warn', 'cleanup: startup cleanup of a pipeline failed', { root: pl.root, error: errText(e) });
+        log('warn', 'cleanup: startup cleanup of a pipeline failed', { root, error: errText(e) });
       }
     }
     return out;

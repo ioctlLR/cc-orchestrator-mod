@@ -233,3 +233,98 @@ export async function git(
   }
   return { stdout: r.stdout, code: r.code, bytes: r.bytes };
 }
+
+export interface GitStreamResult { code: number | null; signal: NodeJS.Signals | null; stderr: string; bytes: number; truncated: boolean; timedOut: boolean }
+
+/** How much of a streamed git's stderr is kept (its tail). */
+const STREAM_STDERR_BYTES = 16 * 1024;
+
+/**
+ * `git <args>` after the same config check as git(), its stdout written to `sink` as it comes, with backpressure,
+ * for output that may be huge: git() collects everything. After `maxBytes` the output is cut there and git's
+ * process group killed (`truncated`); past `timeoutMs` it is killed (`timedOut`). Resolves as soon as either
+ * happens, not when a grandchild lets the pipe go. A refused config rejects; the sink is never ended here, and a
+ * sink that errors or closes kills git.
+ */
+export async function gitStream(
+  e: GitEnv, args: string[], sink: NodeJS.WritableStream, o: { maxBytes: number; timeoutMs?: number },
+): Promise<GitStreamResult> {
+  const timeoutMs = o.timeoutMs ?? GIT_TIMEOUT_MS;
+  const problems = await configProblems(e, timeoutMs);
+  if (problems.length > 0) throw new Error(`git: refusing to run in ${e.gitDir}: ${problems.join('; ')}`);
+  const env: Record<string, string> = { ...e.env, GIT_DIR: e.gitDir };
+  if (e.workTree !== undefined) {
+    env.GIT_WORK_TREE = e.workTree;
+  } else {
+    delete env.GIT_WORK_TREE;
+    env.GIT_IMPLICIT_WORK_TREE = '0';
+  }
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', [...DEPTH_ARGS, ...args], { cwd: e.workTree ?? e.gitDir, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    live.add(child);
+    let bytes = 0;
+    let truncated = false;
+    let timedOut = false;
+    let settled = false;
+    let stderr = '';
+    const kill = (): void => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        child.kill('SIGKILL');
+      }
+      child.stdout.destroy();
+      child.stderr.destroy();
+    };
+    const finish = (code: number | null, signal: NodeJS.Signals | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      sink.removeListener('close', sinkGone);
+      sink.removeListener('error', sinkGone);
+      sink.removeListener('drain', drained);
+      resolve({ code, signal, stderr, bytes, truncated, timedOut });
+    };
+    const sinkGone = (): void => {
+      kill();
+      finish(null, null);
+    };
+    const drained = (): void => { child.stdout.resume(); };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      kill();
+      finish(null, null);
+    }, timeoutMs);
+    sink.on('close', sinkGone);
+    sink.on('error', sinkGone);
+    sink.on('drain', drained);
+    child.stderr.on('data', (d: Buffer) => { stderr = (stderr + d.toString('utf8')).slice(-STREAM_STDERR_BYTES); });
+    child.stdout.on('data', (d: Buffer) => {
+      if (settled) return;
+      const room = o.maxBytes - bytes;
+      const part = d.length > room ? d.subarray(0, room) : d;
+      bytes += part.length;
+      const more = part.length === 0 || sink.write(part);
+      if (d.length > room || bytes >= o.maxBytes) {
+        // Exactly at the cap with nothing past it still counts: the rest is unknown, and git is stopped.
+        truncated = true;
+        kill();
+        finish(null, null);
+      } else if (!more) {
+        child.stdout.pause();
+      }
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      live.delete(child);
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+    child.on('close', (code, signal) => {
+      live.delete(child);
+      finish(code, signal);
+    });
+  });
+}
