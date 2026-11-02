@@ -51,16 +51,33 @@
 // `read x <f; echo $((x))`. bash_prefixes narrows, it does not confine (DESIGN §6: "A
 // command-prefix allowlist cannot confine a worker that can write files"); bubblewrap does,
 // as it does for what the prefixes themselves run (a test runner runs the tree's code).
+//
+// 10a (BUILD-PLAN step 2 item 10; DESIGN §6 Prose and guards). Seam, src/policy/evaluate.ts:
+//   export const RULES      frozen; every id, this file's RULE_IDS exactly (renaming an id breaks the counts)
+//   export type RuleId      one of them
+//   export type Verdict = { v: 'allow' } | { v: 'deny'; rule: RuleId; reason: string }
+//     | { v: 'needs-human'; rule: RuleId; reason: string; scopeKey: string; inputKey: string }
+// Pinned here:
+//   - One id per distinct condition, never derived from the call; reasons stay byte-identical to what they were
+//     (the table below holds the literal text).
+//   - A read-only type's converted ask is a deny keeping the rule of the ask converted (out[0]), so ask.* appears on
+//     denies; ask.home-bind, ask.executable-config and ask.bash-unparsable cannot convert, since a read-only type's
+//     file writes and unparsable commands are denied earlier (write.read-only, bash.unparsable).
+//   - needs-human carries the rule of the first ungranted ask, the one its scopeKey names.
+//   - Completeness: the table fires every id of RULES but gate.* (fired in gate.test.ts) and esa.* (esa/backend.test.ts), and every verdict of this
+//     file and paths.test.ts passes ctx.ts's assertLabelled (P10).
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AgentType } from '../../src/config/types.ts';
+import * as evaluateModule from '../../src/policy/evaluate.ts';
 import { evaluate } from '../../src/policy/evaluate.ts';
+import { splitBash } from '../../src/policy/bash.ts';
 import { inputKeyOf, scopeKeyOf } from '../../src/policy/keys.ts';
 import { classify } from '../../src/policy/classify.ts';
 import { join } from 'node:path';
 import {
-  DIAGNOSTICS, GIT_REASON, NOT_AMONG, STOP_REASON, agentType, call, fakeApprovals, makeCtx, policyTree, yesApprovals,
+  DIAGNOSTICS, GIT_REASON, NOT_AMONG, STOP_REASON, agentType, assertLabelled, call, fakeApprovals, makeCtx, policyTree, ruleIds, yesApprovals,
   type CtxOptions, type FakeApprovals,
 } from './ctx.ts';
 
@@ -72,7 +89,7 @@ const diag = agentType('diag');
 
 type V = 'allow' | 'deny' | 'needs-human';
 function run(type: AgentType, tool: string, input: Record<string, unknown>, o: CtxOptions = {}, a: FakeApprovals = fakeApprovals()) {
-  return evaluate(call(tool, input), makeCtx(type, o), a);
+  return assertLabelled(evaluate(call(tool, input), makeCtx(type, o), a));
 }
 function expectV(type: AgentType, tool: string, input: Record<string, unknown>, v: V, o: CtxOptions = {}, a?: FakeApprovals) {
   const r = run(type, tool, input, o, a);
@@ -85,6 +102,9 @@ function expectBash(type: AgentType, command: string, v: V, o: CtxOptions = {}, 
 }
 function reasonOf(r: { v: string; reason?: string }): string {
   return 'reason' in r && typeof r.reason === 'string' ? r.reason : '';
+}
+function ruleOf(r: { v: string; rule?: string }): string | undefined {
+  return r.rule;
 }
 
 describe('tools: only those the type declares (§6, §1)', () => {
@@ -106,6 +126,7 @@ describe('tools: only those the type declares (§6, §1)', () => {
     it(`${type.name} ${tool} → deny "not among this type's tools"`, () => {
       const r = expectV(type, tool, input, 'deny');
       assert.match(reasonOf(r), NOT_AMONG);
+      assert.equal(ruleOf(r), 'tool.not-among');
     });
   }
   it('a tool the classifier does not know is denied even when `tools` lists it', () => {
@@ -127,7 +148,9 @@ describe('the fleet tools: a closed set per backend (DESIGN §10; citations are 
   for (const tool of gitTools) {
     it(`judge (git: true) ${tool} → allow`, () => void expectV(judge, tool, {}, 'allow'));
     it(`diag (no git) ${tool} → deny "not among this type's tools"`, () => {
-      assert.match(reasonOf(expectV(diag, tool, {}, 'deny')), NOT_AMONG);
+      const r = expectV(diag, tool, {}, 'deny');
+      assert.match(reasonOf(r), NOT_AMONG);
+      assert.equal(ruleOf(r), 'tool.not-among');
     });
   }
   const unknown: [AgentType, string][] = [
@@ -176,6 +199,7 @@ describe('Bash without bash_prefixes: allowed except the git deny list (§6, G13
     it(`deny ${JSON.stringify(command)}`, () => {
       const r = expectBash(implementer, command, 'deny');
       assert.ok(reasonOf(r).includes(GIT_REASON), JSON.stringify(r));
+      assert.equal(ruleOf(r), 'git.denied');
     });
   }
 
@@ -196,11 +220,12 @@ describe('Bash without bash_prefixes: allowed except the git deny list (§6, G13
   it('an option abbreviation is named in the reason', () => {
     assert.ok(reasonOf(expectBash(implementer, 'git checkout --orph x', 'deny')).includes('--orph'));
   });
-  it('an unrecognised git global option → deny', () => void expectBash(implementer, 'git --frob status', 'deny'));
+  it('an unrecognised git global option → deny', () => assert.equal(ruleOf(expectBash(implementer, 'git --frob status', 'deny')), 'git.global-option'));
 
   it('the deny list beats the grey zone: implementer greys `git push`, still deny', () => {
     const r = expectBash(implementer, 'git push origin x', 'deny', {}, yesApprovals());
     assert.ok(reasonOf(r).includes(GIT_REASON));
+    assert.equal(ruleOf(r), 'git.denied');
   });
 });
 
@@ -299,7 +324,7 @@ describe('read-only types (G11; §6 Read-only types, Grey zone)', () => {
   ];
   for (const [tool, input] of writes) {
     it(`a read-only type's ${tool} ${JSON.stringify(input)} → deny, even with every approval`, () =>
-      void expectV(judgeWriter, tool, input, 'deny', {}, yesApprovals()));
+      assert.equal(ruleOf(expectV(judgeWriter, tool, input, 'deny', {}, yesApprovals())), 'write.read-only'));
   }
   it('a read-only pi type (readOnly forced) write → deny', () =>
     void expectV(implementer, 'write', { path: 'src/a.ts', content: 'x' }, 'deny', { readOnly: true }));
@@ -318,12 +343,12 @@ describe('read-only types (G11; §6 Read-only types, Grey zone)', () => {
   it('what would be needs-human is a deny: an MCP tool in type.mcp, even when granted', () => {
     const judgeMcp: AgentType = { ...judge, name: 'judge-mcp', mcp: ['github:get_issue'] };
     const a = yesApprovals();
-    expectV(judgeMcp, 'mcp__github__get_issue', { n: 1 }, 'deny', {}, a);
+    assert.equal(ruleOf(expectV(judgeMcp, 'mcp__github__get_issue', { n: 1 }, 'deny', {}, a)), 'ask.mcp');
     assert.equal(a.grantedCalls.length + a.takeCalls.length, 0, 'read-only types never consult approvals');
   });
   it('what would be needs-human is a deny: a grey entry', () => {
-    expectV({ ...judge, name: 'judge-grey', grey: ['Read'] }, 'Read', { file_path: 'src/a.ts' }, 'deny');
-    expectV({ ...diag, name: 'diag-grey', grey: ['Bash:df'] }, 'Bash', { command: 'df -h' }, 'deny');
+    assert.equal(ruleOf(expectV({ ...judge, name: 'judge-grey', grey: ['Read'] }, 'Read', { file_path: 'src/a.ts' }, 'deny')), 'ask.grey-tool');
+    assert.equal(ruleOf(expectV({ ...diag, name: 'diag-grey', grey: ['Bash:df'] }, 'Bash', { command: 'df -h' }, 'deny')), 'ask.bash-grey');
   });
 });
 
@@ -336,6 +361,7 @@ describe('MCP (G12)', () => {
     assert.equal(r.scopeKey, 'github:get_issue');
     assert.equal(r.inputKey, inputKeyOf(c));
     assert.equal(r.scopeKey, scopeKeyOf(c, classify(c, 'esa')));
+    assert.equal(r.rule, 'ask.mcp');
   });
   it('granted for this type → allow', () => {
     const a = fakeApprovals({ grants: [['impl-mcp', 'mcp__github__get_issue', 'github:get_issue']] });
@@ -358,6 +384,7 @@ describe('grey entries (G12) on a writable type', () => {
     assert.ok(r.v === 'needs-human');
     assert.equal(r.scopeKey, 'npm publish');
     assert.equal(r.inputKey, inputKeyOf(c));
+    assert.equal(r.rule, 'ask.bash-grey');
   });
   it('the key comes from the segment that matched, not the first: npm test && npm publish → npm publish', () => {
     const r = expectBash(implementer, 'npm test && npm publish', 'needs-human');
@@ -393,6 +420,7 @@ describe('grey entries (G12) on a writable type', () => {
       it(`implementer bash ${JSON.stringify(command)} → needs-human`, () => {
         const r = expectBash(implementer, command, 'needs-human');
         assert.ok(r.v === 'needs-human' && r.scopeKey === command.trim(), JSON.stringify(r));
+        assert.equal(r.rule, 'ask.bash-unparsable');
       });
     }
     // unparsable is allowed for a type without bash_prefixes and without Bash: grey entries (G13)
@@ -435,7 +463,10 @@ describe('malformed paths: forms the tools rewrite before opening', () => {
     [judge, 'Grep', { pattern: 'x', path: '~' }],
   ];
   for (const [type, tool, input] of rows) {
-    it(`${type.name} ${tool} ${JSON.stringify(input)} → deny`, () => void expectV(type, tool, input, 'deny', {}, yesApprovals()));
+    it(`${type.name} ${tool} ${JSON.stringify(input)} → deny`, () => {
+      const r = expectV(type, tool, input, 'deny', {}, yesApprovals());
+      assert.equal(ruleOf(r), typeof input.pattern === 'string' && /^[~@]/.test(input.pattern) ? 'pattern.malformed' : 'path.malformed');
+    });
   }
   const malformed: [AgentType, string, Record<string, unknown>][] = [
     [implementer, 'find', { pattern: '*', path: 42 }],
@@ -448,7 +479,7 @@ describe('malformed paths: forms the tools rewrite before opening', () => {
   ];
   for (const [type, tool, input] of malformed) {
     it(`${type.name} ${tool} ${JSON.stringify(input)} → deny (a present non-string path or pattern)`, () =>
-      void expectV(type, tool, input, 'deny'));
+      assert.equal(ruleOf(expectV(type, tool, input, 'deny')), 'call.malformed'));
   }
 });
 
@@ -456,6 +487,7 @@ describe('home binds (§1 "writes to a writable home bind")', () => {
   it('a write inside a writable bind → needs-human, scopeKey write:~/.cache/uv', () => {
     const r = expectV(implementer, 'write', { path: join(t.home, '.cache/uv/pkg/x'), content: 'x' }, 'needs-human');
     assert.ok(r.v === 'needs-human' && r.scopeKey === 'write:~/.cache/uv', JSON.stringify(r));
+    assert.equal(r.rule, 'ask.home-bind');
   });
   it('a bind spelled ~/.cache/uv has the same key', () => {
     const tildeBind: AgentType = { ...implementer, name: 'tilde-bind', home_binds: [{ path: '~/.cache/uv', writable: true }] };
@@ -489,6 +521,7 @@ describe('stopping (§4 Loop detection)', () => {
       const a = yesApprovals();
       const r = expectV(type, tool, input, 'deny', { stopping: true }, a);
       assert.ok(reasonOf(r).includes(STOP_REASON), JSON.stringify(r));
+      assert.equal(ruleOf(r), 'stop.handoff-only');
       assert.equal(a.grantedCalls.length + a.takeCalls.length, 0);
     });
   }
@@ -539,19 +572,19 @@ describe('approvals (§6 Approval scope, Replacement)', () => {
     expectV(implementer, c.tool, c.input, 'needs-human', {}, a);
   });
 
-  const denies: [AgentType, string, Record<string, unknown>][] = [
-    [implementer, 'write', { path: '.gitignore', content: 'x' }],
-    [implementer, 'write', { path: '.git/config', content: 'x' }],
-    [implementer, 'bash', { command: 'git push' }],
-    [implementer, 'write', { path: join(t.outside, 'x'), content: 'x' }],
-    [implementer, 'write', { path: join(t.exchange, 'x'), content: 'x' }],
-    [implementer, 'Agent', {}],
-    [reviewer, 'bash', { command: 'rm -rf /' }],
+  const denies: [AgentType, string, Record<string, unknown>, string][] = [
+    [implementer, 'write', { path: '.gitignore', content: 'x' }, 'invariant.gitignore'],
+    [implementer, 'write', { path: '.git/config', content: 'x' }, 'invariant.git-dir'],
+    [implementer, 'bash', { command: 'git push' }, 'git.denied'],
+    [implementer, 'write', { path: join(t.outside, 'x'), content: 'x' }, 'write.outside'],
+    [implementer, 'write', { path: join(t.exchange, 'x'), content: 'x' }, 'write.exchange-dir'],
+    [implementer, 'Agent', {}, 'tool.not-among'],
+    [reviewer, 'bash', { command: 'rm -rf /' }, 'bash.not-in-prefixes'],
   ];
-  for (const [type, tool, input] of denies) {
+  for (const [type, tool, input, rule] of denies) {
     it(`approvals never lift a deny: ${type.name} ${tool} ${JSON.stringify(input)}`, () => {
       const a = yesApprovals();
-      expectV(type, tool, input, 'deny', {}, a);
+      assert.equal(ruleOf(expectV(type, tool, input, 'deny', {}, a)), rule);
       assert.equal(a.grantedCalls.length + a.takeCalls.length, 0, 'not consulted for a deny');
     });
   }
@@ -562,4 +595,126 @@ describe('approvals (§6 Approval scope, Replacement)', () => {
     assert.equal(a.grantedCalls.length + a.takeCalls.length, 0);
   });
   it('the diagnostics constant matches DESIGN §6', () => assert.deepEqual(DIAGNOSTICS, ['rocm-smi', 'nvidia-smi', 'df', 'free', 'ps', 'uptime']));
+});
+
+describe('rule ids (10a; DESIGN §6 Prose and guards)', () => {
+  // Spelled out: an id is what firings are counted under, so a rename or a removal must show up here.
+  const RULE_IDS = [
+    'stop.handoff-only', 'tool.not-among', 'call.malformed', 'path.none', 'path.malformed', 'path.unresolved', 'read.outside',
+    'pattern.malformed', 'pattern.dotdot', 'write.read-only', 'write.exchange-dir', 'write.outside', 'invariant.gitignore',
+    'invariant.git-dir', 'bash.not-string', 'bash.not-in-prefixes', 'bash.unparsable', 'bash.read-only-diagnostics', 'git.denied',
+    'git.global-option', 'ask.mcp', 'ask.grey-tool', 'ask.home-bind', 'ask.executable-config', 'ask.bash-unparsable', 'ask.bash-grey',
+    'gate.check-only', 'gate.citations', 'gate.internal', 'gate.aborted',
+    'esa.withdrawn', 'esa.stale', 'esa.citations', 'esa.internal',
+  ];
+  const whyOf = (command: string): string => {
+    const r = splitBash(command);
+    assert.ok('unparsable' in r, `harness: ${command} is unparsable`);
+    return r.unparsable;
+  };
+  const secret = join(t.outside, 'secret.txt');
+  const writable = (over: Partial<AgentType>): AgentType => ({ ...implementer, name: 'impl-over', ...over });
+  const judgeWriter: AgentType = { ...judge, name: 'judge-writer', tools: [...judge.tools, 'Write'] };
+  const bind = join(t.home, '.cache/uv/x');
+
+  interface Row { rule: string; v: 'deny' | 'needs-human'; type: AgentType; tool: string; input: Record<string, unknown>; reason: string; o?: CtxOptions }
+  const row = (rule: string, v: Row['v'], type: AgentType, tool: string, input: Record<string, unknown>, reason: string, o?: CtxOptions): Row =>
+    ({ rule, v, type, tool, input, reason, ...(o !== undefined ? { o } : {}) });
+  const table: Row[] = [
+    row('stop.handoff-only', 'deny', implementer, 'read', { path: 'src/a.ts' }, 'stop and hand off now: only fleet_handoff is allowed', { stopping: true }),
+    row('tool.not-among', 'deny', implementer, 'Agent', {}, "Agent is not among this type's tools"),
+    row('tool.not-among', 'deny', diag, 'fleet_git_log', {}, "fleet_git_log is not among this type's tools"),
+    row('tool.not-among', 'deny', writable({ mcp: ['github:get_issue'] }), 'mcp__github__create_issue', {}, "mcp__github__create_issue is not among this type's tools"),
+    row('call.malformed', 'deny', implementer, 'find', { pattern: 42 }, 'malformed call: pattern is not a string'),
+    row('path.none', 'deny', implementer, 'read', {}, 'the call names no path'),
+    row('path.malformed', 'deny', implementer, 'read', { path: '~/x' }, 'malformed path "~/x": starts with ~ or @'),
+    row('path.malformed', 'deny', implementer, 'read', { path: 'file:x' }, 'malformed path "file:x": starts with a URL scheme'),
+    row('path.malformed', 'deny', implementer, 'read', { path: ' x' }, 'malformed path " x": has whitespace at an end or other than plain spaces'),
+    row('path.malformed', 'deny', implementer, 'read', { path: 'x\0' }, 'malformed path "x\\u0000": holds a NUL'),
+    row('path.unresolved', 'deny', implementer, 'read', { path: 'loop1' }, 'loop1 cannot be resolved'),
+    row('path.unresolved', 'deny', implementer, 'write', { path: 'loop1', content: 'x' }, 'loop1 cannot be resolved'),
+    row('read.outside', 'deny', implementer, 'read', { path: secret }, `${secret} is outside the worktree, the exchange dir and the artifact dir`),
+    row('read.outside', 'deny', implementer, 'find', { pattern: `${t.outside}/*` }, `${t.outside}/* is outside the worktree, the exchange dir and the artifact dir`),
+    row('pattern.malformed', 'deny', implementer, 'find', { pattern: '~/.cache/*' }, 'malformed pattern "~/.cache/*": starts with ~ or @'),
+    row('pattern.dotdot', 'deny', implementer, 'find', { pattern: 'src/*/../x' }, 'the pattern src/*/../x holds ..'),
+    row('write.read-only', 'deny', judgeWriter, 'Write', { file_path: 'src/a.ts', content: 'x' }, 'a read-only type writes no files'),
+    row('write.read-only', 'deny', judgeWriter, 'Write', { file_path: 'CLAUDE.md', content: 'x' }, 'a read-only type writes no files'),
+    row('write.exchange-dir', 'deny', implementer, 'write', { path: join(t.exchange, 'x'), content: 'x' }, `${join(t.exchange, 'x')} is in the exchange dir, which is read-only`),
+    row('write.outside', 'deny', implementer, 'write', { path: secret, content: 'x' }, `${secret} is outside the worktree and the artifact dir`),
+    row('invariant.gitignore', 'deny', implementer, 'write', { path: 'sub/.gitignore', content: 'x' }, 'fleetd owns every .gitignore; a file tool may not write one'),
+    row('invariant.git-dir', 'deny', implementer, 'write', { path: '.git/config', content: 'x' }, 'fleetd commits; the git dir is read-only: no file tool writes under .git'),
+    row('bash.not-string', 'deny', implementer, 'bash', { command: 42 }, 'the Bash command is not a string'),
+    row('bash.not-in-prefixes', 'deny', reviewer, 'bash', { command: 'npm test && rm -rf x' }, 'Bash: "rm -rf x" matches none of this type\'s bash_prefixes'),
+    row('bash.unparsable', 'deny', reviewer, 'bash', { command: 'npm test "a' }, `Bash: the command cannot be read (${whyOf('npm test "a')})`),
+    row('bash.unparsable', 'deny', diag, 'Bash', { command: 'df "x' }, `Bash: the command cannot be read (${whyOf('df "x')})`),
+    row('bash.read-only-diagnostics', 'deny', diag, 'Bash', { command: '' }, 'Bash: a read-only type runs only the diagnostics set'),
+    row('bash.read-only-diagnostics', 'deny', diag, 'Bash', { command: 'df -h && ls -l' }, 'Bash: a read-only type runs only the diagnostics set, not "ls -l"'),
+    row('git.denied', 'deny', implementer, 'bash', { command: 'git push origin x' }, 'fleetd commits; the git dir is read-only: git push is denied'),
+    row('git.denied', 'deny', implementer, 'bash', { command: 'git branch -D x' }, 'fleetd commits; the git dir is read-only: git branch -D is denied'),
+    row('git.denied', 'deny', implementer, 'bash', { command: 'git -c alias.p=push p' }, 'fleetd commits; the git dir is read-only: git -c alias.p=push is denied'),
+    row('git.global-option', 'deny', implementer, 'bash', { command: 'git --frob status' }, 'git: the global option --frob is not recognised, so the subcommand cannot be found'),
+    row('ask.mcp', 'needs-human', writable({ mcp: ['github:get_issue'] }), 'mcp__github__get_issue', {}, 'MCP github:get_issue reaches past the sandbox'),
+    row('ask.grey-tool', 'needs-human', writable({ grey: ['write'] }), 'write', { path: 'src/a.ts', content: 'x' }, 'write is grey for this type'),
+    row('ask.home-bind', 'needs-human', implementer, 'write', { path: bind, content: 'x' }, `${bind} is in the writable home bind ~/.cache/uv`),
+    row('ask.executable-config', 'needs-human', implementer, 'write', { path: 'CLAUDE.md', content: 'x' }, 'CLAUDE.md is executable config (CLAUDE.md) the card does not name'),
+    row('ask.bash-unparsable', 'needs-human', implementer, 'bash', { command: ' echo "a ' }, `the command cannot be read (${whyOf(' echo "a ')}), so its grey entries cannot be checked`),
+    row('ask.bash-grey', 'needs-human', implementer, 'bash', { command: 'npm test && npm publish --tag x' }, '"npm publish --tag x" is grey for this type'),
+    // A read-only type's converted ask: a deny, the ask's rule, the reason prefixed as before.
+    row('ask.mcp', 'deny', { ...judge, name: 'judge-mcp', mcp: ['github:get_issue'] }, 'mcp__github__get_issue', {}, 'read-only types never ask: MCP github:get_issue reaches past the sandbox'),
+    row('ask.grey-tool', 'deny', { ...judge, name: 'judge-grey', grey: ['Read'] }, 'Read', { file_path: 'src/a.ts' }, 'read-only types never ask: Read is grey for this type'),
+    row('ask.bash-grey', 'deny', { ...diag, name: 'diag-grey', grey: ['Bash:df'] }, 'Bash', { command: 'df -h' }, 'read-only types never ask: "df -h" is grey for this type'),
+  ];
+  for (const r of table) {
+    it(`${r.rule}: ${r.type.name} ${r.tool} ${JSON.stringify(r.input)} → ${r.v}, the reason unchanged`, () => {
+      const got = expectV(r.type, r.tool, r.input, r.v, r.o ?? {});
+      assert.equal(ruleOf(got), r.rule);
+      assert.equal(reasonOf(got), r.reason);
+    });
+  }
+
+  it('RULES is frozen and holds each id once, exactly the pinned list', () => {
+    assert.ok(Object.isFrozen(evaluateModule.RULES));
+    const ids = ruleIds();
+    assert.equal(new Set(ids).size, ids.length, 'unique');
+    assert.deepEqual([...ids].sort(), [...RULE_IDS].sort());
+  });
+  it('an id is short dotted kebab, never a path, a command or free text', () => {
+    for (const id of ruleIds()) {
+      assert.match(id, /^[a-z]+(-[a-z]+)*\.[a-z]+(-[a-z]+)*$/, id);
+      assert.ok(id.length <= 32, id);
+    }
+  });
+  it('completeness: the table fires every id in RULES but gate.* and esa.* (fired in gate.test.ts and esa/backend.test.ts)', () => {
+    const fired = new Set(table.map((r) => r.rule));
+    assert.deepEqual(ruleIds().filter((id) => !/^(gate|esa)\./.test(id) && !fired.has(id)), [], 'an id with no row');
+    assert.deepEqual([...fired].filter((id) => !ruleIds().includes(id)), [], 'a row with no id');
+  });
+  it('an id does not move with the call: other paths and commands, the same id', () => {
+    for (const path of ['/etc/passwd', join(t.outside, 'npm publish; rm -rf')]) {
+      assert.equal(ruleOf(expectV(implementer, 'write', { path, content: 'x' }, 'deny')), 'write.outside');
+    }
+    for (const sub of ['commit', 'fetch', 'gc']) assert.equal(ruleOf(expectBash(implementer, `git ${sub}`, 'deny')), 'git.denied');
+  });
+
+  describe('several asks on one call: the rule of the first ungranted, as its scopeKey', () => {
+    const greyWrite = writable({ grey: ['write'] });
+    const c = { path: 'CLAUDE.md', content: 'x' };
+    it('none granted: the first', () => {
+      const r = expectV(greyWrite, 'write', c, 'needs-human');
+      assert.ok(r.v === 'needs-human' && r.scopeKey === 'write:CLAUDE.md' && r.rule === 'ask.executable-config', JSON.stringify(r));
+    });
+    it('the first granted: the second', () => {
+      const r = expectV(greyWrite, 'write', c, 'needs-human', {}, fakeApprovals({ grants: [['impl-over', 'write', 'write:CLAUDE.md']] }));
+      assert.ok(r.v === 'needs-human' && r.scopeKey === 'write' && r.rule === 'ask.grey-tool', JSON.stringify(r));
+    });
+    it('all granted, or a replacement: a plain allow, no rule', () => {
+      assert.deepEqual(expectV(greyWrite, 'write', c, 'allow', {}, yesApprovals()), { v: 'allow' });
+      const key = inputKeyOf(call('write', c));
+      assert.deepEqual(expectV(greyWrite, 'write', c, 'allow', {}, fakeApprovals({ replacements: [[7, 'write', key]] })), { v: 'allow' });
+    });
+    it('a read-only type converts the first ask', () => {
+      const r = expectV({ ...diag, name: 'diag-two', grey: ['Bash', 'Bash:df'] }, 'Bash', { command: 'df -h' }, 'deny');
+      assert.equal(ruleOf(r), 'ask.bash-grey');
+    });
+  });
 });

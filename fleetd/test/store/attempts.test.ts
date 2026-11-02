@@ -14,7 +14,8 @@
 //       -- session id; seq = 1 + the attempt's highest seq; started_at now
 //   endSession(id): void                       -- ended_at now
 //   sessions(attempt): SessionRow[]            -- ordered by seq
-//   recordToolCall(c: { attempt, session?, tool, input, verdict, reason?, result?, is_error? }): number
+//   recordToolCall(c: { attempt, session?, tool, input, verdict, reason?, rule?, result?, is_error? }): number
+//       -- rule (10a, schema v7): the evaluator's or gate's rule id; the row's rule is string | null
 //       -- seq = 1 + the attempt's highest seq; started_at now
 //   toolCalls(attempt): ToolCallRow[]          -- ordered by seq; input/result parsed; is_error
 //                                                 a boolean (false when not given)
@@ -153,6 +154,19 @@ describe('attempts', () => {
     assert.equal(calls[1]?.reason, 'git push is fleetd\'s');
     assert.equal(calls[1]?.is_error, true);
     assert.equal(calls[0]?.is_error, false);
+  });
+});
+
+describe('tool_calls.rule (10a)', () => {
+  it('recordToolCall stores it; absent is null; filling a result keeps it', () => {
+    const a = begin(7);
+    store.attempts.recordToolCall({ attempt: a, tool: 'Read', input: {}, verdict: 'allow' });
+    store.attempts.recordToolCall({ attempt: a, tool: 'Bash', input: {}, verdict: 'allow', rule: 'ask.bash-grey', call_id: 'c-2' });
+    store.attempts.recordToolCall({ attempt: a, tool: 'Bash', input: {}, verdict: 'deny', reason: 'no', rule: 'git.denied' });
+    assert.deepEqual(store.attempts.toolCalls(a).map((c) => c.rule), [null, 'ask.bash-grey', 'git.denied']);
+    assert.equal(store.attempts.fillToolResult(a, 'c-2', { result: 'ok', is_error: false, ended_at: T0 + 1 }), 1);
+    assert.equal(store.attempts.toolCalls(a)[1]?.rule, 'ask.bash-grey');
+    assert.deepEqual(store.attempts.toolCallsLatest(a, 1).map((c) => c.rule), ['git.denied']);
   });
 });
 

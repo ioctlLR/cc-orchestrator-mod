@@ -205,6 +205,7 @@ describe('the recorder alone (S, T2, L, A1, V)', () => {
     assert.deepEqual(rows.map((x) => [x.tool, x.verdict, x.input, x.result, x.is_error, x.ended_at, x.session]),
       [['read', 'engine', { path: '/t/a/read-x.txt' }, { content: [{ type: 'text', text: 'overflow' }] }, true, T + 2,
         w.r.h.store.attempts.sessions(w.ctx.attemptId)[0]!.id]]);
+    assert.equal(rows[0]!.rule, null, "10a: fleetd's policy did not decide it; the verdict counts it");
     assert.deepEqual(callIds(w.r, w.ctx.attemptId), ['r1']);
   });
 

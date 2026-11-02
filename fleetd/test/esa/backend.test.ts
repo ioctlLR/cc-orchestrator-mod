@@ -79,6 +79,11 @@
 //
 // Until src/backends/types.ts, src/esa/backend.ts, src/esa/events.ts and src/esa/questions.ts exist this fails to import.
 
+// 10a (DESIGN §6 Prose and guards; owner's coordinator ruling): the denies the backend makes itself carry rule ids too.
+// Seam: #denyRow(a, call, rule, reason) records the rule. esa.withdrawn (the call waited for the loop detector and was
+// aborted), esa.stale (the attempt has ended), esa.citations (ask_parent does not convert), esa.internal (the hook
+// failed). The reasons are unchanged. events.ts's verdict 'engine' row stays rule NULL (events.test.ts T2).
+
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -90,6 +95,7 @@ import { buildDelegate, jobDirFor } from '../../src/esa/delegate-spec.ts';
 import { resultTools } from '../../src/esa/result-tools.ts';
 import { BASIC_CONFIG } from '../helpers/config-tree.ts';
 import { FILE, MODEL, launchTests, plain, rig, settle, testsSpec } from './backend-rig.ts';
+import { ruleIds } from '../policy/ctx.ts';
 
 /** Grey for the basic implementer type (its `grey` list); P3 and P5 launch under that type. */
 const GREY = { command: 'npm publish' };
@@ -456,5 +462,66 @@ describe('events (E1–E5)', () => {
     assert.deepEqual(r.h.store.attempts.sessions(l.attemptId), []);
     assert.equal(r.handled.length, mark.handled);
     assert.equal(l.handle.state(), 'running');
+  });
+});
+
+describe("the backend's own denies carry rule ids (10a)", () => {
+  const INTERNAL = 'fleetd could not decide this call; it is denied';
+  const STALE = 'this attempt has ended; stop now';
+  const WITHDRAWN = 'the call was withdrawn while it waited for the loop detector';
+  type RigOf = ReturnType<typeof rig>;
+  const rowOf = (r: RigOf, attempt: number, callId: string) => r.h.store.attempts.toolCalls(attempt).find((x) => x.call_id === callId)!;
+  const fired = new Set<string>();
+  function expectRow(r: RigOf, attempt: number, callId: string, rule: string, reason: string): void {
+    const row = rowOf(r, attempt, callId);
+    assert.deepEqual([row.verdict, row.rule, row.reason], ['deny', rule, reason]);
+    fired.add(rule);
+  }
+
+  it('esa.citations: an ask_parent that does not convert', async () => {
+    const r = rig();
+    const l = await launchTests(r);
+    const input = { question: 'Which?', citations: [{ path: FILE, lines: 'the top part' }] };
+    const conv = askParentToGroups(input);
+    assert.ok(!conv.ok, 'harness: a malformed range');
+    await r.esa.call(l.job, 'ask_parent', input, 'c-1').verdict;
+    expectRow(r, l.attemptId, 'c-1', 'esa.citations', conv.reason);
+  });
+
+  it('esa.internal: the hook failed', async () => {
+    const r = rig();
+    const l = await launchTests(r);
+    r.gate.check = () => { throw new Error('boom'); };
+    assert.deepEqual(await r.esa.call(l.job, 'read', { path: FILE }, 'c-1').verdict, { deny: true, reason: INTERNAL });
+    expectRow(r, l.attemptId, 'c-1', 'esa.internal', INTERNAL);
+  });
+
+  it('esa.stale: a call from a job whose attempt has ended', async () => {
+    const r = rig();
+    const l = await launchTests(r);
+    r.h.store.attempts.end(l.attemptId, { state: 'failed' });
+    assert.deepEqual(await r.esa.call(l.job, 'bash', { command: 'ls' }, 'c-1').verdict, { deny: true, reason: STALE });
+    await settle();
+    expectRow(r, l.attemptId, 'c-1', 'esa.stale', STALE);
+  });
+
+  it('esa.withdrawn: aborted while waiting for a pending tree hash', async () => {
+    let open!: (hash: string) => void;
+    const pending = new Promise<string>((res) => { open = res; });
+    const r = rig({ treeHash: () => pending });
+    const l = await launchTests(r);
+    const c = r.esa.call(l.job, 'read', { path: FILE }, 'c-1');
+    await settle();
+    c.abort.abort();
+    assert.deepEqual(await c.verdict, { deny: true, reason: WITHDRAWN });
+    expectRow(r, l.attemptId, 'c-1', 'esa.withdrawn', WITHDRAWN);
+    open('H0');
+    await settle();
+  });
+
+  it('completeness: every esa.* id in RULES fires above', () => {
+    const esa = ruleIds().filter((id) => id.startsWith('esa.')).sort();
+    assert.deepEqual(esa, ['esa.citations', 'esa.internal', 'esa.stale', 'esa.withdrawn']);
+    assert.deepEqual(esa.filter((id) => !fired.has(id)), []);
   });
 });

@@ -33,7 +33,7 @@
 //       data: { summary: <handoff.summary or null>, handoff: <the task's handoff or null>,
 //               state_reason: <task.state_reason>, history: tasks.events(task) as is,
 //               tool_calls: <the last 20 over all attempts, oldest first: { attempt: <its n, not its id>,
-//                            seq, tool, input, verdict, … }, no tool `result`>,
+//                            seq, tool, input, verdict, rule (10a: the row's id or null, fleetd's own value), … }, no tool `result`>,
 //               artifacts: the index rows [{ name, kind, bytes (the row's), path, … }] by name,
 //               artifact (when asked): { name, bytes (the file's size), truncated, text } } }
 //   G140: every value an agent wrote sits under `data` and nowhere else: handoff, summary, tool inputs,
@@ -249,6 +249,17 @@ describe('result (result.ts)', () => {
     assert.deepEqual(calls[0].input, { path: 'a1-6' });
     assert.deepEqual([calls[19].tool, calls[19].verdict], ['bash', 'allow']);
     for (const c of calls) assert.equal(Object.hasOwn(c, 'result'), false);
+  });
+
+  it('data.tool_calls carries each call\'s rule, null when it has none (10a)', async () => {
+    const { h } = await start(f);
+    const t = node(h.store, pipeline(h.store));
+    const at = h.store.attempts.start({ task: t, endpoint: 'llama-router', model: 'flash-next', account: 'owner', agent_type_def: {}, template_def: {} });
+    h.store.attempts.recordToolCall({ attempt: at, tool: 'read', input: {}, verdict: 'allow' });
+    h.store.attempts.recordToolCall({ attempt: at, tool: 'bash', input: {}, verdict: 'deny', reason: 'no', rule: 'git.denied' });
+    h.store.attempts.recordToolCall({ attempt: at, tool: 'bash', input: {}, verdict: 'allow', rule: 'ask.bash-grey' });
+    const calls = ok(await h.callAs(await ownerChat(h), 'result', { task: t })).data.tool_calls as any[];
+    assert.deepEqual(calls.map((c) => [c.verdict, c.rule]), [['allow', null], ['deny', 'git.denied'], ['allow', 'ask.bash-grey']]);
   });
 
   it('a tool call input over 4 KiB of JSON is cut to its JSON text, input_truncated; smaller ones are whole (8c review)', async () => {

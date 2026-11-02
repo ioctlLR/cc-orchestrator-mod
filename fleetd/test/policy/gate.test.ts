@@ -75,6 +75,14 @@
 //   yet raises the issue { account: routed_to, kind: 'ask', root: the task's top-level pipeline root (the tests use top-level pipelines only) }
 //   (IssueRepo.raise upserts, so asks of one pipeline share an issue, one event each, §9) and
 //   marks the ask's issue_raised_at; never twice for one ask.
+// - Rules (10a, DESIGN §6 Prose and guards; the ids are evaluate.test.ts's): check's deny is
+//   { allow: false, rule?: RuleId, reason }; every deny the gate returns has one, and an allow is as before (no rule).
+//   tool_calls.rule: an evaluator deny's rule; a held call's ask rule however it settles (verdict allow on approve,
+//   deny with the person's reason, withdrawn); null for an allow with no ask in this check (a grant, a task approval
+//   and a replacement included, as evaluate allows those) and for G204's own-handoff allow. The gate's own denies:
+//   gate.check-only, gate.citations, gate.internal, gate.aborted. A needs-human verdict on a signal already aborted is
+//   recorded as a held call aborted a moment later would be, withdrawn with the ask's rule; gate.aborted is the abort
+//   while a result tool's tree was written, where no evaluator rule fired.
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -86,7 +94,7 @@ import { fsTreeView, type FsTreeView } from '../helpers/tree-view.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { STOP_REASON, agentType, call, fakeApprovals, makeCtx, policyTree } from './ctx.ts';
+import { STOP_REASON, agentType, call, fakeApprovals, makeCtx, policyTree, ruleIds } from './ctx.ts';
 import { loadConfig } from '../../src/config/load.ts';
 import type { AgentType, FleetConfig } from '../../src/config/types.ts';
 import type { Store } from '../../src/store/store.ts';
@@ -253,10 +261,11 @@ describe('allow and deny pass straight through, each recorded (§6 one audit tra
     const v = evaluate(c, makeCtx(implementer, { taskId: ref.task }), fakeApprovals());
     assert.equal(v.v, 'deny');
     const r = await check(ref, c);
-    assert.deepEqual(r, { allow: false, reason: (v as { reason: string }).reason });
+    assert.deepEqual(r, { allow: false, rule: 'invariant.gitignore', reason: (v as { reason: string }).reason });
     const rows = h.store.attempts.toolCalls(ref.attempt);
     assert.equal(rows.length, 1);
     assert.equal(rows[0]!.verdict, 'deny');
+    assert.equal(rows[0]!.rule, 'invariant.gitignore');
     assert.equal(rows[0]!.reason, (v as { reason: string }).reason);
     assert.deepEqual(h.store.asks.pending(), []);
     assert.deepEqual(h.engine.events, []);
@@ -292,7 +301,7 @@ describe('fleet result tools: citations validated at the check (§4a Out, G26)',
     const want = expected(groups);
     assert.equal(want.ok, false);
     const r = await check(ref, call('fleet_handoff', { outcome: 'done', summary: 's', citations: groups }));
-    assert.deepEqual(r, { allow: false, reason: (want as { reason: string }).reason });
+    assert.deepEqual(r, { allow: false, rule: 'gate.citations', reason: (want as { reason: string }).reason });
     const rows = h.store.attempts.toolCalls(ref.attempt);
     assert.equal(rows.at(-1)!.verdict, 'deny');
     assert.equal(rows.at(-1)!.reason, (want as { reason: string }).reason);
@@ -352,11 +361,11 @@ describe('fleet result tools: citations validated at the check (§4a Out, G26)',
     const reason = (expected(bad) as { reason: string }).reason;
     const j = seedAttempt(h, { type: judge, node: 'judge-tests', fn: 'check' });
     for (const tool of ['fleet_ask', 'fleet_verdict', 'fleet_answer', 'fleet_escalate', 'fleet_handoff']) {
-      assert.deepEqual(await check(j, call(tool, { citations: bad })), { allow: false, reason }, tool);
+      assert.deepEqual(await check(j, call(tool, { citations: bad })), { allow: false, rule: 'gate.citations', reason }, tool);
     }
     const w = seedAttempt(h);
     for (const tool of ['fleet_handoff', 'fleet_escalate', 'ask_parent']) {
-      assert.deepEqual(await check(w, call(tool, { citations: bad })), { allow: false, reason }, tool);
+      assert.deepEqual(await check(w, call(tool, { citations: bad })), { allow: false, rule: 'gate.citations', reason }, tool);
     }
     assert.equal(h.validator.calls.length, 8);
   });
@@ -431,7 +440,7 @@ describe('needs-human: the held call (§6 Grey zone, §4 States)', () => {
     const ref = seedAttempt(h);
     const { p, ask } = await hold(ref);
     h.gate.deny(ask, 'not from a worker, please', 'owner');
-    assert.deepEqual(await p, { allow: false, reason: 'not from a worker, please' });
+    assert.deepEqual(await p, { allow: false, rule: 'ask.bash-grey', reason: 'not from a worker, please' });
     const a = h.store.asks.get(ask)!;
     assert.equal(a.state, 'denied');
     assert.equal(a.deny_reason, 'not from a worker, please');
@@ -948,5 +957,246 @@ describe('the tree dep may be async and gets the call (7a, G270)', () => {
     const r = await gate.check(ref, call('fleet_handoff', { outcome: 'done', summary: 's', citations: cite('x', 'only/here.ts') }), { signal: sig() });
     assert.equal(r.allow, false);
     assert.equal(h.store.attempts.toolCalls(ref.attempt).at(-1)!.verdict, 'deny');
+  });
+});
+
+describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
+  const INTERNAL = 'fleetd could not decide or record this call; it is denied';
+  const lastRow = (ref: AttemptRef) => h.store.attempts.toolCalls(ref.attempt).at(-1)!;
+  const gateWithTree = (tree: () => Promise<TreeView>): PolicyGate => new PolicyGate({
+    store: h.store, config: () => h.cfg, clock: h.clock, engine: h.engine, citations: h.validator, tree,
+  });
+  const failRecording = (): void => {
+    h.store.attempts.recordToolCall = () => { throw new Error('disk full'); };
+  };
+  const cited = (): ToolCall => call('fleet_handoff', { outcome: 'done', summary: 's', citations: cite('x', 'src/a.ts') });
+
+  describe('an allow with no ask: null', () => {
+    it('a plain allow, and a result tool that passes', async () => {
+      const ref = seedAttempt(h);
+      assert.deepEqual(await check(ref, call('read', { path: 'src/a.ts' })), { allow: true });
+      assert.equal(lastRow(ref).rule, null);
+      assert.equal((await check(ref, cited())).allow, true);
+      assert.equal(lastRow(ref).rule, null);
+    });
+
+    it('G204: the job\'s own handoff file', async () => {
+      const dir = tmpDir('fleetd-gate-handoff-');
+      const file = join(dir, 'handoff.md');
+      const ref: AttemptRef = { ...seedAttempt(h), handoffFile: file };
+      assert.deepEqual(await check(ref, call('write', { path: file, content: 'note' })), { allow: true });
+      assert.equal(lastRow(ref).verdict, 'allow');
+      assert.equal(lastRow(ref).rule, null);
+    });
+
+    it('covered by a task approval or a type grant: this check asked nothing', async () => {
+      const ref = seedAttempt(h);
+      const held = await hold(ref);
+      h.gate.approve(held.ask, 'task', 'owner');
+      await held.p;
+      assert.deepEqual(await check(ref, publish('npm publish --tag next')), { allow: true });
+      assert.equal(lastRow(ref).rule, null);
+      const other = seedAttempt(h);
+      const typed = await hold(other);
+      h.gate.approve(typed.ask, 'type', 'owner');
+      await typed.p;
+      assert.deepEqual(await check(other, publish('npm publish --dry-run')), { allow: true });
+      assert.equal(lastRow(other).rule, null);
+    });
+
+    it('a replacement approval spent after a restart', async () => {
+      const ref = seedAttempt(h);
+      const first = await hold(ref);
+      h.gate = newGate(h);
+      h.gate.approve(first.ask, 'once', 'owner');
+      assert.equal(h.store.attempts.toolCalls(ref.attempt).length, 0, 'no live check, no row at the answer');
+      assert.deepEqual(await check(ref, publish()), { allow: true });
+      assert.equal(lastRow(ref).rule, null);
+    });
+  });
+
+  describe('an evaluator deny: its rule, on the row and the result', () => {
+    const rows: [string, ToolCall][] = [
+      ['tool.not-among', call('Agent', {})],
+      ['read.outside', call('read', { path: join(t.outside, 'secret.txt') })],
+      ['git.denied', call('bash', { command: 'git push' })],
+      ['invariant.git-dir', call('write', { path: '.git/config', content: 'x' })],
+    ];
+    for (const [rule, c] of rows) {
+      it(rule, async () => {
+        const ref = seedAttempt(h);
+        const v = evaluate(c, makeCtx(implementer, { taskId: ref.task }), fakeApprovals());
+        assert.ok(v.v === 'deny', JSON.stringify(v));
+        assert.deepEqual(await check(ref, c), { allow: false, rule, reason: v.reason });
+        const row = lastRow(ref);
+        assert.deepEqual([row.verdict, row.rule, row.reason], ['deny', rule, v.reason]);
+      });
+    }
+
+    it('a tripped streak: stop.handoff-only', async () => {
+      const ref = seedAttempt(h);
+      for (let i = 0; i < h.cfg.loops.error_streak; i++) h.gate.recordResult(ref, { tool: 'bash', isError: true, denied: false });
+      const r = await check(ref, call('bash', { command: 'ls' }));
+      assert.equal(r.allow, false);
+      assert.equal((r as { rule?: string }).rule, 'stop.handoff-only');
+      assert.equal(lastRow(ref).rule, 'stop.handoff-only');
+    });
+
+    it('a read-only type\'s converted ask: a deny with the ask\'s rule', async () => {
+      const mcpJudge: AgentType = { ...structuredClone(judge), mcp: ['srv:tool'] };
+      const ref = seedAttempt(h, { type: mcpJudge, node: 'judge-tests', fn: 'check' });
+      const r = await check(ref, call('mcp__srv__tool', { q: 'x' }));
+      assert.equal((r as { rule?: string }).rule, 'ask.mcp');
+      const row = lastRow(ref);
+      assert.deepEqual([row.verdict, row.rule, row.reason], ['deny', 'ask.mcp', 'read-only types never ask: MCP srv:tool reaches past the sandbox']);
+    });
+  });
+
+  describe('a held call: the ask\'s rule however it settles', () => {
+    for (const scope of ['once', 'task', 'type'] as const) {
+      it(`approved (${scope}): verdict allow beside the rule, the result a plain allow`, async () => {
+        const ref = seedAttempt(h);
+        const { p, ask } = await hold(ref);
+        h.gate.approve(ask, scope, 'owner');
+        assert.deepEqual(await p, { allow: true });
+        const row = lastRow(ref);
+        assert.deepEqual([row.verdict, row.rule, row.reason], ['allow', 'ask.bash-grey', null]);
+      });
+    }
+
+    it('each ask keeps its own rule', async () => {
+      const ref = seedAttempt(h);
+      const { p, ask } = await hold(ref, call('write', { path: 'CLAUDE.md', content: 'x' }));
+      h.gate.approve(ask, 'once', 'owner');
+      await p;
+      assert.equal(lastRow(ref).rule, 'ask.executable-config');
+      const bound = await hold(ref, call('write', { path: join(t.home, '.cache/uv/x'), content: 'x' }));
+      h.gate.approve(bound.ask, 'once', 'owner');
+      await bound.p;
+      assert.equal(lastRow(ref).rule, 'ask.home-bind');
+    });
+
+    it('denied by a person: the person\'s reason, the ask\'s rule', async () => {
+      const ref = seedAttempt(h);
+      const { p, ask } = await hold(ref);
+      h.gate.deny(ask, 'not today', 'owner');
+      assert.deepEqual(await p, { allow: false, rule: 'ask.bash-grey', reason: 'not today' });
+      const row = lastRow(ref);
+      assert.deepEqual([row.verdict, row.rule, row.reason], ['deny', 'ask.bash-grey', 'not today']);
+    });
+
+    it('withdrawn by the signal: the ask\'s rule, the reason unchanged', async () => {
+      const ref = seedAttempt(h);
+      const ac = new AbortController();
+      const { p } = await hold(ref, publish(), ac.signal);
+      ac.abort();
+      const reason = 'the call was aborted; its ask is withdrawn';
+      assert.deepEqual(await p, { allow: false, rule: 'ask.bash-grey', reason });
+      const row = lastRow(ref);
+      assert.deepEqual([row.verdict, row.rule, row.reason], ['withdrawn', 'ask.bash-grey', reason]);
+    });
+
+    it('a signal already aborted at the check: withdrawn with the ask\'s rule, the reason unchanged', async () => {
+      const ref = seedAttempt(h);
+      const ac = new AbortController();
+      ac.abort();
+      const reason = 'the call was aborted before it could be asked';
+      assert.deepEqual(await check(ref, publish(), ac.signal), { allow: false, rule: 'ask.bash-grey', reason });
+      const row = lastRow(ref);
+      assert.deepEqual([row.verdict, row.rule, row.reason], ['withdrawn', 'ask.bash-grey', reason]);
+    });
+  });
+
+  describe('the gate\'s own denies', () => {
+    it('gate.check-only: a verdict off a check node, the reason unchanged', async () => {
+      const reason = "fleet_verdict is for a check node only; this task's function is produce";
+      const c = call('fleet_verdict', { decision: 'accept', notes: 'n', citations: [] });
+      const j = seedAttempt(h, { type: judge, node: 'facts', fn: 'produce' });
+      assert.deepEqual(await check(j, c), { allow: false, rule: 'gate.check-only', reason });
+      const row = lastRow(j);
+      assert.deepEqual([row.verdict, row.rule, row.reason], ['deny', 'gate.check-only', reason]);
+    });
+
+    it('gate.citations: the validator\'s reason verbatim', async () => {
+      const ref = seedAttempt(h);
+      const groups = cite(LONG_HEADER);
+      const reason = (expected(groups) as { reason: string }).reason;
+      assert.deepEqual(await check(ref, call('fleet_handoff', { outcome: 'done', summary: 's', citations: groups })), { allow: false, rule: 'gate.citations', reason });
+      const row = lastRow(ref);
+      assert.deepEqual([row.verdict, row.rule, row.reason], ['deny', 'gate.citations', reason]);
+    });
+
+    it('gate.aborted: aborted while the tree was written, withdrawn, the reason unchanged', async () => {
+      const ac = new AbortController();
+      const gate = gateWithTree(async () => { ac.abort(); return h.tree; });
+      const ref = seedAttempt(h);
+      const reason = 'the call was aborted while its tree was written';
+      assert.deepEqual(await gate.check(ref, cited(), { signal: ac.signal }), { allow: false, rule: 'gate.aborted', reason });
+      const row = lastRow(ref);
+      assert.deepEqual([row.verdict, row.rule, row.reason], ['withdrawn', 'gate.aborted', reason]);
+    });
+
+    it('gate.internal: a tree that rejects, recorded', async () => {
+      const gate = gateWithTree(async () => { throw new Error('write-tree failed'); });
+      const ref = seedAttempt(h);
+      assert.deepEqual(await gate.check(ref, cited(), { signal: sig() }), { allow: false, rule: 'gate.internal', reason: INTERNAL });
+      const row = lastRow(ref);
+      assert.deepEqual([row.verdict, row.rule, row.reason], ['deny', 'gate.internal', INTERNAL]);
+    });
+
+    it('gate.internal: no row can be written, on an allow, an evaluator deny and a result tool', async () => {
+      const ref = seedAttempt(h);
+      failRecording();
+      const want = { allow: false, rule: 'gate.internal', reason: INTERNAL };
+      assert.deepEqual(await check(ref, call('read', { path: 'src/a.ts' })), want);
+      assert.deepEqual(await check(ref, call('Agent', {})), want);
+      assert.deepEqual(await check(ref, cited()), want);
+    });
+
+    it('gate.internal: settling a held call fails, by approve and by abort', async () => {
+      const ref = seedAttempt(h);
+      const ac = new AbortController();
+      const a = await hold(ref);
+      const b = await hold(ref, publish('npm publish --tag x'), ac.signal);
+      failRecording();
+      const want = { allow: false, rule: 'gate.internal', reason: INTERNAL };
+      assert.throws(() => h.gate.approve(a.ask, 'once', 'owner'), /disk full/);
+      assert.deepEqual(await a.p, want);
+      ac.abort();
+      assert.deepEqual(await b.p, want);
+    });
+  });
+
+  it('completeness: every gate.* id in RULES fires above; a row\'s rule is always one of RULES', async () => {
+    const ref = seedAttempt(h, { type: judge, node: 'facts', fn: 'produce' });
+    const ac = new AbortController();
+    await check(ref, call('fleet_verdict', { citations: [] }));
+    await check(ref, call('fleet_handoff', { citations: cite(LONG_HEADER) }));
+    await gateWithTree(async () => { ac.abort(); return h.tree; }).check(ref, cited(), { signal: ac.signal });
+    await gateWithTree(async () => { throw new Error('no'); }).check(ref, cited(), { signal: sig() });
+    await check(ref, call('Agent', {}));
+    await check(ref, call('Read', { file_path: 'src/a.ts' }));
+    const rules = h.store.attempts.toolCalls(ref.attempt).map((r) => r.rule);
+    assert.deepEqual(rules, ['gate.check-only', 'gate.citations', 'gate.aborted', 'gate.internal', 'tool.not-among', null]);
+    assert.deepEqual(ruleIds().filter((id) => id.startsWith('gate.') && !rules.includes(id)), []);
+  });
+
+  it('the point of it: firings count per rule and type from the store (DESIGN §6)', async () => {
+    const a = seedAttempt(h);
+    const b = seedAttempt(h, { type: porter });
+    await check(a, call('Agent', {}));
+    await check(a, call('Agent', {}));
+    await check(a, call('read', { path: 'src/a.ts' }));
+    await check(b, call('Agent', {}));
+    await check(b, call('bash', { command: 'git push' }));
+    const counts = h.store.db.prepare(`
+      SELECT tasks.agent_type AS type, tool_calls.rule AS rule, COUNT(*) AS n
+      FROM tool_calls JOIN attempts ON attempts.id = tool_calls.attempt JOIN tasks ON tasks.id = attempts.task
+      WHERE tool_calls.rule IS NOT NULL GROUP BY 1, 2 ORDER BY 1, 2`).all().map((r) => ({ ...r }));
+    assert.deepEqual(counts, [
+      { type: 'implementer', rule: 'tool.not-among', n: 2 },
+      { type: 'porter', rule: 'git.denied', n: 1 },
+      { type: 'porter', rule: 'tool.not-among', n: 1 },
+    ]);
   });
 });

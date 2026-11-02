@@ -29,7 +29,7 @@ import type { AgentType } from '../../src/config/types.ts';
 import { evaluate } from '../../src/policy/evaluate.ts';
 import { defaultRealpath, matchExecutableConfig, staticPrefix } from '../../src/policy/paths.ts';
 import { inputKeyOf } from '../../src/policy/keys.ts';
-import { EXECUTABLE_CONFIG, agentType, call, fakeApprovals, makeCtx, policyTree, type CtxOptions } from './ctx.ts';
+import { EXECUTABLE_CONFIG, agentType, assertLabelled, call, fakeApprovals, makeCtx, policyTree, type CtxOptions } from './ctx.ts';
 
 const t = policyTree();
 const wt = t.worktree;
@@ -49,7 +49,7 @@ const claudeWriterOpts: CtxOptions = { readOnly: false };
 
 type V = 'allow' | 'deny' | 'needs-human';
 function verdict(type: AgentType, tool: string, input: Record<string, unknown>, o: CtxOptions = {}) {
-  return evaluate(call(tool, input), makeCtx(type, o), fakeApprovals());
+  return assertLabelled(evaluate(call(tool, input), makeCtx(type, o), fakeApprovals()));
 }
 function expectV(type: AgentType, tool: string, input: Record<string, unknown>, v: V, o: CtxOptions = {}) {
   const r = verdict(type, tool, input, o);

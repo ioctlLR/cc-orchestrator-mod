@@ -54,12 +54,17 @@
 //       a grant of `npm test` cannot launder `npm test && npm publish`.
 //   P9  A home-bind write's scopeKey is `<tool>:~/<bind path relative to home>` (both
 //       `.cache/uv` and `~/.cache/uv` spell `~/.cache/uv`).
+//   P10 (10a, DESIGN §6 Prose and guards) Every deny and needs-human verdict carries a `rule`, one of
+//       evaluate.ts's RULES; an allow has none. assertLabelled is run on every verdict of the
+//       evaluate and paths tests, so a new condition cannot go unlabeled under any call they make.
 
+import assert from 'node:assert/strict';
 import { lstatSync, readFileSync, readlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AgentType, Backend } from '../../src/config/types.ts';
-import { DIAGNOSTICS as SRC_DIAGNOSTICS, type Approvals, type CallContext, type ToolCall } from '../../src/policy/evaluate.ts';
+import * as evaluateModule from '../../src/policy/evaluate.ts';
+import { DIAGNOSTICS as SRC_DIAGNOSTICS, type Approvals, type CallContext, type ToolCall, type Verdict } from '../../src/policy/evaluate.ts';
 import { buildPolicyTree, type PolicyTree } from '../fixtures/policy/tree.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 
@@ -172,6 +177,16 @@ export function makeCtx(type: AgentType, o: CtxOptions = {}): CallContext {
     home: t.home,
   };
   return ctx as CallContext;
+}
+
+/** Every id in RULES (a frozen array or object of ids). */
+export const ruleIds = (): string[] => Object.values(evaluateModule.RULES as unknown as Record<string, string>);
+
+/** P10: an allow has no rule; anything else has one of RULES. Returns the verdict. */
+export function assertLabelled<V extends Verdict>(v: V): V {
+  if (v.v === 'allow') assert.equal(Object.hasOwn(v, 'rule'), false, `an allow has no rule: ${JSON.stringify(v)}`);
+  else assert.ok(ruleIds().includes(v.rule), `not one of RULES: ${JSON.stringify(v)}`);
+  return v;
 }
 
 export const call = (tool: string, input: Record<string, unknown> = {}): ToolCall => ({ tool, input });

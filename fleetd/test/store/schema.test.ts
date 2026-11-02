@@ -6,7 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { migrate, SCHEMA_VERSION } from '../../src/store/migrate.ts';
-import { SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5 } from '../../src/store/schema.sql.ts';
+import { SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6 } from '../../src/store/schema.sql.ts';
 import { TASK_STATES } from '../../src/domain.ts';
 
 type Row = Record<string, unknown>;
@@ -95,7 +95,7 @@ describe('store schema migrations (3a)', () => {
   it('migrates a fresh database to the current version, with every table and index', () => {
     const db = freshDb();
     try {
-      assert.equal(SCHEMA_VERSION, 6);   // 0b (STEP-2-PLAN §3): migration 2 adds effects; F1 (STEP-4-PLAN): 3 adds wakes; F2: 4 adds seen_cursors; 2b: 5 adds tasks.git_dir (G154); 5b: 6 adds attempt_ledger and tool_calls.call_id (G210, G211)
+      assert.equal(SCHEMA_VERSION, 7);   // 0b (STEP-2-PLAN §3): migration 2 adds effects; F1 (STEP-4-PLAN): 3 adds wakes; F2: 4 adds seen_cursors; 2b: 5 adds tasks.git_dir (G154); 5b: 6 adds attempt_ledger and tool_calls.call_id (G210, G211); 10a: 7 adds tool_calls.rule
       assert.equal(pragmaValue(db, 'user_version', 'user_version'), SCHEMA_VERSION);
 
       const present = new Set(tableNames(db));
@@ -170,6 +170,30 @@ describe('store schema migrations (3a)', () => {
       assert.equal(count(db, 'attempts'), 1);
       db.prepare("UPDATE tool_calls SET call_id = 'c-1' WHERE seq = 1").run();
       assert.equal(one(db, 'SELECT call_id FROM tool_calls WHERE seq = 1')?.['call_id'], 'c-1');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('takes a version 6 database with rows to version 7: tool_calls gain rule (NULL), the rows kept (10a)', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec('PRAGMA foreign_keys = ON;');
+      for (const step of [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6]) db.exec(step);
+      db.exec('PRAGMA user_version = 6;');
+      db.prepare("INSERT INTO attempts (id, task, n, state) VALUES (7, 1, 1, 'running')").run();
+      const ins = db.prepare("INSERT INTO tool_calls (attempt, seq, tool, input, verdict, reason, started_at, call_id) VALUES (7, ?, ?, '{}', ?, ?, ?, ?)");
+      ins.run(1, 'read', 'allow', null, 100, 'c-1');
+      ins.run(2, 'bash', 'deny', 'no', 200, 'c-2');
+      assert.ok(!all(db, 'PRAGMA table_info(tool_calls)').some((c) => c['name'] === 'rule'), 'harness: version 6 has no rule');
+      migrate(db);
+      assert.equal(pragmaValue(db, 'user_version', 'user_version'), SCHEMA_VERSION);
+      assert.deepEqual(all(db, 'SELECT seq, tool, verdict, reason, started_at, call_id, rule FROM tool_calls ORDER BY seq').map((r) => ({ ...r })), [
+        { seq: 1, tool: 'read', verdict: 'allow', reason: null, started_at: 100, call_id: 'c-1', rule: null },
+        { seq: 2, tool: 'bash', verdict: 'deny', reason: 'no', started_at: 200, call_id: 'c-2', rule: null },
+      ]);
+      db.prepare("UPDATE tool_calls SET rule = 'git.denied' WHERE seq = 2").run();
+      assert.equal(one(db, 'SELECT rule FROM tool_calls WHERE seq = 2')?.['rule'], 'git.denied');
     } finally {
       db.close();
     }
