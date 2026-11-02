@@ -17,6 +17,10 @@
 // Paths are joined to the worktree when relative (not normalised) and resolved with
 // ctx.realpath (P1); a throw is a deny, and so is a path the tools would rewrite first
 // (malformedPath). The roots in ctx.task are taken as canonical.
+//
+// 10a (DESIGN §6 Prose and guards): every deny and needs-human verdict carries a stable `rule` from RULES, one id per
+// condition, never derived from the call. A read-only type's converted ask keeps the ask's rule. RULES also holds the
+// ids of the gate's and the ESA backend's own denies, so one list names everything tool_calls.rule can hold.
 
 import { basename, join, relative } from 'node:path';
 import type { AgentType, Backend } from '../config/types.ts';
@@ -56,10 +60,20 @@ export interface CallContext {
   home: string;
 }
 
+/** Every rule id tool_calls.rule can hold (10a). Stable: firings are counted under them, so never rename one casually. */
+export const RULES = Object.freeze([
+  'stop.handoff-only', 'tool.not-among', 'call.malformed', 'path.none', 'path.malformed', 'path.unresolved',
+  'read.outside', 'pattern.malformed', 'pattern.dotdot', 'write.read-only', 'write.exchange-dir', 'write.outside',
+  'invariant.gitignore', 'invariant.git-dir', 'bash.not-string', 'bash.not-in-prefixes', 'bash.unparsable',
+  'bash.read-only-diagnostics', 'git.denied', 'git.global-option', 'ask.mcp', 'ask.grey-tool', 'ask.home-bind',
+  'ask.executable-config', 'ask.bash-unparsable', 'ask.bash-grey', 'gate.check-only', 'gate.citations',
+  'gate.internal', 'gate.aborted', 'esa.withdrawn', 'esa.stale', 'esa.citations', 'esa.internal',
+] as const);
+export type RuleId = (typeof RULES)[number];
 export type Verdict =
   | { v: 'allow' }
-  | { v: 'deny'; reason: string }
-  | { v: 'needs-human'; reason: string; scopeKey: string; inputKey: string };
+  | { v: 'deny'; rule: RuleId; reason: string }
+  | { v: 'needs-human'; rule: RuleId; reason: string; scopeKey: string; inputKey: string };
 
 export interface Approvals {
   /** Type grants and task-scope approvals. */
@@ -69,10 +83,11 @@ export interface Approvals {
 }
 
 interface Ask {
+  rule: RuleId;
   scopeKey: string;
   reason: string;
 }
-type Deny = { deny: string };
+type Deny = { deny: string; rule: RuleId };
 type Outcome = Deny | Ask[];
 
 /** DESIGN §6's global diagnostics set: CallContext.diagnosticsPrefixes for a type that declares `diagnostics`. */
@@ -81,18 +96,18 @@ export const DIAGNOSTICS: readonly string[] = Object.freeze(['rocm-smi', 'nvidia
 const STOP_REASON = 'stop and hand off now: only fleet_handoff is allowed';
 const GIT_REASON = 'fleetd commits; the git dir is read-only';
 
-const deny = (reason: string): Deny => ({ deny: reason });
+const deny = (rule: RuleId, reason: string): Deny => ({ deny: reason, rule });
 const isDeny = (o: Outcome): o is Deny => !Array.isArray(o);
-const notAmong = (tool: string): Deny => deny(`${tool} is not among this type's tools`);
+const notAmong = (tool: string): Deny => deny('tool.not-among', `${tool} is not among this type's tools`);
 const inside = (p: string, root: string): boolean => p === root || p.startsWith(root + '/');
 
 export function evaluate(call: ToolCall, ctx: CallContext, approvals: Approvals): Verdict {
-  if (ctx.stopping && call.tool !== 'fleet_handoff') return { v: 'deny', reason: STOP_REASON };
+  if (ctx.stopping && call.tool !== 'fleet_handoff') return { v: 'deny', rule: 'stop.handoff-only', reason: STOP_REASON };
   const cls = classify(call, ctx.backend);
   const out = outcomeOf(call, cls, ctx);
-  if (isDeny(out)) return { v: 'deny', reason: out.deny };
+  if (isDeny(out)) return { v: 'deny', rule: out.rule, reason: out.deny };
   if (out.length === 0) return { v: 'allow' };
-  if (ctx.readOnly) return { v: 'deny', reason: `read-only types never ask: ${out[0]?.reason ?? ''}` };
+  if (ctx.readOnly) return { v: 'deny', rule: out[0]!.rule, reason: `read-only types never ask: ${out[0]?.reason ?? ''}` };
   return decide(call, ctx, approvals, out);
 }
 
@@ -101,7 +116,7 @@ function decide(call: ToolCall, ctx: CallContext, approvals: Approvals, asks: As
   if (open === undefined) return { v: 'allow' };
   const inputKey = inputKeyOf(call);
   if (approvals.takeReplacement(ctx.task.id, call.tool, inputKey)) return { v: 'allow' };
-  return { v: 'needs-human', reason: open.reason, scopeKey: open.scopeKey, inputKey };
+  return { v: 'needs-human', rule: open.rule, reason: open.reason, scopeKey: open.scopeKey, inputKey };
 }
 
 function outcomeOf(call: ToolCall, cls: Classified, ctx: CallContext): Outcome {
@@ -128,7 +143,7 @@ function kindOutcome(call: ToolCall, cls: Classified, ctx: CallContext): Outcome
     case 'bash':
       return bashOutcome(call.input.command, ctx);
     case 'malformed':
-      return deny(`malformed call: ${cls.reason}`);
+      return deny('call.malformed', `malformed call: ${cls.reason}`);
     default:
       return notAmong(call.tool);
   }
@@ -137,13 +152,13 @@ function kindOutcome(call: ToolCall, cls: Classified, ctx: CallContext): Outcome
 function mcpOutcome(call: ToolCall, cls: Classified & { kind: 'mcp' }, ctx: CallContext): Outcome {
   const key = scopeKeyOf(call, cls);
   if (!ctx.type.mcp.includes(key)) return notAmong(call.tool);
-  return [{ scopeKey: key, reason: `MCP ${key} reaches past the sandbox` }];
+  return [{ rule: 'ask.mcp',  scopeKey: key, reason: `MCP ${key} reaches past the sandbox` }];
 }
 
 /** A grey entry naming the tool itself greys every call of it (P8). */
 function greyToolAsk(call: ToolCall, cls: Classified, ctx: CallContext): Ask[] {
   if (!(ctx.type.grey ?? []).includes(call.tool)) return [];
-  return [{ scopeKey: scopeKeyOf(call, cls), reason: `${call.tool} is grey for this type` }];
+  return [{ rule: 'ask.grey-tool',  scopeKey: scopeKeyOf(call, cls), reason: `${call.tool} is grey for this type` }];
 }
 
 // ---------------------------------------------------------------------------------------
@@ -166,13 +181,13 @@ function malformedPath(p: string): string | undefined {
 }
 
 function resolvePath(p: unknown, ctx: CallContext): string | Deny {
-  if (typeof p !== 'string' || p === '') return deny('the call names no path');
+  if (typeof p !== 'string' || p === '') return deny('path.none', 'the call names no path');
   const bad = malformedPath(p);
-  if (bad !== undefined) return deny(`malformed path ${JSON.stringify(p)}: ${bad}`);
+  if (bad !== undefined) return deny('path.malformed', `malformed path ${JSON.stringify(p)}: ${bad}`);
   try {
     return ctx.realpath(absOf(p, ctx));
   } catch {
-    return deny(`${p} cannot be resolved`);
+    return deny('path.unresolved', `${p} cannot be resolved`);
   }
 }
 
@@ -181,7 +196,7 @@ function readable(real: string, ctx: CallContext): boolean {
   return [worktree, exchangeDir, artifactDir].some((root) => inside(real, root));
 }
 
-const outsideRead = (p: string): Deny => deny(`${p} is outside the worktree, the exchange dir and the artifact dir`);
+const outsideRead = (p: string): Deny => deny('read.outside', `${p} is outside the worktree, the exchange dir and the artifact dir`);
 
 function readOutcome(paths: string[], patterns: string[], ctx: CallContext): Outcome {
   for (const p of paths) {
@@ -199,9 +214,9 @@ function readOutcome(paths: string[], patterns: string[], ctx: CallContext): Out
 /** G17: the static prefix, resolved against the search path, must be readable; no `..` after it. */
 function patternDeny(pattern: string, base: string, ctx: CallContext): Deny | undefined {
   const bad = malformedPath(pattern);
-  if (bad !== undefined) return deny(`malformed pattern ${JSON.stringify(pattern)}: ${bad}`);
+  if (bad !== undefined) return deny('pattern.malformed', `malformed pattern ${JSON.stringify(pattern)}: ${bad}`);
   const prefix = staticPrefix(pattern);
-  if (pattern.slice(prefix.length).includes('..')) return deny(`the pattern ${pattern} holds ..`);
+  if (pattern.slice(prefix.length).includes('..')) return deny('pattern.dotdot', `the pattern ${pattern} holds ..`);
   const at = prefix.startsWith('/') ? prefix : prefix === '' ? base : `${absOf(base, ctx)}/${prefix}`;
   const real = resolvePath(at, ctx);
   if (typeof real !== 'string') return real;
@@ -209,7 +224,7 @@ function patternDeny(pattern: string, base: string, ctx: CallContext): Deny | un
 }
 
 function writeOutcome(tool: string, paths: string[], ctx: CallContext): Outcome {
-  if (ctx.readOnly) return deny('a read-only type writes no files');
+  if (ctx.readOnly) return deny('write.read-only', 'a read-only type writes no files');
   const asks: Ask[] = [];
   for (const p of paths) {
     const out = writeOne(tool, p, ctx);
@@ -225,18 +240,18 @@ function writeOne(tool: string, p: string, ctx: CallContext): Outcome {
   const invariant = invariantDeny(real, ctx);
   if (invariant) return invariant;
   const { worktree, exchangeDir, artifactDir } = ctx.task;
-  if (inside(real, exchangeDir)) return deny(`${p} is in the exchange dir, which is read-only`);
+  if (inside(real, exchangeDir)) return deny('write.exchange-dir', `${p} is in the exchange dir, which is read-only`);
   if (inside(real, worktree)) return executableConfigAsk(tool, real, ctx);
   if (inside(real, artifactDir)) return [];
   const bind = writableBindOf(real, ctx);
-  if (bind !== undefined) return [{ scopeKey: `${tool}:${bind}`, reason: `${p} is in the writable home bind ${bind}` }];
-  return deny(`${p} is outside the worktree and the artifact dir`);
+  if (bind !== undefined) return [{ rule: 'ask.home-bind',  scopeKey: `${tool}:${bind}`, reason: `${p} is in the writable home bind ${bind}` }];
+  return deny('write.outside', `${p} is outside the worktree and the artifact dir`);
 }
 
 /** P7: fleetd's invariants (§4 Commits and snapshots), for every type and every card. */
 function invariantDeny(real: string, ctx: CallContext): Deny | undefined {
-  if (basename(real) === '.gitignore') return deny('fleetd owns every .gitignore; a file tool may not write one');
-  if (inside(real, join(ctx.task.worktree, '.git'))) return deny(`${GIT_REASON}: no file tool writes under .git`);
+  if (basename(real) === '.gitignore') return deny('invariant.gitignore', 'fleetd owns every .gitignore; a file tool may not write one');
+  if (inside(real, join(ctx.task.worktree, '.git'))) return deny('invariant.git-dir', `${GIT_REASON}: no file tool writes under .git`);
   return undefined;
 }
 
@@ -245,7 +260,7 @@ function executableConfigAsk(tool: string, real: string, ctx: CallContext): Ask[
   const rel = relative(ctx.task.worktree, real);
   const entry = matchExecutableConfig(rel, ctx.executableConfig);
   if (entry === null || namedByCard(real, ctx)) return [];
-  return [{ scopeKey: `${tool}:${entry}`, reason: `${rel} is executable config (${entry}) the card does not name` }];
+  return [{ rule: 'ask.executable-config',  scopeKey: `${tool}:${entry}`, reason: `${rel} is executable config (${entry}) the card does not name` }];
 }
 
 function namedByCard(real: string, ctx: CallContext): boolean {
@@ -268,7 +283,7 @@ function writableBindOf(real: string, ctx: CallContext): string | undefined {
 // Bash.
 
 function bashOutcome(command: unknown, ctx: CallContext): Outcome {
-  if (typeof command !== 'string') return deny('the Bash command is not a string');
+  if (typeof command !== 'string') return deny('bash.not-string', 'the Bash command is not a string');
   const split = splitBash(command);
   if (ctx.readOnly) return readOnlyBash(split, ctx);
   if ('unparsable' in split) return unparsableOutcome(command, split.unparsable, ctx);
@@ -276,7 +291,7 @@ function bashOutcome(command: unknown, ctx: CallContext): Outcome {
   const git = segs.map(gitDeny).find((d) => d !== undefined);
   if (git) return git;
   const unmatched = ctx.type.bash_prefixes === undefined ? undefined : segs.find((s) => !prefixAllowed(s, ctx));
-  if (unmatched) return deny(`Bash: "${unmatched.join(' ')}" matches none of this type's bash_prefixes`);
+  if (unmatched) return deny('bash.not-in-prefixes', `Bash: "${unmatched.join(' ')}" matches none of this type's bash_prefixes`);
   return greySegmentAsks(segs, ctx);
 }
 
@@ -285,9 +300,9 @@ function bashOutcome(command: unknown, ctx: CallContext): Outcome {
  * matched in it, so a type with any `Bash:` grey entry asks, keyed on the whole command.
  */
 function unparsableOutcome(command: string, why: string, ctx: CallContext): Outcome {
-  if (ctx.type.bash_prefixes !== undefined) return deny(`Bash: the command cannot be read (${why})`);
+  if (ctx.type.bash_prefixes !== undefined) return deny('bash.unparsable', `Bash: the command cannot be read (${why})`);
   if (bashGreyPrefixes(ctx).length === 0) return [];
-  return [{ scopeKey: command.trim(), reason: `the command cannot be read (${why}), so its grey entries cannot be checked` }];
+  return [{ rule: 'ask.bash-unparsable',  scopeKey: command.trim(), reason: `the command cannot be read (${why}), so its grey entries cannot be checked` }];
 }
 
 const bashGreyPrefixes = (ctx: CallContext): string[] =>
@@ -295,11 +310,11 @@ const bashGreyPrefixes = (ctx: CallContext): string[] =>
 
 /** Read-only types: Bash only when every segment is a diagnostics prefix (§6 Read-only types). */
 function readOnlyBash(split: ReturnType<typeof splitBash>, ctx: CallContext): Outcome {
-  if ('unparsable' in split) return deny(`Bash: the command cannot be read (${split.unparsable})`);
+  if ('unparsable' in split) return deny('bash.unparsable', `Bash: the command cannot be read (${split.unparsable})`);
   const segs = split.segments;
-  if (segs.length === 0) return deny('Bash: a read-only type runs only the diagnostics set');
+  if (segs.length === 0) return deny('bash.read-only-diagnostics', 'Bash: a read-only type runs only the diagnostics set');
   const bad = segs.find((s) => !matchesAny(s, ctx.diagnosticsPrefixes));
-  if (bad) return deny(`Bash: a read-only type runs only the diagnostics set, not "${bad.join(' ')}"`);
+  if (bad) return deny('bash.read-only-diagnostics', `Bash: a read-only type runs only the diagnostics set, not "${bad.join(' ')}"`);
   return greySegmentAsks(segs, ctx);
 }
 
@@ -326,7 +341,7 @@ function greySegmentAsks(segs: string[][], ctx: CallContext): Ask[] {
   for (const s of segs) {
     if (!matchesAny(s, prefixes)) continue;
     const key = segmentKey(s);
-    if (!asks.has(key)) asks.set(key, { scopeKey: key, reason: `"${s.join(' ')}" is grey for this type` });
+    if (!asks.has(key)) asks.set(key, { rule: 'ask.bash-grey', scopeKey: key, reason: `"${s.join(' ')}" is grey for this type` });
   }
   return [...asks.values()];
 }
@@ -350,7 +365,7 @@ const GIT_FLAG_OPTS = new Set([
 /** Config keys that can make a harmless-looking subcommand run a denied one. */
 const GIT_RISKY_KEYS = ['alias.', 'include.', 'includeif.', 'help.autocorrect', 'core.fsmonitor', 'core.hookspath', 'core.sshcommand'];
 
-const gitDenyOf = (what: string): Deny => deny(`${GIT_REASON}: ${what} is denied`);
+const gitDenyOf = (what: string): Deny => deny('git.denied', `${GIT_REASON}: ${what} is denied`);
 
 /** The deny for one segment, if its program is git and it runs a listed subcommand. */
 function gitDeny(argv: string[]): Deny | undefined {
@@ -364,7 +379,7 @@ function gitDeny(argv: string[]): Deny | undefined {
     const eq = w.indexOf('=');
     const name = w.startsWith('--') && eq > 0 ? w.slice(0, eq) : w;
     if (GIT_FLAG_OPTS.has(name)) continue;
-    if (!GIT_VALUE_OPTS.has(name)) return deny(`git: the global option ${w} is not recognised, so the subcommand cannot be found`);
+    if (!GIT_VALUE_OPTS.has(name)) return deny('git.global-option', `git: the global option ${w} is not recognised, so the subcommand cannot be found`);
     const value = name === w ? argv[++i] ?? '' : w.slice(eq + 1);
     if ((name === '-c' || name === '--config-env') && riskyKey(value)) return gitDenyOf(`git ${name} ${value}`);
   }

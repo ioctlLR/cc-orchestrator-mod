@@ -43,7 +43,7 @@ export interface ResultDeps { store: Store; config: () => FleetConfig; paths: Pi
 interface ToolCallOut {
   attempt: number; seq: number; tool: string;
   /** The input as stored, or past TOOL_INPUT_BYTES its JSON text cut to a whole character. */
-  input: unknown; input_truncated: boolean; verdict: string; reason: string | null;
+  input: unknown; input_truncated: boolean; verdict: string; reason: string | null; rule: string | null;
   is_error: boolean; started_at: number; ended_at: number | null;
 }
 
@@ -114,7 +114,7 @@ function latestToolCalls(store: Store, attempts: AttemptRow[]): ToolCallOut[] {
   for (let i = attempts.length - 1; i >= 0 && count < RESULT_TOOL_CALLS; i--) {
     const a = attempts[i]!;
     const calls = store.attempts.toolCallsLatest(a.id, RESULT_TOOL_CALLS - count).map((c) => ({
-      attempt: a.n, seq: c.seq, tool: c.tool, ...cappedInput(c.input), verdict: c.verdict, reason: c.reason,
+      attempt: a.n, seq: c.seq, tool: c.tool, ...cappedInput(c.input), verdict: c.verdict, reason: c.reason, rule: c.rule,
       is_error: c.is_error, started_at: c.started_at, ended_at: c.ended_at,
     }));
     count += calls.length;

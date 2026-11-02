@@ -1,6 +1,7 @@
 // AttemptRepo: attempts, sessions, tool_calls (STEP-1-PLAN.md §2.3; DESIGN §0 attempt,
 // §6 Replacement, G29). The rules it implements are pinned in the header of
-// test/store/attempts.test.ts. tool_calls.call_id (schema v6, 5b, G211) is the engine's call id: the gate
+// test/store/attempts.test.ts. tool_calls.rule (schema v7, 10a) is the policy rule id, or NULL.
+// tool_calls.call_id (schema v6, 5b, G211) is the engine's call id: the gate
 // writes it with the row, and the event recorder fills that row's result columns by (attempt, call_id).
 
 import type { Store } from './store.ts';
@@ -37,12 +38,12 @@ export interface NewSession { esa_job?: string; engine_session_id?: string; conv
 export interface ToolCallRow {
   id: number; attempt: number; session: number | null; seq: number; tool: string; input: unknown; verdict: string;
   reason: string | null; result: unknown; is_error: boolean; started_at: number; ended_at: number | null;
-  call_id: string | null;
+  call_id: string | null; rule: string | null;
 }
 
 /** started_at defaults to the clock; ended_at to NULL. */
 export interface NewToolCall {
-  attempt: number; session?: number; tool: string; input: unknown; verdict: string; reason?: string;
+  attempt: number; session?: number; tool: string; input: unknown; verdict: string; reason?: string; rule?: string;
   result?: unknown; is_error?: boolean; call_id?: string; started_at?: number; ended_at?: number;
 }
 
@@ -101,6 +102,7 @@ function toToolCall(r: Raw): ToolCallRow {
     started_at: r.started_at as number,
     ended_at: orNull(r.ended_at),
     call_id: orNull(r.call_id),
+    rule: orNull(r.rule),
   };
 }
 
@@ -221,10 +223,10 @@ export class AttemptRepo {
       const top = row(this.store.db, 'SELECT MAX(seq) AS seq FROM tool_calls WHERE attempt = ?', c.attempt);
       const seq = Number(top?.seq ?? 0) + 1;
       const r = this.store.db.prepare(
-        'INSERT INTO tool_calls (attempt, session, seq, tool, input, verdict, reason, result, is_error, started_at, ended_at, call_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO tool_calls (attempt, session, seq, tool, input, verdict, reason, result, is_error, started_at, ended_at, call_id, rule) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       ).run(
         c.attempt, c.session ?? null, seq, c.tool, toJson(c.input), c.verdict, c.reason ?? null,
-        toJson(c.result), toBool(c.is_error), c.started_at ?? this.store.clock.now(), c.ended_at ?? null, c.call_id ?? null,
+        toJson(c.result), toBool(c.is_error), c.started_at ?? this.store.clock.now(), c.ended_at ?? null, c.call_id ?? null, c.rule ?? null,
       );
       return Number(r.lastInsertRowid);
     });

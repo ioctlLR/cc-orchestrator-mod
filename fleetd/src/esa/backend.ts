@@ -62,9 +62,9 @@
 // delegate, it is given every event of a bound attempt (replayed early ones included; it writes the sessions rows),
 // the pool's waiting, granted, released and lost at clock.now(), and is ended at the ending, a retire and a failed
 // launch; if another launch of the same attempt is still live, only the ending job's spans and sessions end
-// (endJob). The gate's check gets ESA's call_id (G211). A deny the backend makes itself (a stale attempt, an
-// ask_parent that does not convert, an internal failure) writes its own tool_calls row (verdict 'deny', the reason,
-// the call_id) unless an open one exists, so its tool_result fills it like a gate row.
+// (endJob). The gate's check gets ESA's call_id (G211). A deny the backend makes itself (a stale attempt, a call
+// withdrawn while waiting for the detector, an ask_parent that does not convert, an internal failure) writes its own tool_calls row (verdict 'deny', its esa.* rule, 10a,
+// the reason, the call_id) unless an open one exists, so its tool_result fills it like a gate row.
 //
 // Loop detection and active time (7b, 7c; the rules are pinned in test/esa/loops-wiring.test.ts L1–L8 and
 // test/watch/active-time.test.ts A1–A6). Each launch has its own LoopDetector (config().loops, the spec's artifact
@@ -116,6 +116,7 @@ import { esaJobDir } from './handoff-file.ts';
 import type { LeasePool } from './leases.ts';
 import { askParentToGroups } from './questions.ts';
 import { ROUTER_ENDINGS_CAP } from './replace.ts';
+import type { RuleId } from '../policy/evaluate.ts';
 
 export interface EsaBackendDeps {
   esa: Engine;
@@ -513,11 +514,11 @@ export class EsaBackend implements AgentBackend {
       // G323: decided only after every earlier event was fed to the detector (a pending tree hash included).
       if (a.queued > 0 && !(await this.#waitFeeds(a, signal))) {
         a.denied.set(call.call_id, true);
-        this.#denyRow(a, call, WITHDRAWN);
+        this.#denyRow(a, call, 'esa.withdrawn', WITHDRAWN);
         return { deny: true, reason: WITHDRAWN };
       }
       if (a.ended || !this.#current(a)) {
-        this.#denyRow(a, call, STALE);
+        this.#denyRow(a, call, 'esa.stale', STALE);
         this.#retire(a, 'a call from a job whose attempt has ended; stopping it', true);
         return { deny: true, reason: STALE };
       }
@@ -526,7 +527,7 @@ export class EsaBackend implements AgentBackend {
         const conv = askParentToGroups(call.input);
         if (!conv.ok) {
           a.denied.set(call.call_id, true);
-          this.#denyRow(a, call, conv.reason);
+          this.#denyRow(a, call, 'esa.citations', conv.reason);
           return { deny: true, reason: conv.reason };
         }
         input = { ...input, citations: conv.groups };
@@ -540,18 +541,18 @@ export class EsaBackend implements AgentBackend {
     } catch (err) {
       log('error', 'esa: the policy hook failed; denying', { attempt: a.spec.attemptId, tool: call.tool, err });
       a.denied.set(call.call_id, true);
-      this.#denyRow(a, call, INTERNAL);
+      this.#denyRow(a, call, 'esa.internal', INTERNAL);
       return { deny: true, reason: INTERNAL };
     }
   }
 
-  /** A deny the gate did not record: its tool_calls row, unless the call has an open one (no result yet). Never throws. */
-  #denyRow(a: Attempt, call: PolicyCall, reason: string): void {
+  /** A deny the gate did not record: its tool_calls row with its rule (10a), unless the call has an open one (no result yet). Never throws. */
+  #denyRow(a: Attempt, call: PolicyCall, rule: RuleId, reason: string): void {
     try {
       const attempts = this.#d.store.attempts;
       if (attempts.hasToolCall(a.spec.attemptId, call.call_id, { open: true })) return;
       attempts.recordToolCall({
-        attempt: a.spec.attemptId, tool: call.tool, input: call.input ?? null, verdict: 'deny', reason, call_id: call.call_id,
+        attempt: a.spec.attemptId, tool: call.tool, input: call.input ?? null, verdict: 'deny', rule, reason, call_id: call.call_id,
       });
     } catch (err) {
       log('error', 'esa: recording a denied call failed', { attempt: a.spec.attemptId, tool: call.tool, err });

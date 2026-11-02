@@ -1153,6 +1153,86 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
       assert.deepEqual(await check(ref, cited()), want);
     });
 
+    describe('gate.internal is recorded when the row can be written (implementation review)', () => {
+      const once = { allow: false, rule: 'gate.internal', reason: INTERNAL };
+      const internalRows = (ref: AttemptRef) => h.store.attempts.toolCalls(ref.attempt)
+        .map((r) => [r.tool, r.verdict, r.rule, r.reason, r.call_id]);
+      const row = (callId: string) => ['bash', 'deny', 'gate.internal', INTERNAL, callId];
+
+      it('asks.create throws: one row with the call id', async () => {
+        const ref = seedAttempt(h);
+        h.store.asks.create = () => { throw new Error('asks down'); };
+        assert.deepEqual(await h.gate.check(ref, publish(), { signal: sig(), callId: 'c-1' }), once);
+        assert.deepEqual(internalRows(ref), [row('c-1')]);
+        assert.deepEqual(h.engine.events, []);
+      });
+
+      for (const how of ['approve', 'deny', 'abort'] as const) {
+        it(`asks.${how === 'abort' ? 'withdraw' : 'answer'} throws at ${how}: the tx rolled back, one row, the call settled`, async () => {
+          const ref = seedAttempt(h);
+          const ac = new AbortController();
+          const p = h.gate.check(ref, publish(), { signal: ac.signal, callId: 'c-2' });
+          assert.equal(await settledState(p), 'pending');
+          const ask = h.store.asks.pending()[0]!.id;
+          const fail = (): never => { throw new Error('asks down'); };
+          if (how === 'abort') {
+            h.store.asks.withdraw = fail;
+            ac.abort();
+          } else {
+            h.store.asks.answer = fail;
+            assert.throws(() => (how === 'approve' ? h.gate.approve(ask, 'once', 'owner') : h.gate.deny(ask, 'no', 'owner')), /asks down/);
+          }
+          assert.deepEqual(await p, once);
+          assert.deepEqual(internalRows(ref), [row('c-2')]);
+          assert.equal(h.engine.of('unparked').length, 1);
+        });
+      }
+
+      it('the held row fails after its answer: the rollback leaves one gate.internal row, not two', async () => {
+        const ref = seedAttempt(h);
+        const p = h.gate.check(ref, publish(), { signal: sig(), callId: 'c-3' });
+        assert.equal(await settledState(p), 'pending');
+        const ask = h.store.asks.pending()[0]!.id;
+        const real = h.store.attempts.recordToolCall.bind(h.store.attempts);
+        let n = 0;
+        h.store.attempts.recordToolCall = (c) => {
+          if (n++ === 0) { real(c); throw new Error('after the write'); }
+          return real(c);
+        };
+        assert.throws(() => h.gate.approve(ask, 'once', 'owner'), /after the write/);
+        assert.deepEqual(await p, once);
+        assert.deepEqual(internalRows(ref), [row('c-3')]);
+      });
+
+      it('a result tool whose row write fails once: one gate.internal row', async () => {
+        const ref = seedAttempt(h);
+        const real = h.store.attempts.recordToolCall.bind(h.store.attempts);
+        let n = 0;
+        h.store.attempts.recordToolCall = (c) => {
+          if (n++ === 0) throw new Error('once');
+          return real(c);
+        };
+        const c = cited();
+        assert.deepEqual(await h.gate.check(ref, c, { signal: sig(), callId: 'c-4' }), once);
+        assert.deepEqual(internalRows(ref), [['fleet_handoff', 'deny', 'gate.internal', INTERNAL, 'c-4']]);
+      });
+
+      it('no row can be written at all: still a deny, never a rejection', async () => {
+        const ref = seedAttempt(h);
+        h.store.asks.create = () => { throw new Error('asks down'); };
+        failRecording();
+        assert.deepEqual(await check(ref, publish()), once);
+        assert.deepEqual(h.store.attempts.toolCalls(ref.attempt), []);
+      });
+
+      it('an ESA tool_result then fills the gate row (no engine row): fillToolResult finds it', async () => {
+        const ref = seedAttempt(h);
+        h.store.asks.create = () => { throw new Error('asks down'); };
+        await h.gate.check(ref, publish(), { signal: sig(), callId: 'c-5' });
+        assert.equal(h.store.attempts.hasToolCall(ref.attempt, 'c-5', { open: true }), true);
+      });
+    });
+
     it('gate.internal: settling a held call fails, by approve and by abort', async () => {
       const ref = seedAttempt(h);
       const ac = new AbortController();

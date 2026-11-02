@@ -494,3 +494,9 @@ CREATE TABLE attempt_ledger (
 CREATE INDEX attempt_ledger_attempt ON attempt_ledger(attempt);
 CREATE INDEX attempt_ledger_kind_started ON attempt_ledger(kind, started_at);
 `;
+
+// SCHEMA_V7 (BUILD-PLAN step 2 item 10a; DESIGN §6 Prose and guards): tool_calls.rule, the stable id of the rule behind a
+// deny or ask (policy/evaluate.ts RULES), NULL otherwise and on rows from before it. No repo query filters on it, so no index.
+export const SCHEMA_V7: string = `
+ALTER TABLE tool_calls ADD COLUMN rule TEXT;
+`;
