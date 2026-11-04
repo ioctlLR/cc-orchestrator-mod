@@ -22,7 +22,8 @@ import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { LATER_CALLS, PROTOCOL } from '../../src/socket/protocol.ts';
-import { PEERS, closeAll, request, startTestServer, type Harness, type Reply } from '../helpers/socket-client.ts';
+import { tokenCall } from '../../src/socket/handlers/token.ts';
+import { PEERS, closeAll, request, startTestServer, stubCalls, type Harness, type Reply } from '../helpers/socket-client.ts';
 
 afterEach(closeAll);
 
@@ -169,14 +170,13 @@ describe('status codes', () => {
 });
 
 describe('calls registered for a later step', () => {
-  const listed = ['token'];
+  const listed: string[] = [];   // 4k: `token` left LATER_CALLS (served by 4f's handler)
 
   it('LATER_CALLS is §2.6\'s list, each with a step after 1', () => {
     assert.deepEqual(Object.keys(LATER_CALLS).sort(), [...listed].sort());
     for (const [name, step] of Object.entries(LATER_CALLS)) {
       assert.ok(Number.isInteger(step) && step >= 2, `${name}: step ${step}`);
     }
-    assert.equal(LATER_CALLS.token, 2, 'token is step 2 (G10)');
   });
 
   for (const name of listed) {
@@ -192,14 +192,22 @@ describe('calls registered for a later step', () => {
     });
   }
 
-  it('a later call is 410 without a live attachment (the envelope comes first)', async () => {
-    const h = await startTestServer();
+  // 4k: the served `token` call (4f's handler over a stub status) keeps the envelope and allowlist checks.
+  const served = {
+    calls: (seen: Parameters<typeof stubCalls>[0]) => [...stubCalls(seen), tokenCall({
+      config: () => { throw new Error('not reached: the checks refuse first'); },
+      tokenStatus: (account: string) => ({ account, present: false, expiring: false }),
+    })],
+  };
+
+  it('the token call is 410 without a live attachment (the envelope comes first)', async () => {
+    const h = await startTestServer(served);
     assertErr(await h.call('token', {}), 410, 'reattach');
     assertErr(await h.call('token', { attachment: 'nope' }), 410, 'reattach');
   });
 
-  it('a later acting call (token) is refused to the fleet uid before its 501', async () => {
-    const h = await startTestServer();
+  it('the token call (acting) is refused to the fleet uid', async () => {
+    const h = await startTestServer(served);
     const id = await h.attach({}, PEERS.fleet);
     const r = await h.call('token', { attachment: id }, PEERS.fleet);
     assertErr(r, 403, 'forbidden_peer');

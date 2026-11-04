@@ -112,7 +112,7 @@ import type { RouterMonitor } from '../../src/router/monitor.ts';
 import type { LaunchSpec } from '../../src/backends/types.ts';
 import type { DelegateSpec, ReplyResponse } from 'external-subagents/core';
 import { fsTreeView } from '../helpers/tree-view.ts';
-import { tmpDir } from '../helpers/tmp.ts';
+import { removeTree, tmpDir } from '../helpers/tmp.ts';
 import { treeHashStub } from '../helpers/tree-hash.ts';
 import { run } from '../templates/harness-4d.ts';
 import { FILE, FakeEsaEngine, MODEL, REV, SpyGate, launchTests, plain, rig, settle, type Launched, type Rig } from './backend-rig.ts';
@@ -665,15 +665,19 @@ describe('after a restart: the Claude handoff is redacted (R2, 4k)', () => {
     claudeTranscript(r, c, 1, 'sess-t', `LEAKED-TEXT: the env said ${FAKE_TOKEN} somewhere`);
     // A config dir with accounts/owner.token (0600), beside the rig's basic tree.
     const cfgDir = tmpDir('fleetd-4k-restart-cfg-');
-    fs.mkdirSync(path.join(cfgDir, 'accounts'), { recursive: true });
-    fs.writeFileSync(path.join(cfgDir, 'accounts', 'owner.token'), `${FAKE_TOKEN}\n`, { mode: 0o600 });
-    fs.chmodSync(path.join(cfgDir, 'accounts', 'owner.token'), 0o600);
-    assert.equal(r.h.store.attempts.get(c.attemptId)?.account, 'owner', 'harness: the row\'s account');
-    await replaceAfterRestart({ store: r.h.store, engine: r.h.engine, paths: { ...r.p, configDir: cfgDir } });
-    const h = r.h.store.attempts.get(c.attemptId)?.handoff as string;
-    assert.equal(typeof h, 'string');
-    assert.match(h, /LEAKED-TEXT/);
-    assert.ok(!h.includes(FAKE_TOKEN), 'the token is cut');
-    assert.ok(h.includes(REDACTED));
+    try {
+      fs.mkdirSync(path.join(cfgDir, 'accounts'), { recursive: true });
+      fs.writeFileSync(path.join(cfgDir, 'accounts', 'owner.token'), `${FAKE_TOKEN}\n`, { mode: 0o600 });
+      fs.chmodSync(path.join(cfgDir, 'accounts', 'owner.token'), 0o600);
+      assert.equal(r.h.store.attempts.get(c.attemptId)?.account, 'owner', 'harness: the row\'s account');
+      await replaceAfterRestart({ store: r.h.store, engine: r.h.engine, paths: { ...r.p, configDir: cfgDir } });
+      const h = r.h.store.attempts.get(c.attemptId)?.handoff as string;
+      assert.equal(typeof h, 'string');
+      assert.match(h, /LEAKED-TEXT/);
+      assert.ok(!h.includes(FAKE_TOKEN), 'the token is cut');
+      assert.ok(h.includes(REDACTED));
+    } finally {
+      removeTree(cfgDir);
+    }
   });
 });

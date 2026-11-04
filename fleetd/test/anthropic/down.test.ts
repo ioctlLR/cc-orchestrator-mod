@@ -146,7 +146,9 @@ describe('D3: auth and config', () => {
       clock.advance(7 * DAY);
       d.up('owner');
       assert.equal(d.state('owner')?.kind, kind);
-      assert.match(d.reason('owner') ?? '', /owner/);
+      const reason = d.reason('owner') ?? '';
+      assert.match(reason, /owner/);
+      assert.match(reason, kind === 'auth' ? /the API refused the token/ : /initialize: hooks_applied is not true/);
       setAt.set('owner', clock.now());   // `fleet token set owner` again
       assert.equal(d.state('owner'), undefined, 'cleared by the token file\'s change');
     });

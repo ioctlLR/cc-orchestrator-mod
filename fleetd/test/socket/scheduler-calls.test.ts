@@ -100,7 +100,7 @@ for (const [name, file, exportName] of CALLS) {
       assert.equal(spec.name, name);
       assert.equal(spec.acting, false);
       assert.equal(Object.hasOwn(LATER_CALLS, name), false);
-      assert.equal(Object.hasOwn(LATER_CALLS, 'token'), true, 'token stays 501');
+      assert.equal(Object.hasOwn(LATER_CALLS, 'token'), false, 'token left LATER_CALLS too (4k)');
     });
 
     it("C2 the engineer's chat and issue chat may; the second account's chat or issue chat is 403, nothing called", async () => {

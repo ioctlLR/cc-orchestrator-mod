@@ -12,10 +12,10 @@ export interface Args {
   /** The bare clones' root (G42): `~/projects`, or `<state-dir>/projects` with --state-dir. */
   projects: string;
   dev: boolean;
-  /** 4k (G442) STUB: `--claude-bin`, default `<home>/.local/bin/claude` (wire.ts takes its realpath). Required once
-   * parseArgs sets it (test/daemon/wiring-anthropic.test.ts). */
+  /** 4k (G442): `--claude-bin`, default `<home>/.local/bin/claude` (wire.ts takes its realpath). parseArgs always
+   * sets it; optional so an Args built by hand (tests) may leave it out, and wire.ts then takes the default. */
   claudeBin?: string;
-  /** 4k (G442) STUB: `--mod-dir`, default the repo's `mod/` resolved from fleetd's own path. */
+  /** 4k (G442): `--mod-dir`, default the repo's `mod/` resolved from fleetd's own path (MOD_DIR). */
   modDir?: string;
 }
 
@@ -25,15 +25,20 @@ export interface ArgsError {
 }
 
 export const USAGE = [
-  'usage: fleetd [--state-dir <dir>] [--config-dir <dir>] [--socket <path>] [--dev]',
+  'usage: fleetd [--state-dir <dir>] [--config-dir <dir>] [--socket <path>] [--dev] [--claude-bin <path>] [--mod-dir <dir>]',
   '  --state-dir <dir>   state (db, daemon lock, ESA state, ...); default ~/.cache/fleet',
   '                      (the bare clones are ~/projects, or <state-dir>/projects with --state-dir)',
   '  --config-dir <dir>  config; default ~/.config/fleet',
   '  --socket <path>     socket; default ~/run/fleetd.sock, or <state-dir>/run/fleetd.sock with --state-dir',
   '  --dev               dev fleetd running as the owner (G9)',
+  '  --claude-bin <path> the claude binary for Anthropic agents; default ~/.local/bin/claude (G442)',
+  '  --mod-dir <dir>     the fleet mod loaded into Anthropic agents; default the repo\'s mod/',
 ].join('\n');
 
-const VALUE_FLAGS = ['--state-dir', '--config-dir', '--socket'] as const;
+/** The repo's mod/, from fleetd's own path (never the cwd): --mod-dir's default. */
+export const MOD_DIR = path.resolve(import.meta.dirname, '..', '..', '..', 'mod');
+
+const VALUE_FLAGS = ['--state-dir', '--config-dir', '--socket', '--claude-bin', '--mod-dir'] as const;
 type ValueFlag = typeof VALUE_FLAGS[number];
 
 function isValueFlag(s: string): s is ValueFlag {
@@ -64,5 +69,7 @@ export function parseArgs(argv: readonly string[], env: { home: string }): Args 
   const socket = values['--socket']
     ?? (stateGiven !== undefined ? path.join(stateGiven, 'run', 'fleetd.sock') : path.join(env.home, 'run', 'fleetd.sock'));
   const projects = stateGiven !== undefined ? path.join(stateGiven, 'projects') : path.join(env.home, 'projects');
-  return { stateDir, configDir, socket, projects, dev };
+  const claudeBin = values['--claude-bin'] ?? path.join(env.home, '.local', 'bin', 'claude');
+  const modDir = values['--mod-dir'] ?? MOD_DIR;
+  return { stateDir, configDir, socket, projects, dev, claudeBin, modDir };
 }

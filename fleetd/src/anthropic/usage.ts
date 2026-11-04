@@ -53,11 +53,14 @@ export class AnthropicMeter {
   readonly #last = new Map<AccountName, number>();       // rpm floor: time of the last scheduled answer
   readonly #starts = new Map<AccountName, number>();     // time of the last counted start
   readonly #spend = new Map<AccountName, { day: number; usd: number }>();   // G461: the UTC day's cost total
+  readonly #onUsage: ((account: AccountName) => void) | undefined;
 
-  constructor(d: { store: Store; config: () => FleetConfig; clock: Clock }) {
+  /** `onUsage` (4k, G468): told of each usage fact recorded, so the API answering clears an api down state. */
+  constructor(d: { store: Store; config: () => FleetConfig; clock: Clock; onUsage?: (account: AccountName) => void }) {
     this.#store = d.store;
     this.#config = d.config;
     this.#clock = d.clock;
+    this.#onUsage = d.onUsage;
   }
 
   #acct(account: AccountName): Anthropic | undefined {
@@ -111,6 +114,9 @@ export class AnthropicMeter {
 
   /** Upserts one usage row per configured window of the account (window_start in seconds). */
   record(account: AccountName, u: Usage): void {
+    try {
+      this.#onUsage?.(account);   // the API answered for the account (G468)
+    } catch { /* the listener's own fault; the usage is still recorded */ }
     const a = this.#acct(account);
     if (!a) return;
     const now = this.#clock.now();

@@ -125,10 +125,9 @@ export type ActingCall = typeof ACTING_CALLS[number];
  * handlers/parcel-import.ts) and left this table, as did result, guide and gc (8c:
  * handlers/{result,guide,gc}.ts) and pause, resume and stop (8b: handlers/{pause,resume,stop}.ts);
  * none of them is in buildCalls: main.ts registers them, the parcel calls with 2a's git runner as
- * import's ParcelGit, gc with 6d's Cleanup and pause/resume/stop with 8b's Scheduler, beside project_add. */
-export const LATER_CALLS: Readonly<Record<string, number>> = Object.freeze({
-  token: 2,
-});
+ * import's ParcelGit, gc with 6d's Cleanup and pause/resume/stop with 8b's Scheduler, beside project_add. `token`
+ * (4f's handler) left it in 4k, registered by wire.ts with the account's down state. Empty now; kept for later calls. */
+export const LATER_CALLS: Readonly<Record<string, number>> = Object.freeze({});
 
 export function isActingCall(name: string): boolean {
   return (ACTING_CALLS as readonly string[]).includes(name);

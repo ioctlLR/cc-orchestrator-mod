@@ -559,7 +559,7 @@ describe('result, guide and gc leave LATER_CALLS (no 501)', () => {
 
   it('LATER_CALLS lacks the three, and pause, resume and stop (8b); token stays', () => {
     for (const name of ['result', 'guide', 'gc', 'pause', 'resume', 'stop']) assert.equal(Object.hasOwn(LATER_CALLS, name), false, name);
-    assert.equal(Object.hasOwn(LATER_CALLS, 'token'), true, 'token');
+    assert.equal(Object.hasOwn(LATER_CALLS, 'token'), false, 'token (4k)');
   });
 
   it('a server with the three registered constructs and answers none of them 501', async () => {

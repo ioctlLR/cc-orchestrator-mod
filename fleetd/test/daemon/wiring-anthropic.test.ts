@@ -528,10 +528,11 @@ describe('K6, K7: the real ClaudeBackend on the fake claude', () => {
       const h = JSON.parse(row.handoff) as string;
       assert.ok(h.startsWith(HANDOFF_HEADER), h);
       assert.match(h, /SHUTDOWN-TEXT/);
+      const facts = db.prepare('SELECT state FROM tasks WHERE root = ? AND node = ?').get(root, 'facts') as { state: string };
+      assert.equal(facts.state, 'running', 'read from the db: the store closed with fleetd');
     } finally {
       db.close();
     }
-    assert.equal(factsOf(w, root)?.state, 'running');
     assertFakeSawToken(rep);
     tokenSweep(w);
   });

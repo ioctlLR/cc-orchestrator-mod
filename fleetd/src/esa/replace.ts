@@ -11,10 +11,18 @@
 // handoff (the row's own, else ESA's fallback over its latest job's transcripts) and the task is requeued through
 // the engine's outage event, so no attempt is used and the row stays running; 8b's claim then says replacement, and
 // replacementFor gives the LaunchSpec its row and handoff. The launch clears the row's handoff (EsaBackend).
+// R2 (4k, G445): an Anthropic row (endpoint 'anthropic') with no handoff of its own gets 4h's transcript handoff from
+// its latest session's config dir (that session's engine id when known), redacted with the account's token forms
+// when its token is readable; a check's row gets none (its output is discarded and it is re-run).
 
+import { transcriptHandoff } from '../anthropic/handoff.ts';
+import { sessionPaths } from '../anthropic/launch.ts';
+import { secretForms } from '../anthropic/redact.ts';
+import { readToken } from '../anthropic/token.ts';
 import type { AgentBackend, AttemptHandle } from '../backends/types.ts';
 import type { Paths } from '../daemon/paths.ts';
-import type { TaskId } from '../domain.ts';
+import type { AccountName, TaskId } from '../domain.ts';
+import type { AttemptRow } from '../store/attempts.ts';
 import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
 import type { TemplateEngine } from '../templates/engine.ts';
@@ -99,7 +107,10 @@ export async function replaceAfterRestart(d: RestartDeps): Promise<TaskId[]> {
   for (const t of d.store.tasks.inState('running')) {
     const row = d.store.attempts.byTask(t.id).find((a) => a.state === 'running');
     if (row === undefined) continue;
-    if (typeof row.handoff !== 'string') {
+    if (typeof row.handoff !== 'string' && row.endpoint === ANTHROPIC) {
+      const h = t.fn === 'check' ? undefined : claudeHandoff(d, t, row);
+      if (h !== undefined) d.store.attempts.setHandoff(row.id, h);
+    } else if (typeof row.handoff !== 'string') {
       const job = d.store.attempts.sessions(row.id).map((s) => s.esa_job).filter((j): j is string => j !== null).at(-1);
       const h = job === undefined ? undefined : await handoffFromJob(d.paths.esaState, job, RESTART_WHY);
       if (h !== undefined) d.store.attempts.setHandoff(row.id, h);
@@ -113,4 +124,28 @@ export async function replaceAfterRestart(d: RestartDeps): Promise<TaskId[]> {
     out.push(t.id);
   }
   return out;
+}
+
+const ANTHROPIC = 'anthropic';
+
+/** R2: the transcript handoff of the row's latest session, or undefined (no session, nothing in the transcript). */
+function claudeHandoff(d: RestartDeps, t: TaskRow, row: AttemptRow): string | undefined {
+  const session = d.store.attempts.sessions(row.id).at(-1);
+  if (session === undefined) return undefined;
+  const { configDir } = sessionPaths(d.paths, t.id, row.n, session.seq);
+  const secrets = tokenForms(d.paths, row.account);
+  return transcriptHandoff(configDir, RESTART_WHY, {
+    ...(session.engine_session_id !== null ? { sessionId: session.engine_session_id } : {}),
+    ...(secrets.length > 0 ? { secrets } : {}),
+  });
+}
+
+/** The account's token forms when its token file is readable, else none (the token itself is never kept). */
+function tokenForms(paths: Paths, account: AccountName): string[] {
+  try {
+    const token = readToken(paths, account);
+    return token === undefined ? [] : secretForms(token);
+  } catch {
+    return [];
+  }
 }

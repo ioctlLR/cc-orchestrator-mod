@@ -114,6 +114,10 @@ export const AUTH_TEXT = /\b401\b|oauth|authentication|invalid x-api-key/i;
 /** The request id in a control_response line fleetd wrote (JSON.stringify's shape). */
 const REQUEST_ID = /"request_id":"((?:[^"\\]|\\.)*)"/;
 
+/** G457: why a type declaring MCP servers is not launched (the scheduler's state_reason too, 4k). */
+export const mcpRefusal = (type: string): string =>
+  `agent type ${type} declares MCP servers; fleetd writes no MCP config yet (G457)`;
+
 /** launch() refused before anything ran: no token, a refused token file, or a type it cannot launch (G457). Never
  *  carries the token. */
 export class ClaudeLaunchError extends Error {
@@ -166,7 +170,7 @@ export class ClaudeBackend implements AgentBackend {
     }
     const secrets = secretForms(token);
     if (Array.isArray(type.mcp) && type.mcp.length > 0) {
-      throw new ClaudeLaunchError('mcp', account, `agent type ${type.name} declares MCP servers; fleetd writes no MCP config yet (G457)`);
+      throw new ClaudeLaunchError('mcp', account, mcpRefusal(type.name));
     }
     const cfg = this.#d.config();
     let prompt: string;

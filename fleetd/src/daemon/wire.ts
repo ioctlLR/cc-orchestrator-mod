@@ -17,6 +17,14 @@
 // (G59); then the socket, the polls and the rest. R22: the pool's and ESA's shutdowns are each bounded
 // (CLOSE_BOUND_MS), since ESA's requeue timer after a forced revoke is not cancelled by close().
 //
+// The Anthropic half (4k; rules in test/daemon/wiring-anthropic.test.ts): `engine` builds one AnthropicMeter (the
+// TemplateEngine's steering, G438) and one AnthropicDowns (G439; each usage fact the meter records calls its up(),
+// G468); `backends` checks the realpath of --claude-bin's `--version` once (G442: a refusal is the engineer's
+// `claude-version` issue, and the Anthropic tasks of accounts with a token wait with its reason), builds one
+// ClaudeBackend and haiku()'s deps (step 3's), and starts the token-expiry checks (G440). The scheduler and `jobs`
+// read the ClaudeBackend's launch and live at call time; `jobs` stops each live Claude process with the file handoff
+// (never a model turn, G444) beside the local jobs. The socket serves 4f's `token` call.
+//
 // At each attempt's end (the engine's onAttemptEnded): the gate drops its streak, the attempt is snapshotted under
 // refs/fleet/<root>/<task>/<attempt>/<seq> when its root has a worktree (G400; serial() on the worktree's git dir
 // orders it before a close's cleanup), and the scheduler ticks. Socket calls that reach the engine or the gate kick
@@ -26,11 +34,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Engine } from 'external-subagents/core';
-import type { ClaudeBackend, SpawnFn } from '../anthropic/backend.ts';
-import type { AnthropicDowns } from '../anthropic/down.ts';
+import { ClaudeBackend, type AnthropicDown, type SpawnFn } from '../anthropic/backend.ts';
+import { AnthropicDowns, startTokenExpiryChecks } from '../anthropic/down.ts';
 import type { HaikuDeps } from '../anthropic/haiku.ts';
-import type { AnthropicMeter } from '../anthropic/usage.ts';
-import type { ClaudeVersionCheck } from '../anthropic/version.ts';
+import { tokenStatus } from '../anthropic/token.ts';
+import { AnthropicMeter } from '../anthropic/usage.ts';
+import { MEASURED_CLAUDE_VERSION, VERSION_ISSUE_KEY, checkClaudeVersion, type ClaudeVersionCheck } from '../anthropic/version.ts';
 import { ScriptedBackend } from '../backends/scripted.ts';
 import type { AttemptHandle, LaunchSpec } from '../backends/types.ts';
 import type { ConfigSource, FleetConfig, TemplateDef } from '../config/types.ts';
@@ -76,6 +85,7 @@ import { projectAddCall } from '../socket/handlers/project-add.ts';
 import { resultCall } from '../socket/handlers/result.ts';
 import { resumeCall } from '../socket/handlers/resume.ts';
 import { stopCall } from '../socket/handlers/stop.ts';
+import { tokenCall } from '../socket/handlers/token.ts';
 import { peerCred } from '../socket/peer.ts';
 import { SocketServer } from '../socket/server.ts';
 import { Store } from '../store/store.ts';
@@ -85,7 +95,7 @@ import { validateTemplates } from '../templates/validate.ts';
 import { WakeQueue } from '../wakes/queue.ts';
 import { realClock, type Clock, type TimerHandle } from '../util/clock.ts';
 import { log } from '../util/log.ts';
-import type { Args } from './args.ts';
+import { MOD_DIR, type Args } from './args.ts';
 import { Lifecycle, type Component } from './lifecycle.ts';
 import type { Paths } from './paths.ts';
 import { fleetToolchains, fleetTools } from './tools.ts';
@@ -115,7 +125,7 @@ const EGRESS_LOG = 'refused.jsonl';
 
 export interface WireDeps {
   args: Args; paths: Paths; clock?: Clock;
-  /** 4k STUB (tests only): spawns the Anthropic line in place of 4a's spawnSandboxed, for ClaudeBackend and Haiku. */
+  /** 4k (tests only): spawns the Anthropic line in place of 4a's spawnSandboxed, for ClaudeBackend and Haiku. */
   claudeSpawn?: SpawnFn;
 }
 
@@ -125,7 +135,7 @@ export interface FleetdParts {
   egress: EgressProxy; cleanup: Cleanup; external: ExternalChecks; merge: Merge;
   scripts: Record<string, ScriptAct>; launchSpec: (i: LaunchSpecInput) => Promise<LaunchSpec>;
   scheduler: Scheduler; server: SocketServer;
-  /** 4k STUB (test/daemon/wiring-anthropic.test.ts): the Anthropic half. */
+  /** 4k (test/daemon/wiring-anthropic.test.ts): the Anthropic half. */
   meter: AnthropicMeter; claude: ClaudeBackend; downs: AnthropicDowns; claudeVersion: ClaudeVersionCheck;
   /** 4i's haiku() deps, bound for step 3 (nothing in step 2 calls it). */
   haikuDeps: HaikuDeps;
@@ -165,6 +175,21 @@ async function bounded<T>(what: string, p: Promise<T>, ms: number): Promise<T | 
   }
 }
 
+/** The realpath of `f`, or `f` itself when it cannot be resolved (no file: the version check then refuses). */
+function realpathOr(f: string): string {
+  try {
+    return fs.realpathSync(f);
+  } catch {
+    return f;
+  }
+}
+
+/** The engineer account (who gets fleetd's own issues), if one is configured. */
+function engineerAccount(cfg: FleetConfig): string | undefined {
+  for (const [name, a] of cfg.accounts) if (a.engineer === true) return name;
+  return undefined;
+}
+
 export function wireFleetd(d: WireDeps): Fleetd {
   const { args, paths: p } = d;
   const clock = d.clock ?? realClock;
@@ -196,11 +221,28 @@ export function wireFleetd(d: WireDeps): Fleetd {
   let merge!: Merge;
   let server: SocketServer | undefined;
   let scheduler: Scheduler | undefined;
+  let meter!: AnthropicMeter;
+  let downs!: AnthropicDowns;
+  let claude!: ClaudeBackend;
+  let claudeVersion: ClaudeVersionCheck | undefined;
+  let expiry: { stop(): void } | undefined;
   const config = (): FleetConfig => source.current();
   const kick = (): void => { scheduler?.kick(); };
   /** The engine's handle for everything outside the scheduler: a tick follows each event. */
   const events = { handle: async (ev: EngineEvent): Promise<void> => { try { await engine.handle(ev); } finally { kick(); } } };
-  const live = (): AttemptHandle[] => [...esaBackend.live(), ...(scripted?.live() ?? [])];
+  // The ClaudeBackend's live() read at each call (a test replaces it on the instance once the scheduler starts).
+  const live = (): AttemptHandle[] => [...esaBackend.live(), ...(scripted?.live() ?? []), ...(claude?.live() ?? [])];
+  /** G442 then G439: why the account's Anthropic launches wait (the version refusal first), or undefined. */
+  const anthropicDown = (account: string): string | undefined => {
+    if (claudeVersion !== undefined && !claudeVersion.ok) return `Anthropic launches are refused: ${claudeVersion.reason}`;
+    return downs.reason(account);
+  };
+  const reportDown = (account: string, why: AnthropicDown): void => { downs.report(account, why); };
+  /** A token file present but refused by 4f's file checks (link, type, owner, mode): its reason, else undefined. */
+  const tokenRefused = (account: string): string | undefined => {
+    const r = tokenStatus(p, account, config().policy, clock.now(), { uid: fleetUid }).refused;
+    return r === undefined ? undefined : `the token file for ${account} is refused (${r}): fix it or run \`fleet token set ${account}\``;
+  };
 
   add({
     name: 'config',
@@ -265,9 +307,17 @@ export function wireFleetd(d: WireDeps): Fleetd {
         },
       });
       parts.ports = ports;
+      downs = new AnthropicDowns({
+        clock, config, issues,
+        tokenSetAt: (a) => tokenStatus(p, a, config().policy, clock.now(), { uid: fleetUid }).setAt,
+      });
+      parts.downs = downs;
+      // G468: a usage fact is the API answering for the account, so an api down clears and its backoff resets.
+      meter = new AnthropicMeter({ store, config, clock, onUsage: (a) => downs.up(a) });
+      parts.meter = meter;
       // The gate starts after the engine (it holds the engine); an attempt cannot end before both exist.
       engine = new TemplateEngine({
-        store, config, ports, clock, steering: () => false,
+        store, config, ports, clock, steering: (a) => meter.steering(a),   // G438
         onAttemptEnded: (a) => attemptEnded(a),
       });
       parts.engine = engine;
@@ -333,7 +383,22 @@ export function wireFleetd(d: WireDeps): Fleetd {
   });
   add({
     name: 'backends',
-    start: () => {
+    start: async () => {
+      const claudeBin = realpathOr(args.claudeBin ?? path.join(os.homedir(), '.local', 'bin', 'claude'));
+      claudeVersion = await checkClaudeVersion(claudeBin);
+      parts.claudeVersion = claudeVersion;
+      if (!claudeVersion.ok) {
+        log('error', 'claude version check refused: Anthropic launches are refused', { claudeBin, reason: claudeVersion.reason });
+        const engineer = engineerAccount(config());
+        if (engineer !== undefined) {
+          issues.raiseIssue({
+            account: engineer, kind: 'claude-version', standalone_key: VERSION_ISSUE_KEY,
+            title: 'the claude binary fleetd runs is refused', text: `${claudeVersion.reason}. Anthropic launches wait until fleetd restarts with a good --claude-bin (G442).`,
+          });
+        }
+      } else if (!claudeVersion.measured) {
+        log('warn', `claude ${claudeVersion.version} is not ${MEASURED_CLAUDE_VERSION}: re-check DESIGN §13`, { claudeBin, version: claudeVersion.version });
+      }
       esaBackend = new EsaBackend({
         esa, leases, gate, engine: events, store, monitor, config, paths: p, clock,
         // 6b's ResyncWatcher reads worker events once it is wired (G422); nothing else consumes them yet.
@@ -345,6 +410,17 @@ export function wireFleetd(d: WireDeps): Fleetd {
         scripted = new ScriptedBackend({ configDir: p.configDir, dev: true, gate, engine: events, store, config, clock });
         parts.scripted = scripted;
       }
+      const spawn = d.claudeSpawn !== undefined ? { spawn: d.claudeSpawn } : {};
+      claude = new ClaudeBackend({
+        gate, engine: events, store, config, paths: p, clock, egress, meter,
+        emit: () => {},   // as EsaBackend's: nothing consumes worker events yet (G422)
+        treeHash: (root) => snapshots.treeHash(root),
+        claudeBin, modDir: args.modDir ?? MOD_DIR, down: reportDown, ...spawn,
+      });
+      parts.claude = claude;
+      // 4i's haiku(), bound for step 3 (nothing in step 2 calls it).
+      parts.haikuDeps = { paths: p, config, clock, egress, meter, claudeBin, down: reportDown, ...spawn };
+      expiry = startTokenExpiryChecks({ paths: p, config, clock, issues, uid: fleetUid });
       // The engine's stop and answers: a cancelled or superseded task's handoff is never read, so its job stops
       // with the session-file handoff, never a model turn (as the loop's stale stop, G294).
       ports.set({
@@ -354,7 +430,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
         }),
       });
     },
-    stop: () => {},
+    stop: () => { expiry?.stop(); expiry = undefined; },
   });
   add({
     name: 'runners',
@@ -510,6 +586,13 @@ export function wireFleetd(d: WireDeps): Fleetd {
         ...parcelCalls(parcelDeps), parcelImportCall(parcelDeps),
         resultCall({ store, config, paths: p }), guideCall({ store, config }), gcCall({ store, config, cleanup }),
         pauseCall({ config, scheduler: sched }), resumeCall({ config, scheduler: sched }), stopCall({ config, scheduler: sched }),
+        tokenCall({
+          config,
+          tokenStatus: (a) => {
+            const down = anthropicDown(a);
+            return tokenStatus(p, a, config().policy, clock.now(), { uid: fleetUid, ...(down !== undefined ? { down } : {}) });
+          },
+        }),
       ];
       server = new SocketServer({
         store, config: source, clock, peerCred, fleetUid, dev: args.dev, calls,
@@ -547,6 +630,11 @@ export function wireFleetd(d: WireDeps): Fleetd {
         && leases.waiting(model) === null && store.endpoints.openSwaps('llama-router').length === 0;
       const stops = esaBackend.live().map((h) => stopAttempt({ store, resident }, h)
         .catch((e: unknown) => log('error', 'shutdown: stopping a job failed', { attempt: h.attemptId, err: errText(e) })));
+      // G444: an Anthropic agent dies with fleetd: the file handoff (no model turn), its row left running (§11a).
+      for (const h of claude?.live() ?? []) {
+        stops.push(stopAttempt({ store, resident: () => false }, h)
+          .catch((e: unknown) => log('error', 'shutdown: stopping an Anthropic agent failed', { attempt: h.attemptId, err: errText(e) })));
+      }
       await bounded('the live jobs\' stops', Promise.allSettled(stops), JOB_STOP_BOUND_MS);
     },
   });
@@ -555,6 +643,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
     start: async () => {
       scheduler = new Scheduler({
         store, engine, monitor, leases, esa: esaBackend, ...(scripted !== undefined ? { scripted } : {}),
+        claude, meter, anthropicDown, reportDown, tokenRefused,
         scripts: parts.scripts!, launchSpec: parts.launchSpec!, config, paths: p, clock, dev: args.dev,
       });
       parts.scheduler = scheduler;

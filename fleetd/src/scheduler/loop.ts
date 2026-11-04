@@ -6,8 +6,7 @@
 // One tick: promote; the steering choices (prepareClaim, so the plan groups a task under its chosen type's model);
 // a refresh of the router view when there is a launch decision to make (ready local work or a held attempt), else
 // the last view; 8a's plan(); its holds, releases and launches; its wait messages as issues; the open swaps'
-// held/waiting attempts; then what the plan never sees: the Anthropic-typed launches (ScriptedBackend, dev only) and
-// the script acts. Ticks never overlap; any kick during a tick makes exactly one more. A 'change' the tick's own
+// held/waiting attempts; then what the plan never sees: the Anthropic-typed launches and the script acts. Ticks never overlap; any kick during a tick makes exactly one more. A 'change' the tick's own
 // refresh emits is not a kick (G382).
 //
 // A launch: claim → the attempts row (a replacement reuses its running row and handoff: 5a's replacementFor) →
@@ -23,12 +22,22 @@
 // (stop() answers at once and cannot wait for a refresh, G411). A judge-performed task runs only as an Anthropic
 // agent: an ESA-backed `judge` type leaves it ready with the reason.
 //
+// An Anthropic launch (4k; rules B1–B4 in test/scheduler/loop-anthropic.test.ts): the pipeline's account has a token
+// (ClaudeBackend.hasToken, asked at each tick) → its down reason (G439, and a refused `claude` version, G442) waits
+// the task → meter.canStart, asked once per launch it would start (G460: its ok counts a start) → ClaudeBackend; no
+// token and --dev with a ScriptedBackend → that; else the task waits with the reason naming `fleet token set` (G440).
+// A launch refused for its token ('no-token', 'token-file') is an outage; 'token-file' also puts the account down
+// auth-style (G468). A canStart refusal with no clear time raises the engineer's `anthropic-cap:<account>` once,
+// resolved when canStart says ok again (G460); an account with no Anthropic config raises none. A type declaring MCP
+// servers waits `ready` with G457's reason and the engineer's `anthropic-mcp:<type>` once, before the down state,
+// canStart and the claim. A token file that is present but refused waits with its refusal (no ScriptedBackend).
+//
 // What this loop keeps is in memory (holds sent, when a hold was first seen, the last wait message per pipeline, the
 // last known maxParallel per model): a restart forgets it, and start() rebuilds the work itself (S: G59, G386).
 // close() waits for the tick in flight and the hold, release and stop calls it started, never for a script act: an act
 // that settles after close delivers nothing, and the next start() runs it again (G386).
 
-import type { AnthropicDown } from '../anthropic/backend.ts';
+import { ClaudeLaunchError, mcpRefusal, type AnthropicDown } from '../anthropic/backend.ts';
 import type { AgentBackend, AttemptHandle, LaunchSpec } from '../backends/types.ts';
 import type { AgentType, Backend, FleetConfig } from '../config/types.ts';
 import type { Paths } from '../daemon/paths.ts';
@@ -52,8 +61,9 @@ import { p95RequestMs, waitIssue } from './wait-messages.ts';
 /** The timer's floor tick: work that no event announces (a timer-only change) waits at most this long. */
 export const SCHEDULER_TICK_MS = 5_000;
 
-/** G54: an Anthropic-typed task's state_reason while no backend can run it. */
-export const ANTHROPIC_NOT_BUILT = 'Anthropic agents are not built yet';
+/** G440: an Anthropic-typed task's state_reason while its account has no token (and no --dev ScriptedBackend). */
+export const noTokenReason = (account: AccountName): string =>
+  `no Anthropic token for account ${account}: run \`fleet token set ${account}\``;
 
 /** A judge-performed task's state_reason when config's type `judge` is a local (profile) type. */
 export const JUDGE_NOT_ANTHROPIC = 'the agent type judge has a profile; a judge runs only as an Anthropic agent';
@@ -82,14 +92,19 @@ export interface SchedulerDeps {
   esa: AgentBackend;
   /** 9b's ScriptedBackend, given only under --dev (G54). */
   scripted?: AgentBackend;
-  /** 4k STUB (test/scheduler/loop-anthropic.test.ts): ClaudeBackend, for an account with a usable token. */
+  /** 4k (test/scheduler/loop-anthropic.test.ts): ClaudeBackend, for an account with a usable token. Its launch is
+   *  read at each call (never bound here). */
   claude?: AgentBackend & { hasToken(account: AccountName): boolean };
-  /** 4k STUB: 4g's meter; canStart once per Claude launch, its refusal the task's state_reason (G438, G460). */
+  /** 4k: 4g's meter; canStart once per Claude launch, its refusal the task's state_reason (G438, G460). */
   meter?: { canStart(account: AccountName): { ok: true } | { ok: false; reason: string; until?: number } };
-  /** 4k STUB: G439's down reason for the account (AnthropicDowns.reason), undefined while its launches may go. */
+  /** 4k: G439's down reason for the account (AnthropicDowns.reason, and G442's version refusal first), undefined
+   *  while its launches may go. */
   anthropicDown?: (account: AccountName) => string | undefined;
-  /** 4k STUB: puts the account down (AnthropicDowns.report): a launch refused for its token file ('token-file'). */
+  /** 4k: puts the account down (AnthropicDowns.report): a launch refused for its token file ('token-file'). */
   reportDown?: (account: AccountName, why: AnthropicDown) => void;
+  /** 4k: why the account's token file is present but refused (tokenStatus().refused: link, type, owner, mode),
+   *  undefined when it is usable or absent. Asked only when hasToken says no. */
+  tokenRefused?: (account: AccountName) => string | undefined;
   /** 9b: test (6c TestRun), integrate (6c), land, merge (6d), by script name. */
   scripts: Record<string, ScriptAct>;
   /** 9b: 2b's worktree, 7a's exchange dir, the first turn (and the card bootstrap before a card root's first attempt). */
@@ -525,24 +540,128 @@ export class Scheduler {
     await this.#launch({ task: t, type, pipeline, endpoint: LOCAL, model, backend: this.#d.esa, local: true });
   }
 
-  /** A: through ScriptedBackend under --dev, outside the plan; never while stopped (G383); else left ready (G54). */
+  /** A, B1: ClaudeBackend for an account with a token, else ScriptedBackend under --dev, else the no-token reason;
+   *  outside the plan; never while stopped (G383). */
   async #launchAnthropic(work: Work['anthropic']): Promise<void> {
-    const backend = this.#d.dev ? this.#d.scripted : undefined;
+    const { claude, store } = this.#d;
+    const scripted = this.#d.dev ? this.#d.scripted : undefined;
     const launches: Promise<void>[] = [];
     for (const { task, type } of work) {
-      if (backend === undefined) {
-        this.#reason(task, ANTHROPIC_NOT_BUILT);
-        continue;
-      }
-      if (this.#state === 'stopped') continue;
-      const pipeline = this.#d.store.pipelines.get(task.root);
+      let refused: string | undefined;
+      const pipeline = store.pipelines.get(task.root);
       if (type.model === undefined || pipeline === undefined) {
         log('error', 'scheduler: an Anthropic-typed task has no model or no pipeline; skipped', { task: task.id, type: type.name });
+        continue;
+      }
+      const account = pipeline.account;
+      let backend: AgentBackend;
+      if (claude !== undefined && this.#hasToken(claude, account)) {
+        if (Array.isArray(type.mcp) && type.mcp.length > 0) {
+          // G457: ClaudeBackend refuses it at every launch; it waits here instead, using no attempt.
+          const why = mcpRefusal(type.name);
+          this.#reason(task, why);
+          this.#issueOnce(`anthropic-mcp:${type.name}`, 'anthropic-mcp', `agent type ${type.name} cannot run: it declares MCP servers`,
+            `${why}. Its tasks wait \`ready\` until the type drops \`mcp\` or fleetd writes MCP config.`);
+          continue;
+        }
+        const down = this.#down(account);
+        if (down !== undefined) {
+          this.#reason(task, down);
+          continue;
+        }
+        if (this.#state === 'stopped') continue;
+        const can = this.#canStart(account);
+        if (!can.ok) {
+          this.#reason(task, can.reason);
+          continue;
+        }
+        backend = claude;
+      } else if (claude !== undefined && (refused = this.#tokenRefused(account)) !== undefined) {
+        this.#reason(task, refused);   // a present file fleetd will not use: fixed by the person, never scripted
+        continue;
+      } else if (scripted !== undefined) {
+        if (this.#state === 'stopped') continue;
+        backend = scripted;
+      } else {
+        this.#reason(task, noTokenReason(account));
         continue;
       }
       launches.push(this.#launch({ task, type, pipeline, endpoint: ANTHROPIC, model: type.model, backend, local: false }));
     }
     await Promise.all(launches);
+  }
+
+  #hasToken(claude: NonNullable<SchedulerDeps['claude']>, account: AccountName): boolean {
+    try {
+      return claude.hasToken(account);
+    } catch (err) {
+      log('error', 'scheduler: checking an account\'s token failed', { account, err: errText(err) });
+      return false;
+    }
+  }
+
+  #tokenRefused(account: AccountName): string | undefined {
+    try {
+      return this.#d.tokenRefused?.(account);
+    } catch (err) {
+      log('error', 'scheduler: checking an account\'s token file failed', { account, err: errText(err) });
+      return undefined;
+    }
+  }
+
+  #down(account: AccountName): string | undefined {
+    try {
+      return this.#d.anthropicDown?.(account);
+    } catch (err) {
+      log('error', 'scheduler: reading an account\'s down state failed; its launches wait', { account, err: errText(err) });
+      return `Anthropic account ${account}: its down state could not be read`;
+    }
+  }
+
+  /** G460: canStart once for a launch it would start; a refusal with no clear time is the engineer's cap issue (B4). */
+  #canStart(account: AccountName): { ok: true } | { ok: false; reason: string } {
+    const meter = this.#d.meter;
+    if (meter === undefined) return { ok: true };
+    let can: ReturnType<NonNullable<SchedulerDeps['meter']>['canStart']>;
+    try {
+      can = meter.canStart(account);
+    } catch (err) {
+      log('error', 'scheduler: the meter\'s canStart failed; the launch waits', { account, err: errText(err) });
+      return { ok: false, reason: `Anthropic account ${account}: its usage could not be read` };
+    }
+    try {
+      // An account with no Anthropic config is refused by the meter (fail closed): a config fix, not a cap.
+      const configured = this.#d.config().accounts.get(account)?.anthropic != null;
+      if (!can.ok && can.until === undefined && configured) this.#capIssue(account, can.reason);
+      else if (can.ok) this.#capCleared(account);
+    } catch (err) {
+      log('error', 'scheduler: the hard-cap issue could not be updated', { account, err: errText(err) });
+    }
+    return can;
+  }
+
+  #capIssue(account: AccountName, reason: string): void {
+    this.#issueOnce(capKey(account), 'anthropic-cap', `Anthropic account ${account} is at a hard cap with no clear time`,
+      `${reason}. No new Anthropic agent starts for ${account} until a later rate event or a restart of fleetd (G460).`);
+  }
+
+  /** The engineer's issue under `key`, unless one is open already (raised once, not at every tick). */
+  #issueOnce(key: string, kind: string, title: string, text: string): void {
+    try {
+      const engineer = engineerOf(this.#d.config());
+      if (engineer === undefined) return;
+      if (this.#d.store.issues.open(engineer).some((i) => i.standalone_key === key)) return;
+      this.#d.store.issues.raise({ account: engineer, kind, standalone_key: key, title, text });
+    } catch (err) {
+      log('error', 'scheduler: raising an engineer issue failed', { key, err: errText(err) });
+    }
+  }
+
+  #capCleared(account: AccountName): void {
+    const engineer = engineerOf(this.#d.config());
+    if (engineer === undefined) return;
+    const key = capKey(account);
+    for (const i of this.#d.store.issues.open(engineer)) if (i.standalone_key === key) this.#d.store.issues.resolve(i.id);
   }
 
   /** L1–L3. Never rejects. */
@@ -587,7 +706,16 @@ export class Scheduler {
       handle = await l.backend.launch(spec);
     } catch (err) {
       // L2: no kick here; the failure's requeue waits for the next event or the timer.
-      const outage = err instanceof EsaLaunchError && (err.class === 'router' || err.class === 'auth');
+      const tokenRefused = err instanceof ClaudeLaunchError && (err.code === 'no-token' || err.code === 'token-file');
+      const outage = tokenRefused || (err instanceof EsaLaunchError && (err.class === 'router' || err.class === 'auth'));
+      if (err instanceof ClaudeLaunchError && err.code === 'token-file') {
+        // B2 (G468): a present file with bad content: the account down auth-style until the file changes, no relaunch.
+        try {
+          this.#d.reportDown?.(err.account, { kind: 'auth', reason: err.message });
+        } catch (e) {
+          log('error', 'scheduler: putting an account down failed', { account: err.account, err: errText(e) });
+        }
+      }
       log(outage ? 'warn' : 'error', outage ? 'scheduler: the launch met an outage; no attempt used' : 'scheduler: the launch failed; the attempt fails (harness)',
         { task: id, attempt: attemptId, err: errText(err) });
       await this.#deliver(outage ? { kind: 'outage', task: id } : { kind: 'attempt-failed', task: id, failure: 'harness' }, 'ending a failed launch');
@@ -801,6 +929,14 @@ export class Scheduler {
       log('error', 'scheduler: writing a task\'s state_reason failed', { task: t.id, err: errText(err) });
     }
   }
+}
+
+const capKey = (account: AccountName): string => `anthropic-cap:${account}`;
+
+/** The engineer account (who gets the hard-cap issue), if one is configured. */
+function engineerOf(cfg: FleetConfig): AccountName | undefined {
+  for (const [name, a] of cfg.accounts) if (a.engineer === true) return name;
+  return undefined;
 }
 
 function accountsOf(cfg: FleetConfig): Record<AccountName, WaitClass> {

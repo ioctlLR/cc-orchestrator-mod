@@ -41,7 +41,7 @@
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { ClaudeLaunchError } from '../../src/anthropic/backend.ts';
+import { ClaudeLaunchError, mcpRefusal } from '../../src/anthropic/backend.ts';
 import * as loopModule from '../../src/scheduler/loop.ts';
 import { JUDGE_ONLY, closeRigs, direct, model, IMPLEMENT, pipelineOf, runningRow, setup, task, tick, typeOf, type Rig } from './loop-rig.ts';
 
@@ -289,5 +289,26 @@ describe('B4: a hard cap with no clear time (G460)', () => {
     assert.equal(task(r, hers).state, 'running');
     assert.equal(r.store.issues.open('owner').filter((i) => i.standalone_key === 'anthropic-cap:second').length, 0,
       'resolved once the cap cleared');
+  });
+});
+
+describe('B5: a type declaring MCP servers (G457, 4k implementation review)', () => {
+  it('waits ready with G457\'s reason before the down state, canStart and the claim; one engineer issue; no relaunch', async () => {
+    const r = setup({ claude: { tokens: ['owner'] } });
+    r.cfg.agents.get('fact-gatherer')!.mcp = ['search:query'];   // this rig's own loaded config
+    r.downs.set('owner', 'Anthropic account owner is down: unreachable');   // ranked after the MCP check
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    await tick(r);
+    await tick(r);
+    await tick(r);
+    assertWaiting(r, fg, mcpRefusal('fact-gatherer'));
+    assert.equal(task(r, fg).failed_attempts, 0, 'no attempt used');
+    assert.equal(r.claude!.specs.length, 0, 'never launched');
+    assert.deepEqual(r.meter.calls, [], 'canStart not asked');
+    const issues = r.store.issues.open('owner').filter((i) => i.standalone_key === 'anthropic-mcp:fact-gatherer');
+    assert.equal(issues.length, 1, 'one issue on the engineer');
+    const events = r.store.db.prepare('SELECT COUNT(*) AS n FROM issue_events WHERE issue = ?').get(issues[0]!.id) as { n: number };
+    assert.equal(Number(events.n), 1, 'raised once, not once per tick');
   });
 });
