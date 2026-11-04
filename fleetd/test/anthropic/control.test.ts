@@ -1182,3 +1182,88 @@ describe('e2e on the fake claude', () => {
     assert.equal(L.report().hookCalls[0]!.decision, 'allow');
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Added at the 4e implementation review (2026-11-04): interrupt before initialize, the duplicate id fails closed,
+// denyPending (G444's stop), a bad delay() value logged once.
+describe('review fixes', () => {
+  test('interrupt() before initialize() rejects and writes nothing; initialize stays the first frame', async () => {
+    const w = world();
+    await assert.rejects(w.host.interrupt());
+    await flush();
+    assert.equal(w.out.lines.length, 0);
+    void w.host.initialize().catch(() => {});
+    await flush();
+    assert.equal(w.out.lines[0]!.request.subtype, 'initialize');
+    assert.equal(w.out.lines.length, 1);
+  });
+
+  test('a duplicate request id fails closed: the original verdict, even an allow, is written as a deny', async () => {
+    for (const when of ['before', 'after'] as const) {
+      const w = world({ delay: 100 });
+      await w.ready();
+      w.host.onControl(hookFrame('dup'));
+      await flush();
+      if (when === 'after') { w.calls[0]!.d.resolve(ALLOW); await w.settle(10); }   // allow waiting on its delay
+      w.host.onControl(hookFrame('dup', { tool: 'Bash', input: { command: 'ls' } }));
+      if (when === 'before') w.calls[0]!.d.resolve(ALLOW);
+      await w.settle(1000);
+      assert.equal(w.calls.length, 1);
+      const mine = w.answers().filter((f) => f.response.request_id === 'dup');
+      assert.equal(mine.length, 2, when);
+      assert.ok(mine.every((f) => decisionOf(f) === 'deny'), `${when}: never an allow for a duplicated id`);
+      assert.deepEqual(w.host.pending(), []);
+    }
+  });
+
+  test('denyPending denies parked, delayed and held calls once each, at once; no allow follows; the host stays open', async () => {
+    const w = world({ delay: 500 });
+    await w.ready();
+    w.host.onControl(hookFrame('parked'));
+    w.host.onControl(hookFrame('delayed'));
+    w.host.onControl(hookFrame('held'));
+    await flush();
+    w.calls[1]!.d.resolve(ALLOW);
+    await w.settle(10);
+    w.host.hold();
+    w.calls[2]!.d.resolve(ALLOW);
+    await w.settle(600);                       // 'held' is due and held; 'delayed' too
+    assert.equal(w.answers().length, 0);
+    w.host.denyPending(`stopping ${FAKE_TOKEN}`);
+    assert.deepEqual(w.answers().map((f) => [f.response.request_id, decisionOf(f)]),
+      [['parked', 'deny'], ['delayed', 'deny'], ['held', 'deny']], 'at once, though held');
+    assert.ok(w.answers().every((f) => !String(reasonOf(f)).includes(FAKE_TOKEN)), 'the reason is redacted');
+    assert.deepEqual(w.host.pending(), []);
+    assert.ok(w.calls.every((r) => r.signal.aborted));
+    assert.match(w.logText(), /claude\.stop/);
+    w.calls[0]!.d.resolve(ALLOW);
+    w.host.release();
+    await w.settle(1000);
+    assert.equal(w.answers().length, 3, 'nothing more for the denied calls');
+    assert.ok(w.answers().every((f) => decisionOf(f) === 'deny'));
+    // later callbacks still reach onHook and are answered
+    w.host.onControl(hookFrame('later'));
+    await flush();
+    assert.equal(w.calls.length, 4);
+    w.calls[3]!.d.resolve(ALLOW);
+    await w.settle(500);
+    assert.deepEqual(w.answers().slice(3).map((f) => [f.response.request_id, decisionOf(f)]), [['later', 'allow']]);
+  });
+
+  test('a NaN, negative or non-number delay() means no delay and is logged once', async () => {
+    const w = world();
+    await w.ready();
+    let i = 0;
+    const bad: unknown[] = [Number.NaN, -5, 'soon'];
+    for (const v of bad) {
+      w.setDelay(v as number);
+      w.host.onControl(hookFrame(`d${i}`));
+      await flush();
+      w.calls[i]!.d.resolve(ALLOW);
+      await w.settle();
+      i++;
+    }
+    assert.deepEqual(w.answers().map((f) => decisionOf(f)), ['allow', 'allow', 'allow']);
+    assert.equal(w.logs.filter((l) => /delay\(\)/.test(l.msg)).length, 1);
+  });
+});
