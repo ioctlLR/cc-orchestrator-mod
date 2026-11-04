@@ -25,6 +25,11 @@
 // 10a (DESIGN §6 Prose and guards): tool_calls.rule holds an evaluator deny's rule, a held call's ask rule however it
 // settles (an approval beside verdict 'allow'), the gate's own gate.* ids, and null for an allow with no ask.
 //
+// 4d (G61, G433): on 'claude' the mod's tools arrive as `mcp__fleet__<name>`; check maps the name once (fleetToolName)
+// and every reader after it (the evaluator, RESULT_TOOLS, CHECK_ONLY, stopping, the tree, the row) sees the bare
+// name. An `mcp__fleet__` name outside the closed claude set is denied `fleet.unknown-tool` under the name as issued.
+// Nothing is stripped on 'esa'.
+//
 // The streak lives in memory per attempts row; whoever ends an attempt calls attemptEnded(attempt)
 // to drop it. The gate starts no timers (sweep is driven by the daemon) and never writes tasks.state.
 
@@ -38,6 +43,7 @@ import type { TaskRow } from '../store/tasks.ts';
 import type { Clock } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import type { CitationValidator, TreeView } from './citations.ts';
+import { fleetToolName } from './classify.ts';
 import { evaluate, type Approvals, type CallContext, type RuleId, type ToolCall } from './evaluate.ts';
 
 export interface AttemptRef {
@@ -201,7 +207,15 @@ export class PolicyGate {
   // -------------------------------------------------------------------------------------
   // check's parts.
 
-  #check(ref: AttemptRef, call: ToolCall, signal: AbortSignal, callId: string | undefined): Promise<CheckResult> {
+  #check(ref: AttemptRef, issued: ToolCall, signal: AbortSignal, callId: string | undefined): Promise<CheckResult> {
+    // G61, G433 (4d): map the name once; everything below reads the bare name. An unknown `mcp__fleet__` name on
+    // 'claude' has none: denied and recorded as issued, before the evaluator (so never an ask), stopping or not.
+    const bare = fleetToolName(issued.tool, ref.ctx.backend);
+    if (bare === null) {
+      return Promise.resolve(this.#record(ref, issued, callId,
+        { allow: false, rule: 'fleet.unknown-tool', reason: `${issued.tool} is not one of fleetd's tools` }));
+    }
+    const call: ToolCall = bare === issued.tool ? issued : { ...issued, tool: bare };
     if (this.#ownHandoffWrite(ref, call)) return Promise.resolve(this.#record(ref, call, callId, { allow: true }));
     const ctx: CallContext = { ...ref.ctx, stopping: ref.ctx.stopping || this.#tripped(ref.attempt) };
     const v = evaluate(call, ctx, this.#approvals(ref));

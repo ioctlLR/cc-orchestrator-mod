@@ -54,13 +54,19 @@ function mcpOf(tool: string): { server: string; tool: string } | undefined {
 export const GIT_TOOLS: ReadonlySet<string> = new Set(['fleet_git_log', 'fleet_git_diff', 'fleet_git_show', 'fleet_git_status']);
 const CLAUDE_FLEET = new Set(['fleet_handoff', 'fleet_verdict', 'fleet_answer', 'fleet_escalate', ...GIT_TOOLS]);
 const ESA_FLEET = new Set(['fleet_handoff', 'fleet_escalate']);
+/** The agent role's tools as the mod lists them (DESIGN §10): `mcp__fleet__<name>`. */
+const FLEET_PREFIX = 'mcp__fleet__';
+/** The closed claude set reachable under the prefix: the fleet tools and fleet_ask. */
+const CLAUDE_PREFIXED = new Set([...CLAUDE_FLEET, 'fleet_ask']);
 /**
  * G61, G433 (STEP-2-PLAN 4d): the name the policy reads. On 'claude', `mcp__fleet__<x>` with <x> in the closed
  * claude fleet set is <x>; any other `mcp__fleet__<x>` is null (the gate denies it `fleet.unknown-tool`); every
- * other name, and every name on 'esa', is returned unchanged. STUB: 4d's test-writer; the implementer replaces it.
+ * other name, and every name on 'esa', is returned unchanged. The prefix is removed once, exactly, case-sensitively.
  */
-export function fleetToolName(_tool: string, _backend: Backend): string | null {
-	throw new Error('not implemented');
+export function fleetToolName(tool: string, backend: Backend): string | null {
+	if (backend !== 'claude' || !tool.startsWith(FLEET_PREFIX)) return tool;
+	const bare = tool.slice(FLEET_PREFIX.length);
+	return CLAUDE_PREFIXED.has(bare) ? bare : null;
 }
 
 export function classify(call: ToolCall, backend: Backend): Classified {
@@ -73,7 +79,10 @@ export function classify(call: ToolCall, backend: Backend): Classified {
 }
 
 function classifyOrThrow(call: ToolCall, backend: Backend): Classified {
-	const { tool, input } = call;
+	const { input } = call;
+	const tool = fleetToolName(call.tool, backend);
+	// An unknown `mcp__fleet__` name on 'claude': never 'mcp' (a type's mcp list cannot make it an ask), never a built-in.
+	if (tool === null) return { kind: 'other' };
 	const mcp = mcpOf(tool);
 	if (mcp) return { kind: 'mcp', ...mcp };
 	if (tool === 'fleet_ask' && backend === 'claude') return { kind: 'ask' };

@@ -26,7 +26,7 @@ import { basename, join, relative } from 'node:path';
 import type { AgentType, Backend } from '../config/types.ts';
 import type { TaskId } from '../domain.ts';
 import { splitBash } from './bash.ts';
-import { GIT_TOOLS, classify, type Classified } from './classify.ts';
+import { GIT_TOOLS, classify, fleetToolName, type Classified } from './classify.ts';
 import { inputKeyOf, scopeKeyOf, segmentKey } from './keys.ts';
 import { matchExecutableConfig, staticPrefix } from './paths.ts';
 
@@ -68,6 +68,7 @@ export const RULES = Object.freeze([
   'bash.read-only-diagnostics', 'git.denied', 'git.global-option', 'ask.mcp', 'ask.grey-tool', 'ask.home-bind',
   'ask.executable-config', 'ask.bash-unparsable', 'ask.bash-grey', 'gate.check-only', 'gate.citations',
   'gate.internal', 'gate.aborted', 'esa.withdrawn', 'esa.stale', 'esa.citations', 'esa.internal',
+  'fleet.unknown-tool', 'claude.unknown-callback', 'claude.outcome-recorded', 'claude.stop', 'claude.internal',
 ] as const);
 export type RuleId = (typeof RULES)[number];
 export type Verdict =
@@ -101,7 +102,11 @@ const isDeny = (o: Outcome): o is Deny => !Array.isArray(o);
 const notAmong = (tool: string): Deny => deny('tool.not-among', `${tool} is not among this type's tools`);
 const inside = (p: string, root: string): boolean => p === root || p.startsWith(root + '/');
 
-export function evaluate(call: ToolCall, ctx: CallContext, approvals: Approvals): Verdict {
+export function evaluate(issued: ToolCall, ctx: CallContext, approvals: Approvals): Verdict {
+  // G61, G433 (4d): every rule below reads the bare name. An unknown `mcp__fleet__` name on 'claude' has none: denied.
+  const bare = fleetToolName(issued.tool, ctx.backend);
+  if (bare === null) return { v: 'deny', rule: 'fleet.unknown-tool', reason: `${issued.tool} is not one of fleetd's tools` };
+  const call: ToolCall = bare === issued.tool ? issued : { ...issued, tool: bare };
   if (ctx.stopping && call.tool !== 'fleet_handoff') return { v: 'deny', rule: 'stop.handoff-only', reason: STOP_REASON };
   const cls = classify(call, ctx.backend);
   const out = outcomeOf(call, cls, ctx);

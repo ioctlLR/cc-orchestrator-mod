@@ -64,7 +64,7 @@
 //     denies; ask.home-bind, ask.executable-config and ask.bash-unparsable cannot convert, since a read-only type's
 //     file writes and unparsable commands are denied earlier (write.read-only, bash.unparsable).
 //   - needs-human carries the rule of the first ungranted ask, the one its scopeKey names.
-//   - Completeness: the table fires every id of RULES but gate.* (fired in gate.test.ts) and esa.* (esa/backend.test.ts), and every verdict of this
+//   - Completeness: the table fires every id of RULES but gate.* (fired in gate.test.ts), esa.* (esa/backend.test.ts), fleet.* and claude.* (gate-claude-names.test.ts, item 4), and every verdict of this
 //     file and paths.test.ts passes ctx.ts's assertLabelled (P10).
 
 import { describe, it } from 'node:test';
@@ -530,6 +530,31 @@ describe('stopping (§4 Loop detection)', () => {
   }
 });
 
+describe('4d: a prefixed claude name is evaluated as its bare name (G61, G433)', () => {
+  it('diag (claude, no git) mcp__fleet__fleet_git_log → deny tool.not-among, as the bare name', () => {
+    const r = expectV(diag, 'mcp__fleet__fleet_git_log', { args: [] }, 'deny');
+    assert.equal(ruleOf(r), 'tool.not-among');
+    assert.match(reasonOf(r), /^fleet_git_log is not among/);
+    assert.equal(ruleOf(expectV(diag, 'fleet_git_log', { args: [] }, 'deny')), 'tool.not-among');
+  });
+  it('judge (claude, git) mcp__fleet__fleet_git_log → allow', () => void expectV(judge, 'mcp__fleet__fleet_git_log', { args: [] }, 'allow'));
+  it('stopping: judge mcp__fleet__fleet_handoff → allow', () =>
+    void expectV(judge, 'mcp__fleet__fleet_handoff', { summary: 's', citations: [] }, 'allow', { stopping: true }));
+  it('stopping: judge mcp__fleet__fleet_verdict → deny stop.handoff-only', () =>
+    assert.equal(ruleOf(expectV(judge, 'mcp__fleet__fleet_verdict', {}, 'deny', { stopping: true })), 'stop.handoff-only'));
+  for (const name of ['fleet_bogus', 'Read', 'mcp__fleet__fleet_verdict']) {
+    it(`judge mcp__fleet__${name} → deny fleet.unknown-tool, stopping or not`, () => {
+      assert.equal(ruleOf(expectV(judge, `mcp__fleet__${name}`, { file_path: 'src/a.ts' }, 'deny')), 'fleet.unknown-tool');
+      assert.equal(ruleOf(expectV(judge, `mcp__fleet__${name}`, { file_path: 'src/a.ts' }, 'deny', { stopping: true })), 'fleet.unknown-tool');
+    });
+  }
+  it('esa: implementer mcp__fleet__fleet_handoff is an MCP name → deny tool.not-among under the name as issued', () => {
+    const r = expectV(implementer, 'mcp__fleet__fleet_handoff', { summary: 's', citations: [] }, 'deny');
+    assert.equal(ruleOf(r), 'tool.not-among');
+    assert.match(reasonOf(r), /^mcp__fleet__fleet_handoff is not among/);
+  });
+});
+
 describe('approvals (§6 Approval scope, Replacement)', () => {
   const publish = call('bash', { command: 'npm publish' });
 
@@ -606,6 +631,8 @@ describe('rule ids (10a; DESIGN §6 Prose and guards)', () => {
     'git.global-option', 'ask.mcp', 'ask.grey-tool', 'ask.home-bind', 'ask.executable-config', 'ask.bash-unparsable', 'ask.bash-grey',
     'gate.check-only', 'gate.citations', 'gate.internal', 'gate.aborted',
     'esa.withdrawn', 'esa.stale', 'esa.citations', 'esa.internal',
+    // Item 4 (4d): fleet.unknown-tool fires at the gate's entry and in evaluate() (the 4d describe below); claude.* in the claude backend (4h).
+    'fleet.unknown-tool', 'claude.unknown-callback', 'claude.outcome-recorded', 'claude.stop', 'claude.internal',
   ];
   const whyOf = (command: string): string => {
     const r = splitBash(command);
@@ -684,9 +711,9 @@ describe('rule ids (10a; DESIGN §6 Prose and guards)', () => {
       assert.ok(id.length <= 32, id);
     }
   });
-  it('completeness: the table fires every id in RULES but gate.* and esa.* (fired in gate.test.ts and esa/backend.test.ts)', () => {
+  it('completeness: the table fires every id in RULES but gate.*, esa.*, fleet.* and claude.* (fired in gate.test.ts, gate-claude-names.test.ts, esa/backend.test.ts and the claude backend\'s tests)', () => {
     const fired = new Set(table.map((r) => r.rule));
-    assert.deepEqual(ruleIds().filter((id) => !/^(gate|esa)\./.test(id) && !fired.has(id)), [], 'an id with no row');
+    assert.deepEqual(ruleIds().filter((id) => !/^(gate|esa|fleet|claude)\./.test(id) && !fired.has(id)), [], 'an id with no row');
     assert.deepEqual([...fired].filter((id) => !ruleIds().includes(id)), [], 'a row with no id');
   });
   it('an id does not move with the call: other paths and commands, the same id', () => {
