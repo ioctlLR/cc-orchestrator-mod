@@ -157,6 +157,82 @@ function writePrompt(file: string, prompt: string): void {
   fs.writeFileSync(file, prompt, { flag: 'wx', mode: 0o600 });
 }
 
+// -------------------------------------------------------------------------------------
+// The parts buildLine and buildHaikuLine share (4i): the command, the env, the binds, the sandbox.
+
+/** §11a's `claude -p` command; `pluginDir` only on an attempt's line (G449: none on a Haiku call). `settings`
+ *  follows `attribution` and `totalTokensReminder` in the `--settings` object. */
+function lineCommand(o: {
+  claudeBin: string; model: string; promptFile: string; tools: string; maxTurns: number; pluginDir?: string;
+  settings?: Record<string, unknown>; effort?: string | undefined; debugFile?: string | undefined;
+}): string[] {
+  return [
+    o.claudeBin, '-p',
+    '--setting-sources', '',
+    '--model', o.model,
+    '--system-prompt-file', o.promptFile,
+    '--tools', o.tools,
+    '--permission-mode', 'dontAsk',
+    '--max-turns', String(o.maxTurns),
+    ...(o.pluginDir !== undefined ? ['--plugin-dir', o.pluginDir] : []),
+    '--strict-mcp-config',
+    '--settings', JSON.stringify({ attribution: false, totalTokensReminder: 'off', ...(o.settings ?? {}) }),
+    '--input-format', 'stream-json', '--output-format', 'stream-json', '--include-partial-messages', '--verbose',
+    ...(typeof o.effort === 'string' && o.effort !== '' ? ['--effort', o.effort] : []),
+    ...(o.debugFile !== undefined ? ['--debug-file', o.debugFile] : []),
+  ];
+}
+
+/** §11a's plain env, built from scratch (G443); the git pair only for a type with `git`. */
+function lineEnv(configDir: string, home: string, git?: { gitDir: string; worktree: string }): Record<string, string> {
+  const env: Record<string, string> = { CLAUDE_CONFIG_DIR: configDir };
+  if (git !== undefined) { env.GIT_DIR = git.gitDir; env.GIT_WORK_TREE = git.worktree; }
+  for (const k of DISABLE_VARS) env[k] = '1';
+  env.HOME = home;
+  env.PATH = LINE_PATH;
+  env.LANG = process.env.LANG !== undefined && process.env.LANG !== '' && !process.env.LANG.includes('\0') ? process.env.LANG : 'C.UTF-8';
+  env.TERM = 'dumb';
+  return env;
+}
+
+interface Binder {
+  ro: string[];
+  rw: string[];
+  homeBinds: { path: string; rw: boolean }[];
+  bind(src: string, writable: boolean): void;
+}
+
+/** Binds: read-only and writable, each under home as a home bind (the home is an empty tmpfs inside). */
+function binder(home: string): Binder {
+  const homes = [path.resolve(home), realOr(home)];
+  const b: Binder = {
+    ro: [], rw: [], homeBinds: [],
+    bind(src, writable) {
+      const r = realOr(src);
+      if (homes.some((h) => r !== h && within(r, h))) b.homeBinds.push({ path: r, rw: writable });
+      else (writable ? b.rw : b.ro).push(r);
+    },
+  };
+  return b;
+}
+
+/** netLineSecret over the binds, behind the box, with fleetd's masks; the token only in the payload. */
+function secretLine(o: {
+  p: Paths; home: string; cwd: string; b: Binder; env: Record<string, string>; command: string[]; box: EgressBox; token: string;
+}): { argv: string[]; payload: Buffer } {
+  const { p, home, b } = o;
+  const ns: SecretNetSpec = {
+    cwd: o.cwd, ro: b.ro, rw: b.rw, homeBinds: b.homeBinds,
+    masked: [p.configDir, p.socketDir, path.join(home, 'logins'), path.join(home, 'run')],
+    // ESA's masks skip a dir an earlier tmpfs already hides (/tmp, the home); fleetd's two are made empty
+    // explicitly as well, wherever they live, so a later bind can never show them.
+    tmpfs: [p.configDir, p.socketDir],
+    env: o.env, command: o.command, home, proxySocket: o.box.socket, port: LINE_PROXY_PORT,
+    secrets: { CLAUDE_CODE_OAUTH_TOKEN: o.token },
+  };
+  return netLineSecret(ns, SECRET_FD);
+}
+
 /** Builds DESIGN §11a's line (see the header). Rejects with LineError before opening anything for a type with `mcp`. */
 export async function buildLine(i: BuildLineInput): Promise<ClaudeLine> {
   const { spec, paths: p } = i;
@@ -181,71 +257,118 @@ export async function buildLine(i: BuildLineInput): Promise<ClaudeLine> {
   const { configDir, promptFile } = sessionPaths(p, spec.task.id, spec.attemptN, i.session);
   const commonDir = git ? commonDirOf(spec.gitDir) : undefined;
 
-  const command = [
-    i.claudeBin, '-p',
-    '--setting-sources', '',
-    '--model', type.model,
-    '--system-prompt-file', promptFile,
-    '--tools', i.tools.join(','),
-    '--permission-mode', 'dontAsk',
-    '--max-turns', String(i.maxTurns),
-    '--plugin-dir', i.modDir,
-    '--strict-mcp-config',
-    '--settings', JSON.stringify({
-      attribution: false, totalTokensReminder: 'off',
-      pluginConfigs: { fleet: { options: { role: 'agent', task: String(spec.task.id), attempt: spec.attemptN, git } } },
-    }),
-    '--input-format', 'stream-json', '--output-format', 'stream-json', '--include-partial-messages', '--verbose',
-    ...(typeof type.effort === 'string' && type.effort !== '' ? ['--effort', type.effort] : []),
-    ...(i.debugFile !== undefined ? ['--debug-file', i.debugFile] : []),
-  ];
-  const env: Record<string, string> = { CLAUDE_CONFIG_DIR: configDir };
-  if (git) { env.GIT_DIR = spec.gitDir; env.GIT_WORK_TREE = spec.worktree; }
-  for (const k of DISABLE_VARS) env[k] = '1';
-  env.HOME = home;
-  env.PATH = LINE_PATH;
-  env.LANG = process.env.LANG !== undefined && process.env.LANG !== '' && !process.env.LANG.includes('\0') ? process.env.LANG : 'C.UTF-8';
-  env.TERM = 'dumb';
-
-  // Binds: read-only and writable, each under home as a home bind (the home is an empty tmpfs inside).
-  const homes = [path.resolve(home), realOr(home)];
-  const ro: string[] = [];
-  const rw: string[] = [];
-  const homeBinds: { path: string; rw: boolean }[] = [];
-  const bind = (src: string, writable: boolean): void => {
-    const r = realOr(src);
-    if (homes.some((h) => r !== h && within(r, h))) homeBinds.push({ path: r, rw: writable });
-    else (writable ? rw : ro).push(r);
-  };
+  const command = lineCommand({
+    claudeBin: i.claudeBin, model: type.model, promptFile, tools: i.tools.join(','), maxTurns: i.maxTurns, pluginDir: i.modDir,
+    settings: { pluginConfigs: { fleet: { options: { role: 'agent', task: String(spec.task.id), attempt: spec.attemptN, git } } } },
+    effort: type.effort, debugFile: i.debugFile,
+  });
+  const env = lineEnv(configDir, home, git ? { gitDir: spec.gitDir, worktree: spec.worktree } : undefined);
+  const b = binder(home);
 
   const box = await i.egress.open(`claude-${spec.attemptId}-${i.session}`, [...ANTHROPIC_ALLOW]);
   try {
     fs.mkdirSync(path.dirname(configDir), { recursive: true, mode: 0o700 });
     freshDir(configDir);
     writePrompt(promptFile, i.prompt);
-    bind(spec.worktree, false);
-    if (git) { bind(spec.gitDir, false); if (commonDir !== undefined && realOr(commonDir) !== realOr(spec.gitDir)) bind(commonDir, false); }
-    bind(spec.exchangeDir, false);
-    bind(promptFile, false);
-    bind(i.claudeBin, false);
-    bind(i.modDir, false);
-    bind(spec.artifactDir, true);
-    bind(configDir, true);
-    const ns: SecretNetSpec = {
-      cwd: spec.worktree, ro, rw, homeBinds,
-      masked: [p.configDir, p.socketDir, path.join(home, 'logins'), path.join(home, 'run')],
-      // ESA's masks skip a dir an earlier tmpfs already hides (/tmp, the home); fleetd's two are made empty
-      // explicitly as well, wherever they live, so a later bind can never show them.
-      tmpfs: [p.configDir, p.socketDir],
-      env, command, home, proxySocket: box.socket, port: LINE_PROXY_PORT,
-      secrets: { CLAUDE_CODE_OAUTH_TOKEN: i.token },
-    };
-    const { argv, payload } = netLineSecret(ns, SECRET_FD);
+    b.bind(spec.worktree, false);
+    if (git) { b.bind(spec.gitDir, false); if (commonDir !== undefined && realOr(commonDir) !== realOr(spec.gitDir)) b.bind(commonDir, false); }
+    b.bind(spec.exchangeDir, false);
+    b.bind(promptFile, false);
+    b.bind(i.claudeBin, false);
+    b.bind(i.modDir, false);
+    b.bind(spec.artifactDir, true);
+    b.bind(configDir, true);
+    const { argv, payload } = secretLine({ p, home, cwd: spec.worktree, b, env, command, box, token: i.token });
     return { argv, payload, configDir, promptFile, proxy: box, tools: [...i.tools] };
   } catch (e) {
     try { await box.close(); } catch { /* the box is gone either way */ }
     if (e instanceof LineError) throw e;
     // netLineSecret's and fs's errors name keys, paths and codes, never a secret value.
     throw new LineError('input', e instanceof Error ? e.message : 'the line could not be built');
+  }
+}
+
+// -------------------------------------------------------------------------------------
+// 4i: the Haiku call's line (G449, G441).
+
+/** A Haiku call's line: no attempt, no mod, no git; everything under `<workers>/haiku/<id>/`. */
+export interface HaikuLine {
+  argv: string[];
+  payload: Buffer;
+  /** `<workers>/haiku/<id>/`: the caller removes it (with everything below) when the process is gone. */
+  dir: string;
+  /** `<dir>/config/`, created empty, 0700, bound writable. */
+  configDir: string;
+  /** `<dir>/prompt.md`, the system prompt as given, bound read-only, outside the config dir. */
+  promptFile: string;
+  /** `<dir>/cwd/`, an empty dir bound read-only: the process's working directory. */
+  cwd: string;
+  /** The egress box `haiku-<id>`; the caller closes it when the process is gone. */
+  proxy: EgressBox;
+}
+
+export interface BuildHaikuLineInput {
+  /** The call's id: its dir name and its box's (`haiku-<id>`). */
+  id: string;
+  /** The model (the `haiku` type's, else "haiku"). */
+  model: string;
+  /** The `haiku` type's effort, when it declares one. */
+  effort?: string;
+  /** The system prompt file's content, exactly. */
+  system: string;
+  token: string;
+  paths: Paths;
+  claudeBin: string;
+  egress: Pick<EgressProxy, 'open'>;
+  /** The sandbox's $HOME; default the realpath of os.homedir(). */
+  home?: string;
+}
+
+/** Under `<workers>/`: each Haiku call's dir is `<workers>/haiku/<id>/` (G441). */
+export const HAIKU_SUBDIR = 'haiku';
+const CALL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/** G449: §11a's line minus `--plugin-dir` and `pluginConfigs`, with `--tools ""` and `--max-turns 1`, an empty
+ *  read-only cwd and no git env. Opens the box, then lays out the call's dir; on any failure both are undone and a
+ *  LineError thrown (never naming the token). */
+export async function buildHaikuLine(i: BuildHaikuLineInput): Promise<HaikuLine> {
+  if (typeof i.token !== 'string' || i.token === '') throw new LineError('input', 'no token');
+  if (typeof i.model !== 'string' || i.model === '') throw new LineError('input', 'the Haiku call names no model');
+  if (typeof i.id !== 'string' || !CALL_ID.test(i.id) || i.id === '.' || i.id === '..') throw new LineError('input', 'the Haiku call id is not a plain name');
+  if (typeof i.system !== 'string') throw new LineError('input', 'the system prompt is not text');
+  if (typeof i.claudeBin !== 'string' || !path.isAbsolute(i.claudeBin)) throw new LineError('input', 'the claude binary is not an absolute path');
+  const p = i.paths;
+  const home = i.home ?? realOr(os.homedir());
+  const dir = path.join(p.workers, HAIKU_SUBDIR, i.id);
+  const configDir = path.join(dir, 'config');
+  const promptFile = path.join(dir, 'prompt.md');
+  const cwd = path.join(dir, 'cwd');
+  const command = lineCommand({
+    claudeBin: i.claudeBin, model: i.model, promptFile, tools: '', maxTurns: 1, effort: i.effort,
+  });
+  const env = lineEnv(configDir, home);
+  const b = binder(home);
+
+  const box = await i.egress.open(`haiku-${i.id}`, [...ANTHROPIC_ALLOW]);
+  let created = false;
+  try {
+    fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 });
+    // Never reuse a dir: an id that is already there is refused (and that dir left alone).
+    fs.mkdirSync(dir, { mode: 0o700 });
+    created = true;
+    fs.mkdirSync(configDir, { mode: 0o700 });
+    fs.mkdirSync(cwd, { mode: 0o700 });
+    fs.writeFileSync(promptFile, i.system, { flag: 'wx', mode: 0o600 });
+    b.bind(cwd, false);
+    b.bind(promptFile, false);
+    b.bind(i.claudeBin, false);
+    b.bind(configDir, true);
+    const { argv, payload } = secretLine({ p, home, cwd, b, env, command, box, token: i.token });
+    return { argv, payload, dir, configDir, promptFile, cwd, proxy: box };
+  } catch (e) {
+    if (created) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } }
+    try { await box.close(); } catch { /* the box is gone either way */ }
+    if (e instanceof LineError) throw e;
+    throw new LineError('input', e instanceof Error ? e.message : 'the Haiku line could not be built');
   }
 }

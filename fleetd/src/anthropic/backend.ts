@@ -109,8 +109,8 @@ const REASON_INTERNAL = 'fleet: internal error checking this call; denied (claud
 /** A joined text frame longer than this is cut back to its last LAST_TEXT_WORDS words. */
 const FRAME_TEXT_CHECK = 16 * 1024;
 const REASON_UNKNOWN_CB = 'fleet: hook callback not known to fleetd; denied (claude.unknown-callback)';
-/** G436: a failed turn whose text names authentication. */
-const AUTH_TEXT = /\b401\b|oauth|authentication|invalid x-api-key/i;
+/** G436: a failed turn whose text names authentication (4i reads it too). */
+export const AUTH_TEXT = /\b401\b|oauth|authentication|invalid x-api-key/i;
 /** The request id in a control_response line fleetd wrote (JSON.stringify's shape). */
 const REQUEST_ID = /"request_id":"((?:[^"\\]|\\.)*)"/;
 
@@ -821,25 +821,9 @@ export class ClaudeBackend implements AgentBackend {
     }
   }
 
-  /** G460: the top-level resetsAt, else the latest among its windows, else the end of the account's longest local
-   *  window, else down with no end. */
+  /** G460 (rateUntil). */
   #rateUntil(run: Run, r: RateLimit): number {
-    const fin = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
-    if (fin(r.resetsAt)) return r.resetsAt * 1000;
-    let c: number | undefined;
-    for (const w of Object.values(r.windows ?? {})) {
-      if (w !== null && typeof w === 'object' && fin(w.resetsAt) && (c === undefined || w.resetsAt * 1000 > c)) c = w.resetsAt * 1000;
-    }
-    if (c !== undefined) return c;
-    try {
-      let span = 0;
-      for (const w of this.#d.config().accounts.get(run.account)?.anthropic?.budget.windows ?? []) if (fin(w.span_s) && w.span_s > span) span = w.span_s;
-      if (span > 0) {
-        const nowS = Math.floor(this.#d.clock.now() / 1000);
-        return (Math.floor(nowS / span) * span + span) * 1000;
-      }
-    } catch { /* no windows readable */ }
-    return Infinity;
+    return rateUntil(r, () => this.#d.config(), run.account, this.#d.clock.now());
   }
 
   /** An outage (G436): no attempt used; the row's handoff from the transcript (or the replacement's carried note). */
@@ -1260,6 +1244,27 @@ interface Run {
   progressed: boolean;
   timers: Set<TimerHandle>;
   handle: AttemptHandle;
+}
+
+/** G460: a rejection's end: the top-level resetsAt, else the latest among its windows, else the end of the
+ *  account's longest local window at `now`, else Infinity (down with no end). Never throws. Shared with 4i. */
+export function rateUntil(r: RateLimit, config: () => FleetConfig, account: AccountName, now: number): number {
+  const fin = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+  if (fin(r.resetsAt)) return r.resetsAt * 1000;
+  let c: number | undefined;
+  for (const w of Object.values(r.windows ?? {})) {
+    if (w !== null && typeof w === 'object' && fin(w.resetsAt) && (c === undefined || w.resetsAt * 1000 > c)) c = w.resetsAt * 1000;
+  }
+  if (c !== undefined) return c;
+  try {
+    let span = 0;
+    for (const w of config().accounts.get(account)?.anthropic?.budget.windows ?? []) if (fin(w.span_s) && w.span_s > span) span = w.span_s;
+    if (span > 0) {
+      const nowS = Math.floor(now / 1000);
+      return (Math.floor(nowS / span) * span + span) * 1000;
+    }
+  } catch { /* no windows readable */ }
+  return Infinity;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
