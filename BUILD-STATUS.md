@@ -7,6 +7,7 @@ Human section checked: 2026-11-04 13:26 -06:00
 
 **Read this first**
 
+- **New 2026-11-04 14:30.** O1 is done (token in `~/.config/fleet/accounts/owner.token`, set through `fleet token set`). The live Anthropic run passed (9b5eecd): a real Haiku one-shot, and a real Haiku judge in the sandbox calling the mod's `fleet_git_status` through fleetd's hook and returning `accept`, its transcript in evidence, no token anywhere. The live exit run waits on your ESA Node fix (it needs a local pi worker). You ruled a fleetd-side fault during a loop trip an outage (b711f46). CLAUDE.md is updated (b635ba8).
 - **New 2026-11-04.** Item 4, the Anthropic half, is on `build/step-2` (b372bfc..027a464): the sandboxed `claude -p` launch with the token passed by pipe, the control-protocol host, the stream reader, the usage meter and pacing, tokens, the mod's agent role (`mod-warden/` retired), the Haiku one-shot and the wiring. fleetd's suite passes (5127, 4 skipped), the mod's too. Review caught real holes each time: a repo's git config or attributes running programs through the agent's git tools (gpg, filters, `format.pretty`), a malformed tool call taking an account down, a bad token file relaunching every tick, a stop denying the handoff it asked for. **For you:** O1 (BUILD-PLAN, What you need to do) for the live runs; the follow-ups in G469 and G470; CLAUDE.md's `mod-warden/` and old-roles lines are stale (G456, yours to edit). Local-model jobs fail at the moment: ESA's pi can't find Node 24 inside its sandbox (`~/.local/lib/nodejs`), so those sub-items went to Claude agents.
 - **New 2026-11-02.** Item 10 is on `build/step-2` (5416207, 090a403, e1d4c77, 535e614); the full fleetd suite passes (4386 pass, 0 fail, 4 skipped). Review caught a live worker pulling another account's `.jsonl` into evidence through a swapped directory; that is fixed. Not captured yet: a cancelled pipeline's uncommitted work (issue chat logs are moot since D-P8 replaced issue chats, 2026-11-04). **For you:** G428 (an ask that outlives a fleetd restart goes uncounted by rule).
 - **New 2026-10-28.** Built and reviewed on `build/step-2`: the REMOTE-HELPER spike (S1–S4 pass; S5 needs the `fleet` user), 2a reworked as git through fleetd (`project_add`, the `git_stream` Upgrade, `git-remote-fleet`), `fleet token set` merged in, the mod fixes for your G142, G106 and G147 rulings, the mod's push through the helper (G153), and step 2's 2b, 2c, 1c, 5a, 5b, 6a–6d, 7a–7c, 8c. 8b (the scheduler loop) and 9b (the full wiring and step 2's exit run) are done too; the exit run passes. Reviews caught and fixed real holes each time (e.g. a planted `<clone>/.git` steering receive-pack, a 10 TiB spill stalling fleetd, a TOML reader polluting `Object.prototype`, a PR merged on GitHub re-landing as a second PR).
@@ -82,7 +83,6 @@ STEP-2-PLAN.md §3 0f has the detail. Building uses the stopgaps the plan names.
 
 | What | Unblocks |
 |---|---|
-| O1: your token into the dev config (BUILD-PLAN.md, What you need to do) | step 2's live Anthropic runs |
 | D-P8's phone checks (BUILD-PLAN.md, What you need to do) | step 5 |
 
 <!-- agents: read the whole file. Humans can stop here. -->

@@ -19,7 +19,7 @@ Human section checked: 2026-11-04 13:26 -06:00
 |---|---|---|---|
 | 0 | Checks that need no fleet code (list in the agent detail) | those needing nothing from you **done** (2026-10-23; SPIKE.md §8–§11); the A-S checks **done** (2026-11-04, SPIKE.md §14) | your token, the router key, the `fleet` user, depending on the check |
 | 1 | fleetd core: config, store, templates and routing rules, policy evaluator, socket with the peer allowlist, router monitors | **built** (2026-10-20); 7c live router check passed 2026-10-25 | nothing |
-| 2 | Agents and git: local jobs through ESA, the Anthropic launcher behind the proxy, git acts, bootstrap, scheduler | **built** (Anthropic half 2026-11-04); live Anthropic runs wait on O1 | your token setup (O1) for the live runs only |
+| 2 | Agents and git: local jobs through ESA, the Anthropic launcher behind the proxy, git acts, bootstrap, scheduler | **built** (Anthropic half 2026-11-04); the live Anthropic run passed; the live exit run waits on ESA's pi | ESA's Node fix, for the live exit run only |
 | 3 | Real judges, Fable, Haiku and the Anthropic producers | after 2 | nothing new |
 | 4 | Client mod: `/fleet on`, the `fleet_*` tools, attach, digests | **built** (2026-10-23; the push's end-to-end test 2026-10-28) | nothing |
 | 6 | UI: band, pane, `/fleet` commands (approvals at the terminal live here) | after 4 | nothing new |
@@ -31,7 +31,7 @@ Human section checked: 2026-11-04 13:26 -06:00
 
 | What | Needed by |
 |---|---|
-| O1: copy `config.example/accounts/owner.json` to `~/.config/fleet/accounts/`, then `fleet token set owner --config-dir ~/.config/fleet < ~/.config/fleet/spike-anthropic.token`; then run `FLEET_LIVE_ANTHROPIC=1 FLEET_LIVE_TOKEN_FILE=~/.config/fleet/accounts/owner.token npm run test:live` in `fleetd/` (or ask the build to) | step 2's live Anthropic runs |
+| Run the live exit run once ESA's pi works again (`FLEET_LIVE_ANTHROPIC=1 FLEET_LIVE_TOKEN_FILE=~/.config/fleet/accounts/owner.token npm run test:live` in `fleetd/`, or ask the build to); O1 itself is done (2026-11-04) | step 2's live exit run |
 | Tap-through checks on your Android phone (D-P8's spikes: a push opening the Claude app) | step 5 |
 | A Cloudflare account, and Google sign-in for the two addresses | step 5 |
 | With the second person: installing the web app and the connector on her account | step 5's end to end |
