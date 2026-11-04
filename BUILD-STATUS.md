@@ -82,11 +82,16 @@ STEP-2-PLAN.md §3 0f has the detail. Building uses the stopgaps the plan names.
 
 | What | Unblocks |
 |---|---|
+| O1: your token into the dev config (BUILD-PLAN.md, What you need to do) | step 2's live Anthropic runs |
 | D-P8's phone checks (BUILD-PLAN.md, What you need to do) | step 5 |
 
 <!-- agents: read the whole file. Humans can stop here. -->
 
 ## Agent detail
+
+### Handoff (2026-11-04 13:30 -06:00): item 4
+
+Item 4 (4a–4l) is built: rulings STEP-2-PLAN §6 G432–G470. Every sub-item had a test review and an implementation review by fresh agents, most more than one round. The orchestrator's final-diff review was a real read on 4a, 4b, 4d, 4h and 4i and a skim on the rest; a successor should not assume more. Open: O1 and the live runs, G469 and G470's follow-ups, D-P8's doc fold-in.
 
 ### Handoff (2026-10-28 08:40 -05:00): read this first
 

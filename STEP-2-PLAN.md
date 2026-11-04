@@ -1,7 +1,7 @@
 # Step 2 plan: agents and git (the parts that need nothing from the owner)
 
 Agent-only document (no human section, per `~/.claude/user-memory/project-docs-format.md`). The owner's view of progress is BUILD-STATUS.md.
-What changed: 2026-11-04 08:35 -06:00: item 4 (the Anthropic half) planned into sub-items 4a–4l (§3 Item 4, §2.8, §4, §5, gaps G432–G459), after the A-S checks passed (SPIKE.md §14). Created 2026-10-20 11:52 -05:00 by the step 2 planning subagent.
+What changed: 2026-11-04 13:30 -06:00: item 4 built; G460–G470 added during its reviews, and the 4i line note amended. 2026-11-04 08:35 -06:00: item 4 (the Anthropic half) planned into sub-items 4a–4l (§3 Item 4, §2.8, §4, §5, gaps G432–G459), after the A-S checks passed (SPIKE.md §14). Created 2026-10-20 11:52 -05:00 by the step 2 planning subagent.
 
 ## Orchestrator digest
 
