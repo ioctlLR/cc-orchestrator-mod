@@ -75,6 +75,15 @@
 // The config is hand-built: the meter reads only accounts.get(name).anthropic, endpoints.anthropic.models
 // and policy.anthropic_levers.
 
+// Fail-closed inputs (describe "fail-closed inputs" at the end): a resetsAt counts only when it is a
+//   finite number; with no usable clear time a rejection is C = Infinity (capped, no `until` key); a
+//   utilization that is not finite is ignored and level never returns NaN (Infinity instead); window
+//   entries that are not objects are skipped and the rejection is recorded regardless; weighted_tokens
+//   <= 0 gives ratio Infinity; a rejection's C only grows while in force; record() clamps token counts
+//   to finite non-negative numbers; at most 32 window names of at most 128 characters are kept per
+//   account, a new name past either bound caps the account until the end of the longest local window;
+//   rpm <= 0 is unset; rate() for an account not in config is a no-op.
+//
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -576,5 +585,99 @@ describe('R8 per account', () => {
     assert.deepEqual(meter.canStart('second'), { ok: true });
     meter.rate('second', { status: 'rejected', resetsAt: 1_700_000_600, windows: {} });
     near(meter.level('owner'), 0.95);
+  });
+});
+
+describe('fail-closed inputs', () => {
+  const bad = (x: unknown): number => x as number;
+
+  it('a non-finite top-level resetsAt falls through to the window resetsAt', () => {
+    make(config({ owner: ONE }));
+    meter.rate('owner', { status: 'rejected', resetsAt: bad(NaN), windows: { a: { resetsAt: 1_700_001_000 } } });
+    const got = meter.canStart('owner');
+    assert.equal(got.ok, false);
+    if (!got.ok) assert.equal(got.until, 1_700_001_000_000);
+  });
+
+  it('a rejection with no usable clear time is capped for good, with no until', () => {
+    make({ ...config({ owner: ONE }), accounts: new Map([['owner', { name: 'owner', anthropic: { rate: {}, budget: { windows: [] }, pacing: { base_ms: 0, max_ms: 1 } } }]]) } as unknown as FleetConfig);
+    meter.rate('owner', { status: 'rejected', resetsAt: bad('x'), windows: {} });
+    const got = meter.canStart('owner');
+    assert.equal(got.ok, false);
+    if (!got.ok) { assert.equal('until' in got, false); assert.match(got.reason, /owner/); }
+    clock.advance(1e12);
+    assert.equal(meter.level('owner'), Infinity);
+  });
+
+  it('a non-finite utilization is ignored', () => {
+    make(config({ owner: ONE }));
+    meter.rate('owner', { status: 'allowed', windows: { a: { utilization: bad(NaN) }, b: { utilization: bad('0.9') }, c: { utilization: bad(Infinity) } } });
+    assert.equal(meter.level('owner'), 0);
+  });
+
+  it('window entries that are not objects are skipped and the rejection still caps', () => {
+    make(config({ owner: ONE }));
+    meter.rate('owner', { status: 'rejected', resetsAt: 1_700_000_600, windows: { a: null, b: 5, c: 'x' } as unknown as RateLimit['windows'] });
+    assert.equal(meter.level('owner'), Infinity);
+    meter.rate('owner', { status: 'allowed', windows: null as unknown as RateLimit['windows'] });
+    assert.equal(meter.level('owner'), Infinity);
+  });
+
+  it('weighted_tokens <= 0 never starts', () => {
+    for (const wt of [0, -5, NaN]) {
+      make(config({ owner: { windows: [{ span_s: 3600, weighted_tokens: wt }] } }));
+      assert.equal(meter.level('owner'), Infinity);
+      assert.equal(meter.canStart('owner').ok, false);
+    }
+  });
+
+  it('a rejection\'s clear time only grows while in force', () => {
+    make(config({ owner: ONE }));
+    meter.rate('owner', { status: 'rejected', resetsAt: 1_700_000_600, windows: {} });
+    meter.rate('owner', { status: 'rejected', resetsAt: 1_700_000_100, windows: {} });
+    const got = meter.canStart('owner');
+    if (!got.ok) assert.equal(got.until, 1_700_000_600_000);
+    meter.rate('owner', { status: 'rejected', resetsAt: 1_700_000_900, windows: {} });
+    const got2 = meter.canStart('owner');
+    if (!got2.ok) assert.equal(got2.until, 1_700_000_900_000);
+  });
+
+  it('record clamps NaN and negative counts; a negative never reduces a total', () => {
+    make(config({ owner: ONE }));
+    spend('owner', 100);
+    meter.record('owner', usage({ model: 'claude-opus-5-5', input: -50, output: bad(NaN), cacheRead: bad(-Infinity), cacheWrite5m: bad(Infinity) }));
+    const row = store.usage.get('owner', 'claude-opus-5-5', 3600, 1_699_999_200);
+    assert.equal(row?.input, 100);
+    assert.equal(row?.output, 0);
+    assert.equal(row?.cache_write, 0);
+    near(meter.level('owner'), 0.1);
+  });
+
+  it('more than 32 window names caps the account until the end of the longest local window', () => {
+    make(config({ owner: ONE }));
+    for (let i = 0; i < 32; i++) meter.rate('owner', { status: 'allowed', windows: { [`w${i}`]: { utilization: 0.1, resetsAt: 1_700_500_000 } } });
+    assert.equal(meter.level('owner') < 1, true);
+    meter.rate('owner', { status: 'allowed', windows: { w0: { utilization: 0.2, resetsAt: 1_700_500_000 } } });   // existing name: fine
+    assert.equal(meter.level('owner') < 1, true);
+    meter.rate('owner', { status: 'allowed', windows: { extra: { utilization: 0.1 } } });
+    assert.equal(meter.level('owner'), Infinity);
+    const got = meter.canStart('owner');
+    assert.equal(got.ok, false);
+    if (!got.ok) assert.equal(got.until, 1_700_002_800_000);
+  });
+
+  it('a window name over 128 characters caps the account the same way', () => {
+    make(config({ owner: ONE }));
+    meter.rate('owner', { status: 'allowed', windows: { ['x'.repeat(129)]: { utilization: 0.1 } } });
+    const got = meter.canStart('owner');
+    assert.equal(got.ok, false);
+    if (!got.ok) assert.equal(got.until, 1_700_002_800_000);
+  });
+
+  it('rpm <= 0 is unset; rate() for an unconfigured account is a no-op', () => {
+    make(config({ owner: { ...ONE, rpm: 0, pacing: { base_ms: 10, max_ms: 100 } } }));
+    assert.deepEqual([meter.pacingMs('owner'), meter.pacingMs('owner')], [10, 10]);
+    meter.rate('nobody', { status: 'rejected', windows: {} });
+    assert.equal(meter.level('nobody'), 0);
   });
 });
