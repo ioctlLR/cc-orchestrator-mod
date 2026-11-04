@@ -384,7 +384,8 @@ describe('N10–N11 the launch checks (G432)', () => {
 //     and after one. Every other hook-less result still trips G432's guard (N11).
 // N13 Exactly one ending per launch, through one guarded path: a fault (G432's guard) while a model stop is pending
 //     resolves the stop (with G445's handoff) and the backend sends no engine event itself; a fault while a trip's
-//     stop is pending leaves the trip's attempt-failed the only ending.
+//     stop is pending ends the launch as outage (no attempt used, down config), the only ending: the owner's ruling,
+//     2026-11-04 14:23 (the cause is fleetd's line, not the worker's behaviour).
 describe('N12 the engine\'s input-validation refusal is no lost hook', () => {
   it('before an outcome: an engine row, no down, the attempt goes on to its verdict', async () => {
     r = rig();
@@ -439,7 +440,7 @@ describe('N13 one ending per launch', () => {
     tokenSweep(r);
   });
 
-  it('a fault while a trip\'s stop is pending: attempt-failed loop is the one ending', async () => {
+  it('a fault while a trip\'s stop is pending: outage is the one ending, no attempt used', async () => {
     r = rig();
     const l = await launchAt(r, 'facts', [scenario({ turns: [
       { steps: [readOf(r, 'toolu_l0'), readOf(r, 'toolu_l1'), readOf(r, 'toolu_l2'), lostHook(r, 'toolu_lost')] },
@@ -449,7 +450,8 @@ describe('N13 one ending per launch', () => {
     await sleep(100);
     assert.deepEqual(r.downs.map((d) => d.why.kind), ['config']);
     const ends = outcomes(r);
-    assert.deepEqual(ends.map((e) => [e.kind, (e as { failure?: unknown }).failure]), [['attempt-failed', 'loop']], JSON.stringify(ends.map((e) => e.kind)));
+    assert.deepEqual(ends, [{ kind: 'outage', task: l.task.id }], JSON.stringify(ends.map((e) => e.kind)));
+    assert.equal(events(r, 'attempt-failed').length, 0, 'no attempt-failed: the trip sends nothing after the fault');
     tokenSweep(r);
   });
 });

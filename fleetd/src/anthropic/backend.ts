@@ -841,11 +841,15 @@ export class ClaudeBackend implements AgentBackend {
     this.#conclude(run, { kind: 'outage', task: run.spec.task.id });
   }
 
-  /** G432: the line is not what fleetd launched (hooks, token source, provider, a lost hook): killed, down config, outage. */
+  /** G432: the line is not what fleetd launched (hooks, token source, provider, a lost hook): killed, down config, outage.
+   *  During a trip the fault wins (the owner's ruling, 2026-11-04 14:23): the cause is fleetd's line, so the ending is
+   *  outage, sent here through #send; #conclude then resolves the trip's stop and the trip's #send finds it taken. */
   #configFault(run: Run, why: string): void {
     run.log('error', `claude: ${why}; killing the process`, { attempt: run.spec.attemptId, account: run.account });
     this.#down(run, { kind: 'config', reason: why });
-    this.#conclude(run, { kind: 'outage', task: run.spec.task.id });
+    const outage: EngineEvent = { kind: 'outage', task: run.spec.task.id };
+    if (run.trip !== undefined && !run.concluded) this.#send(run, outage);
+    this.#conclude(run, outage);
     this.#kill(run);
   }
 
