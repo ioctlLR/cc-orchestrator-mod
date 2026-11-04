@@ -12,6 +12,13 @@
 //      (2a's rework: the CLI calls project_add, then pushes main through git-remote-fleet), under a temp HOME.
 //   5. projects/<key>.merge.json := EXIT_MERGE, written by the test (project_add writes none, G161), and an attach
 //      from the checkout that answers project_target 'main' once the config watcher has loaded it.
+//   With `anthropic` (4l, test/live/exit-run-anthropic.live.test.ts): every Anthropic type of the stack is put on
+//      `--model haiku` with no effort and no skills, judge's and fact-gatherer's prompts are replaced by the test's,
+//      the owner's token goes in by `fleet token set owner --config-dir <config>` with the given file on stdin (G454,
+//      never argv), and fleetd starts with `--claude-bin` and `--mod-dir` (the repo's mod/). With a token on the
+//      pipeline's account, scheduler/loop.ts's #launchAnthropic sends EVERY Anthropic node to ClaudeBackend (the
+//      ScriptedBackend is reached only with no token), so facts runs on the real engine too: there is no way to keep
+//      the hand-written fact sheet beside a real judge (gap reported by 4l; proposed: a per-type scripted override).
 // Reads of fleetd's state are read-only sqlite connections on <state>/fleetd.sqlite (WAL), and plain git on the
 // bare clone; the test never writes either.
 
@@ -53,6 +60,54 @@ export interface ExitWorld {
   root: string; dirs: DaemonDirs; proc: Proc; checkout: string; clone: string; attachment: string;
   /** The router key, so a test can assert it never appears. */
   key: string;
+  /** With `anthropic`: the token as the world's config dir holds it, so a test can sweep for it. */
+  token?: string;
+}
+
+/** startExitWorld's `anthropic` option: real Anthropic agents (see the header). */
+export interface AnthropicExitOpts {
+  /** The real claude (its --version must pass G442's check, or fleetd refuses every Anthropic launch). */
+  claudeBin: string;
+  /** A file holding the account's token, fed to `fleet token set` on stdin. */
+  tokenFile: string;
+  /** The judge's system prompt (replaces prompts/judge.md). */
+  judgePrompt: string;
+  /** The fact-gatherer's system prompt (replaces prompts/fact-gatherer.md). */
+  factsPrompt: string;
+  /** Called with the token as soon as it is stored, before fleetd starts (so a caller can redact its failures). */
+  onToken?: (token: string) => void;
+}
+
+const MOD_DIR = path.resolve(import.meta.dirname, '..', '..', '..', 'mod');
+
+/** The world's config for real Anthropic agents; returns the token as stored (read back for the sweep). */
+async function anthropicConfig(configDir: string, a: AnthropicExitOpts, home: string): Promise<string> {
+  const agents = path.join(configDir, 'agents');
+  for (const f of fs.readdirSync(agents).filter((n) => n.endsWith('.json'))) {
+    const file = path.join(agents, f);
+    const t = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+    if (typeof t.model !== 'string') continue;   // a local type (profile)
+    t.model = 'haiku';
+    delete t.effort;
+    t.skills = [];
+    fs.writeFileSync(file, `${JSON.stringify(t, null, 2)}\n`);
+  }
+  fs.writeFileSync(path.join(configDir, 'prompts', 'judge.md'), a.judgePrompt);
+  fs.writeFileSync(path.join(configDir, 'prompts', 'fact-gatherer.md'), a.factsPrompt);
+  const fd = fs.openSync(a.tokenFile, 'r');
+  let r: { code: number | null; out: string; err: string };
+  try {
+    r = await cli(['token', 'set', 'owner', '--config-dir', configDir], home, fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.equal(r.code, 0, `fleet token set: ${r.err}`);
+  const tf = path.join(configDir, 'accounts', 'owner.token');
+  assert.equal(fs.statSync(tf).mode & 0o777, 0o600, 'owner.token is 0600');
+  const token = fs.readFileSync(tf, 'utf8').trim();
+  a.onToken?.(token);
+  assert.ok(!`${r.out}${r.err}`.includes(token), 'fleet token set printed the token');
+  return token;
 }
 
 /** A read-only look at fleetd's db. */
@@ -75,27 +130,29 @@ function ok(r: { status: number; json: any; text: string }, what: string): any {
   return r.json.data;
 }
 
-async function cli(args: string[], home: string): Promise<{ code: number | null; out: string; err: string }> {
+async function cli(args: string[], home: string, stdin: 'ignore' | number = 'ignore'): Promise<{ code: number | null; out: string; err: string }> {
   const env: NodeJS.ProcessEnv = { ...testGitEnv(), HOME: home, LANG: 'C.UTF-8', PATH: [path.dirname(process.execPath), '/usr/bin', '/bin'].join(':') };
-  const child = spawn(process.execPath, ['--import', TSX, FLEET, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, ['--import', TSX, FLEET, ...args], { env, stdio: [stdin, 'pipe', 'pipe'] });
   let out = '';
   let err = '';
-  child.stdout.setEncoding('utf8').on('data', (d: string) => { out += d; });
-  child.stderr.setEncoding('utf8').on('data', (d: string) => { err += d; });
+  child.stdout!.setEncoding('utf8').on('data', (d: string) => { out += d; });
+  child.stderr!.setEncoding('utf8').on('data', (d: string) => { err += d; });
   const code = await new Promise<number | null>((resolve) => child.on('close', (c) => resolve(c)));
   return { code, out, err };
 }
 
-export async function startExitWorld(o: { routerUrl: string; key: string; pollMs?: number }): Promise<ExitWorld> {
+export async function startExitWorld(o: { routerUrl: string; key: string; pollMs?: number; anthropic?: AnthropicExitOpts }): Promise<ExitWorld> {
   const root = fs.realpathSync(fs.mkdtempSync(ROOT_PREFIX));
   const checkout = scaf(path.join(root, 'src', 'scratch'), { files: SCRATCH_FILES }).dir;
   const dirs = daemonDirs(root);
   stackConfig(dirs.config, { routerUrl: o.routerUrl, key: o.key, flashOnly: true, ...(o.pollMs !== undefined ? { pollMs: o.pollMs } : {}) });
-  const proc = startDaemon(dirs, { extra: ['--dev'] });
-  await waitForSocket(proc, dirs.socket, READY_MS);
-
   const home = path.join(root, 'home');
   fs.mkdirSync(home, { recursive: true });
+  const token = o.anthropic !== undefined ? await anthropicConfig(dirs.config, o.anthropic, home) : undefined;
+  const extra = ['--dev', ...(o.anthropic !== undefined ? ['--claude-bin', o.anthropic.claudeBin, '--mod-dir', MOD_DIR] : [])];
+  const proc = startDaemon(dirs, { extra });
+  await waitForSocket(proc, dirs.socket, READY_MS);
+
   const add = await cli(['project', 'add', checkout, '--account', 'owner', '--source', 'local', '--org', 'exitrun', '--socket', dirs.socket], home);
   assert.equal(add.code, 0, `fleet project add: ${add.err}`);
   assert.match(add.out, new RegExp(`project ${KEY}: remote fleet = fleet::${KEY}, main pushed`));
@@ -112,7 +169,7 @@ export async function startExitWorld(o: { routerUrl: string; key: string; pollMs
     const d = ok(r, 'attach');
     return d.project === KEY && d.project_target === 'main' ? (d.attachment as string) : undefined;
   }, 15_000);
-  return { root, dirs, proc, checkout, clone, attachment, key: o.key };
+  return { root, dirs, proc, checkout, clone, attachment, key: o.key, ...(token !== undefined ? { token } : {}) };
 }
 
 /** create_task { template: software, input: <card> }: the card root and its implicit spec parent's root. */
