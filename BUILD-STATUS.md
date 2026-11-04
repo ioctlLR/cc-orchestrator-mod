@@ -89,9 +89,25 @@ STEP-2-PLAN.md §3 0f has the detail. Building uses the stopgaps the plan names.
 
 ## Agent detail
 
-### Handoff (2026-11-04 13:30 -06:00): item 4
+### Handoff (2026-11-04 14:40 -06:00): read this first
 
-Item 4 (4a–4l) is built: rulings STEP-2-PLAN §6 G432–G470. Every sub-item had a test review and an implementation review by fresh agents, most more than one round. The orchestrator's final-diff review was a real read on 4a, 4b, 4d, 4h and 4i and a skim on the rest; a successor should not assume more. Open: O1 and the live runs, G469 and G470's follow-ups, D-P8's doc fold-in.
+State: `build/step-2` at 006e386 or later, tree clean, no stashes, no esa/ or wip/ branches, no upstream (276 commits ahead of `main`, nothing pushed). Step 2 is built, its Anthropic half included (item 4, 4a–4l; rulings STEP-2-PLAN §6 G432–G470). fleetd: 5127 pass, 4 skipped. Mod: 495. mod-lib: 161. O1 is done (`~/.config/fleet/accounts/owner.{json,token}`), and the live Anthropic run passed (9b5eecd). Every item-4 sub-item had test and implementation reviews by fresh agents, most more than once. The orchestrator's own final-diff read was real on 4a, 4b, 4d, 4h, 4i and the b711f46 change, and a skim elsewhere.
+
+Start here, in order:
+1. **Is ESA fixed?** The owner is fixing ESA's pi failing in its sandbox (`bwrap: execvp ~/.local/lib/nodejs/node-v24…/bin/node: No such file or directory`). Check with one small `delegate` (`implement` profile) once the GPU is free (the owner said ~22:00 on 2026-11-04). Ask before loading a model if `router_status` shows the GPU in use. Clean up the job's worktree and branch afterwards.
+2. **The live exit run**, when ESA works: in `fleetd/`, `FLEET_LIVE_ANTHROPIC=1 FLEET_LIVE_TOKEN_FILE=~/.config/fleet/accounts/owner.token PATH=/usr/bin:$PATH node --import tsx --test test/live/exit-run-anthropic.live.test.ts`. It uses FakeRouter, not the GPU. Expect `facts` on real Haiku (G470 Gap A). Record the result in SPIKE.md or this file and in BUILD-PLAN's step 2 row.
+3. **Then, with the owner:** step 3 (real judges, Fable, Haiku and the Anthropic producers; `haiku()` in `src/anthropic/haiku.ts` is built and wired but not yet called) and step 7 (the `fleet` user's service and `fleet deploy`, which must pass `--claude-bin` and `--mod-dir`; GitHub tokens). D-P8's "Edits on ruling" fold-in into DESIGN.md is also due (approved 2026-11-04; nothing folded yet). The owner said "then we'll look at the remaining steps": confirm the order before starting.
+
+Follow-ups, not blocking: G469 (a–f) and G470 (Gap A: under `--dev` a `<config>/scripted/<type>.json` should win over a token; Gap B: prompt files counted as false evidence skips, with the test pinning today's behaviour). There is also an owner decision list at the top of this file (G148, REMOTE-HELPER decision 5, G161, G174, G194, G204, G227, G385, G428).
+
+Gotchas learned this session:
+- Run fleetd with `PATH=/usr/bin:$PATH`: Node 24 comes first on PATH and breaks the addon.
+- Never `pkill -f` a pattern your own command line contains: it killed the shell.
+- Never stash while agents work in the tree.
+- `git rm` by an agent stages a deletion that the next `git commit` by path still carries, so check `git status` before committing.
+- Until ESA works, local-model sub-items go to Claude agents (sonnet for small typed ones).
+- Every live test is gated and opt-in (G470): never put the token on a command line.
+- Per the owner's CLAUDE.md: when citing advisor or subagent output, give the specifics; summarise each advisor call.
 
 ### Handoff (2026-10-28 08:40 -05:00): read this first
 
