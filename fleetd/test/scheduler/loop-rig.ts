@@ -3,8 +3,9 @@
 //
 // Real: Store (in memory, FakeClock at T0), TemplateEngine over the basic config tree (FakePorts), 8a's plan()
 // unless a test passes a canned one, 5a's replaceAfterRestart and stopAttempt (the loop imports them itself).
-// Fake: the ESA backend and the dev ScriptedBackend (FakeBackend: records every LaunchSpec, its handles record
-// every call), the router monitor (FakeMonitor: an EventEmitter with view/refresh/canLaunch), the lease pool
+// Fake: the ESA backend, the dev ScriptedBackend and 4k's ClaudeBackend (FakeBackend, FakeClaudeBackend: records
+// every LaunchSpec, its handles record every call; the claude one answers hasToken from a set), 4k's meter
+// (FakeMeter: canStart recorded) and down reasons (a map), the router monitor (FakeMonitor: an EventEmitter with view/refresh/canLaunch), the lease pool
 // (FakeLeasePool: facts(), waiting(model), the pool's events), the launch-spec builder (records its input and
 // answers a spec carrying it through), the script acts (per test).
 //
@@ -22,6 +23,7 @@ import type { AgentType, FleetConfig, TemplateDef } from '../../src/config/types
 import type { Paths } from '../../src/daemon/paths.ts';
 import type { AccountName, TaskId } from '../../src/domain.ts';
 import type { AgentBackend, AttemptHandle, LaunchSpec } from '../../src/backends/types.ts';
+import type { AnthropicDown } from '../../src/anthropic/backend.ts';
 import type { LeaseFacts, LeaseWaiting } from '../../src/esa/leases.ts';
 import type { EndpointHealth, EndpointView, ModelView } from '../../src/router/monitor.ts';
 import type { Decision, SchedInput } from '../../src/scheduler/plan.ts';
@@ -100,7 +102,7 @@ export class FakeHandle implements AttemptHandle {
 }
 
 export class FakeBackend implements AgentBackend {
-  readonly kind: 'esa' | 'scripted';
+  readonly kind: 'esa' | 'scripted' | 'claude';
   readonly specs: LaunchSpec[] = [];
   readonly handles: FakeHandle[] = [];
   /** The launched task's state at the moment launch() was called. */
@@ -111,7 +113,7 @@ export class FakeBackend implements AgentBackend {
   fail: Error | undefined;
   readonly #store: Store;
 
-  constructor(kind: 'esa' | 'scripted', store: Store) {
+  constructor(kind: 'esa' | 'scripted' | 'claude', store: Store) {
     this.kind = kind;
     this.#store = store;
   }
@@ -132,6 +134,30 @@ export class FakeBackend implements AgentBackend {
     const h = this.handles.filter((x) => x.attemptId === attemptId).at(-1);
     if (!h) throw new Error(`no handle for attempt ${attemptId}`);
     return h;
+  }
+}
+
+/** 4k: ClaudeBackend's stand-in: a FakeBackend whose hasToken answers from `tokens` (and records each ask). */
+export class FakeClaudeBackend extends FakeBackend {
+  readonly tokens: Set<AccountName>;
+  readonly tokenAsks: AccountName[] = [];
+  constructor(store: Store, tokens: Iterable<AccountName>) {
+    super('claude', store);
+    this.tokens = new Set(tokens);
+  }
+  hasToken(account: AccountName): boolean {
+    this.tokenAsks.push(account);
+    return this.tokens.has(account);
+  }
+}
+
+/** 4k: the meter's canStart, recorded; `answer` per account (default ok). */
+export class FakeMeter {
+  readonly calls: AccountName[] = [];
+  answer: (account: AccountName) => { ok: true } | { ok: false; reason: string; until?: number } = () => ({ ok: true });
+  canStart(account: AccountName): { ok: true } | { ok: false; reason: string; until?: number } {
+    this.calls.push(account);
+    return this.answer(account);
   }
 }
 
@@ -208,6 +234,10 @@ export function switchable(first: (i: SchedInput) => Decision) {
 export interface Rig {
   clock: FakeClock; store: Store; cfg: FleetConfig; ports: FakePorts; engine: TemplateEngine;
   esa: FakeBackend; scripted: FakeBackend | undefined; monitor: FakeMonitor; leases: FakeLeasePool;
+  /** 4k: given with SetupOpts.claude (and the meter and the down reasons with it). */
+  claude: FakeClaudeBackend | undefined; meter: FakeMeter; downs: Map<AccountName, string>;
+  /** Every reportDown(account, why) the loop made, in order; each also sets `downs` (as AnthropicDowns would). */
+  reported: { account: AccountName; why: AnthropicDown }[];
   /** Every SchedInput the loop planned with (structuredClone at the call). */
   inputs: SchedInput[];
   /** Every Decision the plan returned. */
@@ -233,6 +263,9 @@ export interface SetupOpts {
   scripts?: Record<string, ScriptAct>;
   /** The planner; default 8a's plan(). The loop's input and the decision are recorded either way. */
   plan?: (i: SchedInput) => Decision;
+  /** 4k: give the loop a FakeClaudeBackend whose accounts with a token are `tokens`, the FakeMeter and the down
+   *  reasons (rig.downs, rig.reported) as `claude`, `meter`, `anthropicDown` and `reportDown`. Absent: none of the three (8b's tests). */
+  claude?: { tokens: AccountName[] };
 }
 
 const rigs: Rig[] = [];
@@ -266,6 +299,14 @@ interface Base {
 function build(b: Base, o: SetupOpts): Rig {
   const esa = new FakeBackend('esa', b.store);
   const scripted = o.scripted ? new FakeBackend('scripted', b.store) : undefined;
+  const claude = o.claude ? new FakeClaudeBackend(b.store, o.claude.tokens) : undefined;
+  const meter = new FakeMeter();
+  const downs = new Map<AccountName, string>();
+  const reported: { account: AccountName; why: AnthropicDown }[] = [];
+  const reportDown = (account: AccountName, why: AnthropicDown): void => {
+    reported.push({ account, why: structuredClone(why) });
+    downs.set(account, `Anthropic account ${account} is down: ${'reason' in why ? why.reason : 'rate limited'}`);
+  };
   const monitor = new FakeMonitor();
   const leases = new FakeLeasePool();
   const inputs: SchedInput[] = [];
@@ -295,11 +336,12 @@ function build(b: Base, o: SetupOpts): Rig {
   const scripts = o.scripts ?? {};
   const s = new Scheduler({
     store: b.store, engine: b.engine, monitor, leases, esa, ...(scripted ? { scripted } : {}), scripts, launchSpec,
+    ...(claude ? { claude, meter, anthropicDown: (a: AccountName) => downs.get(a), reportDown } : {}),
     config: () => b.cfg, paths: b.paths, clock: b.clock, dev: o.dev ?? false, plan,
   });
   let closed = false;
   const r: Rig = {
-    ...b, esa, scripted, monitor, leases, inputs, decisions, specInputs, scripts, s, specError: undefined,
+    ...b, esa, scripted, claude, meter, downs, reported, monitor, leases, inputs, decisions, specInputs, scripts, s, specError: undefined,
     restart: async (o2 = {}) => {
       await s.close();
       const next = build(b, o2);

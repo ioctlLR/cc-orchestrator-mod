@@ -26,6 +26,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Engine } from 'external-subagents/core';
+import type { ClaudeBackend, SpawnFn } from '../anthropic/backend.ts';
+import type { AnthropicDowns } from '../anthropic/down.ts';
+import type { HaikuDeps } from '../anthropic/haiku.ts';
+import type { AnthropicMeter } from '../anthropic/usage.ts';
+import type { ClaudeVersionCheck } from '../anthropic/version.ts';
 import { ScriptedBackend } from '../backends/scripted.ts';
 import type { AttemptHandle, LaunchSpec } from '../backends/types.ts';
 import type { ConfigSource, FleetConfig, TemplateDef } from '../config/types.ts';
@@ -108,7 +113,11 @@ const GIT_HOOKS_DIR = path.resolve(import.meta.dirname, '..', '..', 'assets', 'g
 /** Where G75's refused-egress log goes: <state>/egress/refused.jsonl, one Refusal as JSON per line. */
 const EGRESS_LOG = 'refused.jsonl';
 
-export interface WireDeps { args: Args; paths: Paths; clock?: Clock }
+export interface WireDeps {
+  args: Args; paths: Paths; clock?: Clock;
+  /** 4k STUB (tests only): spawns the Anthropic line in place of 4a's spawnSandboxed, for ClaudeBackend and Haiku. */
+  claudeSpawn?: SpawnFn;
+}
 
 export interface FleetdParts {
   store: Store; engine: TemplateEngine; ports: FleetPorts; subPorts: SubPorts; gate: PolicyGate;
@@ -116,6 +125,10 @@ export interface FleetdParts {
   egress: EgressProxy; cleanup: Cleanup; external: ExternalChecks; merge: Merge;
   scripts: Record<string, ScriptAct>; launchSpec: (i: LaunchSpecInput) => Promise<LaunchSpec>;
   scheduler: Scheduler; server: SocketServer;
+  /** 4k STUB (test/daemon/wiring-anthropic.test.ts): the Anthropic half. */
+  meter: AnthropicMeter; claude: ClaudeBackend; downs: AnthropicDowns; claudeVersion: ClaudeVersionCheck;
+  /** 4i's haiku() deps, bound for step 3 (nothing in step 2 calls it). */
+  haikuDeps: HaikuDeps;
 }
 
 export interface Fleetd {

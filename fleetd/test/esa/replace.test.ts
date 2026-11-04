@@ -72,6 +72,15 @@
 //   T1 A recorded approval allows one matching call (§6 Replacement): an ask approved once while no live check waits
 //      (a new gate) leaves a replacement approval for (task, attempts row, tool, normalised input); the replacement
 //      job's first such call is allowed with no ask (takeReplacement), the next identical call asks again.
+//   R2 (4k, G59, G445; §11a "dies with fleetd, then re-run if stateless, else replaced from its handoff") the claude
+//      branch of replaceAfterRestart: a running attempts row with endpoint 'anthropic' and no handoff gets 4h's
+//      transcriptHandoff(sessionPaths(paths, task, row.n, seq).configDir, RESTART_WHY, { sessionId }) for the
+//      attempt's latest sessions row (its seq; its engine_session_id as sessionId when set), when that yields one;
+//      a row whose task is a check (fn 'check': a judge, Fable answering a question) gets none, since its output is
+//      discarded and it is re-run; no session, or nothing in the transcript, leaves no handoff. Every such task is
+//      requeued with no attempt used, as R1. A handoff already on the row (a stop's) wins. ESA rows are R1's.
+//      When the row's account token is readable (readToken(paths, row.account)), the handoff is built with its
+//      secretForms as `secrets`, so a token the transcript holds is cut (G453; 4k test review).
 //
 // Left open: a parked attempt at restart (G201: planOutage's unpark withdraws the open ask or question, against §6
 // Replacement's "the answer or approval already recorded", and nothing requeues a parked task after an approval with
@@ -90,6 +99,11 @@ import {
   ROUTER_ENDINGS_CAP, replaceAfterRestart, replacementFor, stopAttempt, stopMode, workersPort,
 } from '../../src/esa/replace.ts';
 import { RESTART_WHY, TRANSCRIPT_MAX_BYTES, esaJobDir, handoffFromJob } from '../../src/esa/handoff-file.ts';
+import { HANDOFF_HEADER, transcriptHandoff } from '../../src/anthropic/handoff.ts';
+import { sessionPaths } from '../../src/anthropic/launch.ts';
+import { REDACTED } from '../../src/anthropic/redact.ts';
+import { FAKE_TOKEN } from '../helpers/fake-claude.ts';
+import { cardAt, latest } from '../templates/harness-4d.ts';
 import { EsaBackend } from '../../src/esa/backend.ts';
 import { LeasePool } from '../../src/esa/leases.ts';
 import { createCitationValidator } from '../../src/policy/citations.ts';
@@ -525,5 +539,141 @@ describe('after a restart (R1, T1)', () => {
     assert.equal(r.h.store.asks.pending().filter((a) => a.task === l.task.id).length, 1, 'the next identical call asks');
     again.abort.abort(new Error('end of test'));
     await again.verdict;
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// R2: the claude branch (4k)
+
+/** A card walked to `node` held running, its attempts row made an Anthropic one (as 8b's loop writes it). */
+async function claudeRowAt(r: Rig, node: string): Promise<{ task: number; attemptId: number; n: number }> {
+  const cardRoot = await cardAt(r.h, node);
+  const t = latest(r.h.store, cardRoot, node);
+  const row = r.h.store.attempts.byTask(t.id).find((a) => a.state === 'running');
+  assert.ok(row, `harness: ${node} has a running attempts row`);
+  r.h.store.db.prepare("UPDATE attempts SET endpoint = 'anthropic', model = 'opus' WHERE id = ?").run(row.id);
+  return { task: t.id, attemptId: row.id, n: row.n };
+}
+
+/** A Claude session's transcript as the engine writes it: <configDir>/projects/<slug>/<sessionId>.jsonl. */
+function claudeTranscript(r: Rig, c: { task: number; n: number }, seq: number, sessionId: string, said: string): string {
+  const { configDir } = sessionPaths(r.p, c.task, c.n, seq);
+  const file = path.join(configDir, 'projects', '-wt-scratch', `${sessionId}.jsonl`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const line = (content: unknown[]) => JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', role: 'assistant', content } });
+  fs.writeFileSync(file, [
+    JSON.stringify({ type: 'user', message: { role: 'user', content: 'Gather the facts.' } }),
+    line([{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: 'src/a.ts' } }]),
+    line([{ type: 'text', text: said }]),
+  ].join('\n') + '\n');
+  return configDir;
+}
+
+describe('after a restart: Claude attempts (R2, 4k)', () => {
+  it('R2: a producer\'s row gets the transcript handoff of its latest session; requeued with no attempt used', async () => {
+    const r = rig();
+    const c = await claudeRowAt(r, 'facts');
+    r.h.store.attempts.addSession(c.attemptId, { engine_session_id: 'sess-old' });
+    r.h.store.attempts.addSession(c.attemptId, { engine_session_id: 'sess-new' });
+    claudeTranscript(r, c, 1, 'sess-old', 'OLD-SESSION words');
+    const dir = claudeTranscript(r, c, 2, 'sess-new', 'NEW-SESSION: read the card, two facts gathered');
+    assert.deepEqual(await replaceAfterRestart({ store: r.h.store, engine: r.h.engine, paths: r.p }), [c.task]);
+    const want = transcriptHandoff(dir, RESTART_WHY, { sessionId: 'sess-new' });
+    assert.ok(want?.startsWith(HANDOFF_HEADER), 'harness: the transcript yields a handoff');
+    const row = r.h.store.attempts.get(c.attemptId)!;
+    assert.equal(row.state, 'running', 'the row stays running');
+    assert.equal(row.handoff, want);
+    assert.match(row.handoff as string, /NEW-SESSION/);
+    assert.doesNotMatch(row.handoff as string, /OLD-SESSION/);
+    const t = r.h.store.tasks.get(c.task)!;
+    assert.deepEqual([t.state, t.failed_attempts], ['queued', 0]);
+    assert.equal(r.h.store.attempts.byTask(c.task).length, 1, 'no second row');
+    assert.deepEqual(replacementFor(r.h.store, c.task), { attemptId: c.attemptId, attemptN: c.n, handoff: want });
+  });
+
+  it('R2: a session with no engine session id: the newest transcript in its config dir', async () => {
+    const r = rig();
+    const c = await claudeRowAt(r, 'facts');
+    r.h.store.attempts.addSession(c.attemptId, {});
+    const dir = claudeTranscript(r, c, 1, 'whatever-id', 'UNNAMED-SESSION words');
+    await replaceAfterRestart({ store: r.h.store, engine: r.h.engine, paths: r.p });
+    assert.equal(r.h.store.attempts.get(c.attemptId)?.handoff, transcriptHandoff(dir, RESTART_WHY));
+    assert.match(r.h.store.attempts.get(c.attemptId)?.handoff as string, /UNNAMED-SESSION/);
+  });
+
+  it('R2: a judge (a check) gets no handoff and is re-run: requeued, no attempt used', async () => {
+    const r = rig();
+    const c = await claudeRowAt(r, 'judge-tests');
+    assert.equal(r.h.store.tasks.get(c.task)?.fn, 'check', 'harness: judge-tests is a check');
+    r.h.store.attempts.addSession(c.attemptId, { engine_session_id: 'sess-j' });
+    claudeTranscript(r, c, 1, 'sess-j', 'JUDGE words that are discarded');
+    assert.deepEqual(await replaceAfterRestart({ store: r.h.store, engine: r.h.engine, paths: r.p }), [c.task]);
+    const row = r.h.store.attempts.get(c.attemptId)!;
+    assert.deepEqual([row.state, row.handoff], ['running', null]);
+    const t = r.h.store.tasks.get(c.task)!;
+    assert.deepEqual([t.state, t.failed_attempts], ['queued', 0]);
+  });
+
+  it('R2: no session, or a transcript with nothing in it, leaves no handoff; the task is still requeued', async () => {
+    const r = rig();
+    const c = await claudeRowAt(r, 'facts');
+    assert.deepEqual(await replaceAfterRestart({ store: r.h.store, engine: r.h.engine, paths: r.p }), [c.task]);
+    assert.equal(r.h.store.attempts.get(c.attemptId)?.handoff, null);
+    assert.equal(r.h.store.tasks.get(c.task)?.state, 'queued');
+
+    const r2 = rig();
+    const d = await claudeRowAt(r2, 'facts');
+    r2.h.store.attempts.addSession(d.attemptId, { engine_session_id: 'sess-e' });
+    const { configDir } = sessionPaths(r2.p, d.task, d.n, 1);
+    fs.mkdirSync(path.join(configDir, 'projects', 'x'), { recursive: true });
+    fs.writeFileSync(path.join(configDir, 'projects', 'x', 'sess-e.jsonl'), '{"type":"user","message":{"role":"user","content":"hi"}}\n');
+    assert.deepEqual(await replaceAfterRestart({ store: r2.h.store, engine: r2.h.engine, paths: r2.p }), [d.task]);
+    assert.equal(r2.h.store.attempts.get(d.attemptId)?.handoff, null);
+  });
+
+  it('R2: a handoff already on a Claude row wins over the transcript', async () => {
+    const r = rig();
+    const c = await claudeRowAt(r, 'facts');
+    r.h.store.attempts.addSession(c.attemptId, { engine_session_id: 'sess-s' });
+    claudeTranscript(r, c, 1, 'sess-s', 'TRANSCRIPT words');
+    r.h.store.attempts.setHandoff(c.attemptId, 'the stop handoff');
+    await replaceAfterRestart({ store: r.h.store, engine: r.h.engine, paths: r.p });
+    assert.equal(r.h.store.attempts.get(c.attemptId)?.handoff, 'the stop handoff');
+  });
+
+  it('R2: an ESA row beside a Claude row: each by its own branch (the Claude row never read as an ESA job)', async () => {
+    const r = rig();
+    const l = await launchTests(r);
+    r.esa.event(l.job, { type: 'session_start', conversation_id: 'c-1' });
+    await settle();
+    const file = esaJob(r.p.esaState, l.job, 'the ESA job\'s words');
+    const c = await claudeRowAt(r, 'facts');
+    r.h.store.attempts.addSession(c.attemptId, { engine_session_id: 'sess-c' });
+    const dir = claudeTranscript(r, c, 1, 'sess-c', 'CLAUDE words');
+    const got = await replaceAfterRestart({ store: r.h.store, engine: r.h.engine, paths: r.p });
+    assert.deepEqual([...got].sort((a, b) => a - b), [l.task.id, c.task].sort((a, b) => a - b));
+    assert.equal(r.h.store.attempts.get(l.attemptId)?.handoff, await expected(file));
+    assert.equal(r.h.store.attempts.get(c.attemptId)?.handoff, transcriptHandoff(dir, RESTART_WHY, { sessionId: 'sess-c' }));
+  });
+});
+
+describe('after a restart: the Claude handoff is redacted (R2, 4k)', () => {
+  it('R2: a token the transcript holds is cut when the account\'s token is readable', async () => {
+    const r = rig();
+    const c = await claudeRowAt(r, 'facts');
+    r.h.store.attempts.addSession(c.attemptId, { engine_session_id: 'sess-t' });
+    claudeTranscript(r, c, 1, 'sess-t', `LEAKED-TEXT: the env said ${FAKE_TOKEN} somewhere`);
+    // A config dir with accounts/owner.token (0600), beside the rig's basic tree.
+    const cfgDir = tmpDir('fleetd-4k-restart-cfg-');
+    fs.mkdirSync(path.join(cfgDir, 'accounts'), { recursive: true });
+    fs.writeFileSync(path.join(cfgDir, 'accounts', 'owner.token'), `${FAKE_TOKEN}\n`, { mode: 0o600 });
+    fs.chmodSync(path.join(cfgDir, 'accounts', 'owner.token'), 0o600);
+    assert.equal(r.h.store.attempts.get(c.attemptId)?.account, 'owner', 'harness: the row\'s account');
+    await replaceAfterRestart({ store: r.h.store, engine: r.h.engine, paths: { ...r.p, configDir: cfgDir } });
+    const h = r.h.store.attempts.get(c.attemptId)?.handoff as string;
+    assert.equal(typeof h, 'string');
+    assert.match(h, /LEAKED-TEXT/);
+    assert.ok(!h.includes(FAKE_TOKEN), 'the token is cut');
+    assert.ok(h.includes(REDACTED));
   });
 });

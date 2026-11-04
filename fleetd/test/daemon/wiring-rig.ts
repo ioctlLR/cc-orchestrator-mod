@@ -6,7 +6,11 @@
 // bare clone of the scratch repo, then wireFleetd() with every component's start and stop wrapped to log
 // `start:<name>`, `begin:<name>`, `end:<name>`. Nothing is started; a test calls w.d.start().
 // fakeEsaLaunch(w): before the scheduler starts, the EsaBackend's launch and live are replaced, so a local task
-// "launches" a StopHandle (no pi); every LaunchSpec is recorded.
+// "launches" a StopHandle (no pi); every LaunchSpec is recorded. fakeClaudeLaunch(w): the same for 4k's ClaudeBackend.
+// 4k: every world's --claude-bin is <root>/bin/claude, a symlink to a shim that prints `o.version` (default
+// `2.1.318 (Claude Code)`, as the real 2.1.318 does) and records its arguments and environment (w.versionLog); its
+// --mod-dir is the repo's mod/. `o.token` writes accounts/owner.token (FAKE_TOKEN, 0600; its mtime when given);
+// `o.claudeSpawn` is WireDeps.claudeSpawn.
 
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -14,6 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import type { SpawnFn } from '../../src/anthropic/backend.ts';
 import type { AttemptHandle, LaunchSpec } from '../../src/backends/types.ts';
 import type { Args } from '../../src/daemon/args.ts';
 import { paths, type Paths } from '../../src/daemon/paths.ts';
@@ -26,13 +31,44 @@ import { fleetClone, gitTry } from '../helpers/git-repo.ts';
 import { RouterFake } from '../helpers/router-fake.ts';
 import { EXIT_MERGE, FIX_MODEL, FLASH, IMPLEMENT_MODEL, SCRATCH_FILES, stackConfig } from '../helpers/stack-config.ts';
 import { removeTree } from '../helpers/tmp.ts';
+import { FAKE_TOKEN } from '../helpers/fake-claude.ts';
+
+/** The repo's mod/ (--mod-dir's default, G442). */
+export const MOD_DIR = path.resolve(import.meta.dirname, '..', '..', '..', 'mod');
 
 export const KEY = 'local/afward/scratch';
 export const NOMERGE = 'local/afward/nomerge';
 
 delete process.env.ESA_ROUTER_API_KEY;   // as main.ts does: the key file, not the environment
 
-export interface W { root: string; p: Paths; front: RouterFake; clone: string; d: Fleetd; log: string[] }
+export interface W {
+  root: string; p: Paths; front: RouterFake; clone: string; d: Fleetd; log: string[];
+  args: Args; versionLog: { args: string; env: string };
+}
+
+export interface WorldOpts {
+  dev?: boolean; seed?: (store: Store, w: { p: Paths; clone: string }) => void;
+  /** 4k: what the --claude-bin shim prints for --version (exit 0); null: --claude-bin names no file. */
+  version?: string | null;
+  /** 4k: write accounts/owner.token (FAKE_TOKEN, 0600), with this mtime (ms) when given. */
+  token?: boolean | { mtimeMs: number };
+  claudeSpawn?: SpawnFn;
+}
+
+/** <root>/bin/claude → <root>/bin/claude-shim: prints `out`, records "$@" and its environment. */
+function versionShim(root: string, out: string | null): { bin: string; log: { args: string; env: string } } {
+  const dir = path.join(root, 'bin');
+  fs.mkdirSync(dir, { recursive: true });
+  const log = { args: path.join(dir, 'version.args'), env: path.join(dir, 'version.env') };
+  const bin = path.join(dir, 'claude');
+  if (out === null) return { bin, log };
+  const shim = path.join(dir, 'claude-shim');
+  const q = (v: string): string => `'${v.replaceAll("'", `'\\''`)}'`;
+  fs.writeFileSync(shim, `#!/bin/sh\nprintf '%s\\n' "$@" > ${q(log.args)}\n/usr/bin/env > ${q(log.env)}\nprintf '%s\\n' ${q(out)}\n`);
+  fs.chmodSync(shim, 0o755);
+  fs.symlinkSync(shim, bin);
+  return { bin, log };
+}
 const live: W[] = [];
 const restores: (() => void)[] = [];
 
@@ -62,7 +98,7 @@ export function stub(log: string[], proto: object, method: string, label: string
   restores.push(() => { o[method] = orig; });
 }
 
-export async function world(o: { dev?: boolean; seed?: (store: Store, w: { p: Paths; clone: string }) => void } = {}): Promise<W> {
+export async function world(o: WorldOpts = {}): Promise<W> {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fwire-')));
   const front = new RouterFake();
   const key = randomBytes(12).toString('hex');
@@ -74,6 +110,9 @@ export async function world(o: { dev?: boolean; seed?: (store: Store, w: { p: Pa
     stateDir: path.join(root, 'state'), configDir: path.join(root, 'config'), socket: path.join(root, 'run', 'fleetd.sock'),
     projects: path.join(root, 'state', 'projects'), dev: o.dev ?? true,
   };
+  const shim = versionShim(root, o.version === undefined ? '2.1.318 (Claude Code)' : o.version);
+  args.claudeBin = shim.bin;
+  args.modDir = MOD_DIR;
   const p = paths(args);
   fs.mkdirSync(p.stateDir, { recursive: true, mode: 0o750 });
   ensureGitconfig(p);
@@ -82,11 +121,17 @@ export async function world(o: { dev?: boolean; seed?: (store: Store, w: { p: Pa
     routerUrl: front.url, key, pollMs: 300, flashOnly: true,
     projects: { [KEY]: { checkout: src, merge: { ...EXIT_MERGE } }, [NOMERGE]: { checkout: path.join(root, 'src', 'nomerge') } },
   });
+  if (o.token) {
+    const f = path.join(args.configDir, 'accounts', 'owner.token');
+    fs.writeFileSync(f, `${FAKE_TOKEN}\n`, { mode: 0o600 });
+    fs.chmodSync(f, 0o600);
+    if (typeof o.token === 'object') fs.utimesSync(f, o.token.mtimeMs / 1000, o.token.mtimeMs / 1000);
+  }
   if (o.seed) {
     const store = Store.open(p.db, realClock);
     try { o.seed(store, { p, clone }); } finally { store.close(); }
   }
-  const d = wireFleetd({ args, paths: p });
+  const d = wireFleetd({ args, paths: p, ...(o.claudeSpawn !== undefined ? { claudeSpawn: o.claudeSpawn } : {}) });
   const log: string[] = [];
   for (const c of d.components) {
     const start = c.start;
@@ -94,7 +139,7 @@ export async function world(o: { dev?: boolean; seed?: (store: Store, w: { p: Pa
     c.start = async () => { log.push(`start:${c.name}`); await start(); };
     c.stop = async () => { log.push(`begin:${c.name}`); await stop(); log.push(`end:${c.name}`); };
   }
-  const w = { root, p, front, clone, d, log };
+  const w: W = { root, p, front, clone, d, log, args, versionLog: shim.log };
   live.push(w);
   return w;
 }
@@ -145,6 +190,18 @@ export function fakeEsaLaunch(w: W): { launched: LaunchSpec[]; handles: StopHand
   const handles: StopHandle[] = [];
   spy(w.log, Scheduler.prototype, 'start', 'scheduler.start', () => {
     const b = part(w, 'esaBackend');
+    b.launch = async (spec: LaunchSpec) => { launched.push(spec); const h = new StopHandle(spec.attemptId, w.log); handles.push(h); return h; };
+    b.live = () => handles.filter((h) => h.st !== 'ended');
+  });
+  return { launched, handles };
+}
+
+/** 4k: as fakeEsaLaunch, for the ClaudeBackend: an Anthropic task "launches" a StopHandle; every spec recorded. */
+export function fakeClaudeLaunch(w: W): { launched: LaunchSpec[]; handles: StopHandle[] } {
+  const launched: LaunchSpec[] = [];
+  const handles: StopHandle[] = [];
+  spy(w.log, Scheduler.prototype, 'start', 'scheduler.start(claude)', () => {
+    const b = part(w, 'claude');
     b.launch = async (spec: LaunchSpec) => { launched.push(spec); const h = new StopHandle(spec.attemptId, w.log); handles.push(h); return h; };
     b.live = () => handles.filter((h) => h.st !== 'ended');
   });

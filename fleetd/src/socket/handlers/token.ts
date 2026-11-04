@@ -1,6 +1,6 @@
 // token (STEP-2-PLAN §3 Item 4 4f; G440; DESIGN §8 "`/fleet token` shows status and expiry only and never
-// accepts a token"). STUB: the rules are in test/socket/token.test.ts's header. 4k registers it and takes
-// `token` out of LATER_CALLS.
+// accepts a token"). The rules are in test/socket/token.test.ts's header (built in 4f; the STUB note here was
+// obsolete). 4k registers it and takes `token` out of LATER_CALLS.
 
 import type { AccountName } from '../../domain.ts';
 import type { FleetConfig } from '../../config/types.ts';

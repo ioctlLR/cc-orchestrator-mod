@@ -258,7 +258,7 @@ describe('call table', () => {
     await assert.rejects(construct([spec('status', false), spec('status', false)]));
   });
 
-  for (const name of ['attach', 'detach', 'poll_wakes', 'token']) {
+  for (const name of ['attach', 'detach', 'poll_wakes', ...Object.keys(LATER_CALLS)]) {   // 4k: `token` left LATER_CALLS
     it(`refuses a call named ${name} (built in or later)`, async () => {
       await assert.rejects(construct([spec(name, ACTING_CALLS.includes(name as never))]));
     });

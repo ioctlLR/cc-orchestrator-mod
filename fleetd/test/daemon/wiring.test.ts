@@ -30,8 +30,8 @@
 //   W2 parts: LeasePool, EsaBackend (its required treeHash dep, G328/G329, is type-checked, not observed here),
 //      EgressProxy whose refusals main persists under <state>/egress/ (G75: JSONL, each line the Refusal as JSON;
 //      the file name is the implementer's), Cleanup, ExternalChecks,
-//      Merge, the Scheduler; a ScriptedBackend only under --dev, and without it a card's facts waits `ready` with
-//      ANTHROPIC_NOT_BUILT and no attempts row [G54].
+//      Merge, the Scheduler; a ScriptedBackend only under --dev, and without it (and with no token, 4k) a card's
+//      facts waits `ready` with the no-token reason and no attempts row [G54, G440].
 //   W3 scripts: exactly test, integrate, land, merge (the loop dispatches the acts, G380). Unrouted outcomes
 //      resolve null (the task left running, the runner's issue stands): a pre-judge on a project with no merge.json
 //      is null and one engineer issue (G334's decision for 9b; G241's and G370's nulls likewise). Each act calls
@@ -84,7 +84,7 @@ import { Integrate } from '../../src/runners/integrate.ts';
 import { Land } from '../../src/runners/land.ts';
 import { Merge } from '../../src/runners/merge.ts';
 import { TestRun } from '../../src/runners/test-run.ts';
-import { ANTHROPIC_NOT_BUILT, Scheduler } from '../../src/scheduler/loop.ts';
+import { Scheduler } from '../../src/scheduler/loop.ts';
 import type { Store } from '../../src/store/store.ts';
 import type { EffectOp } from '../../src/templates/plan.ts';
 import { TemplateEngine } from '../../src/templates/engine.ts';
@@ -149,7 +149,7 @@ describe('fleetd wiring (9b)', () => {
     assert.equal(lines[0]!.reason, 'ip-literal');
   });
 
-  it('W2: without --dev there is no ScriptedBackend, and facts waits ready with G54\'s reason', async () => {
+  it('W2: without --dev there is no ScriptedBackend, and with no token facts waits ready with the no-token reason (4k)', async () => {
     const w = await world({ dev: false });
     await w.d.start();
     assert.equal(w.d.parts.scripted, undefined);
@@ -159,7 +159,7 @@ describe('fleetd wiring (9b)', () => {
     part(w, 'scheduler').kick();
     const facts = await until('facts left ready with the reason', () => {
       const t = store.tasks.byRoot(cardRoot).find((x) => x.node === 'facts');
-      return t !== undefined && t.state === 'ready' && t.state_reason === ANTHROPIC_NOT_BUILT ? t : undefined;
+      return t !== undefined && t.state === 'ready' && t.state_reason === 'no Anthropic token for account owner: run `fleet token set owner`' ? t : undefined;
     }, 10_000);
     await part(w, 'scheduler').idle();
     assert.deepEqual(store.attempts.byTask(facts.id), [], 'no attempts row');

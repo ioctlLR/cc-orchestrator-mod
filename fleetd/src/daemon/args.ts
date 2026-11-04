@@ -12,6 +12,11 @@ export interface Args {
   /** The bare clones' root (G42): `~/projects`, or `<state-dir>/projects` with --state-dir. */
   projects: string;
   dev: boolean;
+  /** 4k (G442) STUB: `--claude-bin`, default `<home>/.local/bin/claude` (wire.ts takes its realpath). Required once
+   * parseArgs sets it (test/daemon/wiring-anthropic.test.ts). */
+  claudeBin?: string;
+  /** 4k (G442) STUB: `--mod-dir`, default the repo's `mod/` resolved from fleetd's own path. */
+  modDir?: string;
 }
 
 export interface ArgsError {

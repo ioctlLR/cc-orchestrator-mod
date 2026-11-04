@@ -1,0 +1,293 @@
+// Sub-item 4k: the scheduler's Anthropic launches (STEP-2-PLAN §1 "Anthropic seams", §3 Item 4 → 4k bullet 2; DESIGN
+// §5 Anthropic, levers 1–4, Endpoint outage; §11a; G54, G438, G439, G440, G460). Replaces loop-control.test.ts's
+// G54 cases (ANTHROPIC_NOT_BUILT is deleted). Rig: loop-rig.ts (FakeClaudeBackend, FakeMeter, rig.downs).
+//
+// Seam (4k's; typed stubs in src/scheduler/loop.ts):
+//   SchedulerDeps gains
+//     claude?: AgentBackend & { hasToken(account: AccountName): boolean };   // wire.ts: the ClaudeBackend
+//     meter?: { canStart(account): { ok: true } | { ok: false; reason: string; until?: number } };   // 4g's meter
+//     anthropicDown?: (account: AccountName) => string | undefined;          // wire.ts: AnthropicDowns.reason
+//     reportDown?: (account: AccountName, why: AnthropicDown) => void;       // wire.ts: AnthropicDowns.report
+//   ANTHROPIC_NOT_BUILT is no longer exported.
+//
+// Rules pinned here [sources]:
+//   B1 An Anthropic-typed ready task (an agent type with `model`, or a judge-performed task as config's type
+//      `judge`), account = its pipeline's, not while stopped, outside the planner (never in `ready`):
+//      (a) claude given and claude.hasToken(account): anthropicDown(account) defined → that string is its
+//          state_reason, nothing claimed; else meter.canStart(account): a refusal's `reason` is its state_reason,
+//          nothing claimed; ok → claim → attempts row { endpoint 'anthropic', model: the type's, account } →
+//          started → launchSpec → claude.launch. This holds under --dev too: a token wins over ScriptedBackend.
+//      (b) else under --dev with a ScriptedBackend: scripted.launch, as 8b's A rule (canStart never asked).
+//      (c) else ready with state_reason "no Anthropic token for account <a>: run `fleet token set <a>`", no row,
+//          no launch [G440, G54's message gone].
+//      canStart is asked only for a launch it would start (once per launch, G460: its ok counts a start): never
+//      for a task with no token, an account down, or while stopped.
+//   B2 A launch rejected with ClaudeLaunchError 'no-token' or 'token-file' is an outage: no attempt used, the task
+//      requeued (its attempts row left running) [G440: "no launch", not the worker's fault]. 'no-token' (the file
+//      went between hasToken and the read): the next tick's hasToken is false, so the no-token reason. 'token-file'
+//      (present to hasToken, which checks link, type, owner and mode, but refused by readToken: empty, malformed):
+//      reportDown(account, { kind: 'auth', reason: <the error's message, which names `fleet token set`> }), so the
+//      account is down auth-style (cleared when the token file's mtime changes, down.test.ts D3; the engineer gets
+//      token-auth:<account>) and later ticks show that reason with no relaunch (orchestrator's ruling, 4k test
+//      review). Any other rejection stays 8b's attempt-failed harness.
+//   B3 Claude handles are not local: /fleet stop and pause leave them alone (Anthropic agents need no GPU; DESIGN
+//      §5 Paused), and they launch under pause.
+//   B4 G460's follow-up: a canStart refusal with no `until` (a server window at the cap with no resetsAt) raises
+//      the engineer's issue standalone_key `anthropic-cap:<account>` once, not at every tick; a refusal with an
+//      `until` raises none (it clears by itself); the issue is resolved once canStart says ok again.
+//
+// Proposed here (gaps): the issue key in B4 and the engineer as its recipient; B2's kind 'auth' for a refused file.
+
+import { describe, it, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { ClaudeLaunchError } from '../../src/anthropic/backend.ts';
+import * as loopModule from '../../src/scheduler/loop.ts';
+import { JUDGE_ONLY, closeRigs, direct, model, IMPLEMENT, pipelineOf, runningRow, setup, task, tick, typeOf, type Rig } from './loop-rig.ts';
+
+afterEach(closeRigs);
+
+const noToken = (a: string): string => `no Anthropic token for account ${a}: run \`fleet token set ${a}\``;
+const last = <T>(xs: T[]): T => { const x = xs.at(-1); assert.ok(x !== undefined, 'non-empty'); return x; };
+
+function assertWaiting(r: Rig, t: number, reason: string): void {
+  assert.equal(task(r, t).state, 'ready');
+  assert.equal(task(r, t).state_reason, reason);
+  assert.equal(r.store.attempts.byTask(t).length, 0, 'no attempts row');
+}
+
+describe('B1: which backend runs an Anthropic-typed task', () => {
+  it('ANTHROPIC_NOT_BUILT is gone', () => {
+    assert.equal(Object.hasOwn(loopModule, 'ANTHROPIC_NOT_BUILT'), false);
+  });
+
+  it('(a) a token: ClaudeBackend after canStart; the anthropic endpoint, the type\'s model, started first', async () => {
+    const r = setup({ claude: { tokens: ['owner'] } });
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    const judge = pipelineOf(r, JUDGE_ONLY.name);
+    await tick(r);
+    const c = r.claude!;
+    assert.deepEqual(c.specs.map((s) => s.task.id).sort((a, b) => a - b), [fg, judge].sort((a, b) => a - b));
+    assert.deepEqual(c.stateAtLaunch, ['running', 'running']);
+    assert.equal(r.esa.specs.length, 0);
+    for (const [t, type] of [[fg, 'fact-gatherer'], [judge, 'judge']] as const) {
+      const a = runningRow(r, t);
+      assert.deepEqual([a.endpoint, a.model, a.account, a.n], ['anthropic', 'opus', 'owner', 1]);
+      const spec = c.specs.find((s) => s.task.id === t)!;
+      assert.deepEqual(spec.type, typeOf(r, type));
+      assert.equal(spec.account, 'owner');
+      assert.equal(spec.attemptId, a.id);
+    }
+    assert.deepEqual(r.meter.calls, ['owner', 'owner'], 'canStart once per launch');
+    assert.deepEqual(last(r.inputs).ready, [], 'never in the planner\'s input');
+  });
+
+  it('(a) under --dev a token wins over ScriptedBackend', async () => {
+    const r = setup({ dev: true, scripted: true, claude: { tokens: ['owner'] } });
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    await tick(r);
+    assert.deepEqual(r.claude!.specs.map((s) => s.task.id), [fg]);
+    assert.equal(r.scripted!.specs.length, 0);
+  });
+
+  it('(b) no token under --dev: ScriptedBackend, and canStart is not asked', async () => {
+    const r = setup({ dev: true, scripted: true, claude: { tokens: [] } });
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    await tick(r);
+    assert.deepEqual(r.scripted!.specs.map((s) => s.task.id), [fg]);
+    assert.equal(r.claude!.specs.length, 0);
+    assert.deepEqual(r.meter.calls, []);
+    assert.equal(runningRow(r, fg).endpoint, 'anthropic');
+  });
+
+  it('(c) no token and no --dev: ready with the reason naming `fleet token set <account>`, per account', async () => {
+    const r = setup({ claude: { tokens: ['owner'] } });
+    await r.s.start();
+    const mine = direct(r, 'fact-gatherer');
+    const hers = direct(r, 'fact-gatherer', { account: 'second' });
+    await tick(r);
+    await tick(r);
+    assert.equal(task(r, mine).state, 'running', 'the account with a token runs');
+    assertWaiting(r, hers, noToken('second'));
+    assert.deepEqual(r.claude!.specs.map((s) => s.task.id), [mine]);
+    assert.deepEqual(r.meter.calls, ['owner'], 'never asked for an account with no token');
+    assert.deepEqual(last(r.inputs).ready, []);
+  });
+
+  for (const o of [{ dev: false, scripted: false }, { dev: true, scripted: false }, { dev: false, scripted: true }]) {
+    it(`(c) with no ClaudeBackend given at all (dev ${o.dev}, scripted backend ${o.scripted}): the no-token reason`, async () => {
+      const r = setup(o);
+      await r.s.start();
+      const fg = direct(r, 'fact-gatherer');
+      const judge = pipelineOf(r, JUDGE_ONLY.name);
+      await tick(r);
+      for (const t of [fg, judge]) assertWaiting(r, t, noToken('owner'));
+      assert.equal(r.esa.specs.length + (r.scripted?.specs.length ?? 0), 0);
+    });
+  }
+
+  it('the token is asked at each tick: a token set later launches the waiting task', async () => {
+    const r = setup({ claude: { tokens: [] } });
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    await tick(r);
+    assertWaiting(r, fg, noToken('owner'));
+    r.claude!.tokens.add('owner');
+    await tick(r);
+    assert.equal(task(r, fg).state, 'running');
+    assert.deepEqual(r.claude!.specs.map((s) => s.task.id), [fg]);
+  });
+
+  it('(a) canStart refused: its reason is the state_reason and nothing is claimed; an ok later launches', async () => {
+    const r = setup({ claude: { tokens: ['owner'] } });
+    const why = 'Anthropic account owner: slower starts (u 0.85); the next start at 12:05';
+    r.meter.answer = () => ({ ok: false, reason: why, until: r.clock.now() + 60_000 });
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    await tick(r);
+    assertWaiting(r, fg, why);
+    assert.equal(r.claude!.specs.length, 0);
+    assert.equal(r.meter.calls.length, 1, 'asked once this tick');
+    r.meter.answer = () => ({ ok: true });
+    await tick(r);
+    assert.equal(task(r, fg).state, 'running');
+    assert.equal(r.meter.calls.length, 2);
+    assert.equal(r.store.issues.open('owner').filter((i) => i.standalone_key === 'anthropic-cap:owner').length, 0,
+      'a refusal with an until raises no cap issue (B4)');
+  });
+
+  it('(a) an account down (G439): its reason, nothing claimed, canStart not asked; launches once it clears', async () => {
+    const r = setup({ claude: { tokens: ['owner', 'second'] } });
+    const why = 'Anthropic account owner is down: the Anthropic API could not be reached (the next probe at 12:01)';
+    r.downs.set('owner', why);
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    const hers = direct(r, 'fact-gatherer', { account: 'second' });
+    await tick(r);
+    assertWaiting(r, fg, why);
+    assert.equal(task(r, hers).state, 'running', 'down is per account');
+    assert.deepEqual(r.meter.calls, ['second']);
+    r.downs.delete('owner');
+    await tick(r);
+    assert.equal(task(r, fg).state, 'running');
+    assert.deepEqual(r.meter.calls, ['second', 'owner']);
+  });
+
+  it('a down account with no token shows the no-token reason (the token is the first thing to fix)', async () => {
+    const r = setup({ claude: { tokens: [] } });
+    r.downs.set('owner', 'Anthropic account owner is down: the token was refused');
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    await tick(r);
+    assertWaiting(r, fg, noToken('owner'));
+  });
+
+  it('not while stopped: nothing launched and canStart not asked; resume launches', async () => {
+    const r = setup({ claude: { tokens: ['owner'] } });
+    await r.s.start();
+    r.s.stop();
+    await r.s.idle();
+    const fg = direct(r, 'fact-gatherer');
+    await tick(r);
+    assert.equal(task(r, fg).state, 'ready');
+    assert.equal(r.claude!.specs.length, 0);
+    assert.deepEqual(r.meter.calls, []);
+    r.s.resume();
+    await tick(r);
+    assert.equal(task(r, fg).state, 'running');
+  });
+});
+
+describe('B2: a launch rejected for its token', () => {
+  it('\'no-token\' (the file went away after hasToken): an outage, then the no-token reason, no relaunch', async () => {
+    const r = setup({ claude: { tokens: ['owner'] } });
+    r.claude!.fail = new ClaudeLaunchError('no-token', 'owner', noToken('owner'));
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    await tick(r);
+    assert.equal(r.claude!.specs.filter((x) => x.task.id === fg).length, 1, 'harness: the launch reached the ClaudeBackend');
+    r.claude!.tokens.delete('owner');   // the file is gone, so hasToken now says so
+    await tick(r);
+    await tick(r);
+    const t = task(r, fg);
+    assert.equal(t.failed_attempts, 0, 'no attempt used');
+    assert.equal(t.state, 'ready');
+    assert.equal(t.state_reason, noToken('owner'));
+    assert.equal(r.claude!.specs.length, 1, 'no relaunch');
+    assert.equal(r.store.attempts.byTask(fg).length, 1, 'one attempts row, still running for the replacement');
+    assert.equal(r.store.attempts.byTask(fg)[0]!.state, 'running');
+  });
+
+  it('\'token-file\' (a present but refused file): an outage that puts the account down auth-style with the error\'s message; no relaunch', async () => {
+    const r = setup({ claude: { tokens: ['owner'] } });
+    const msg = 'the token file for account owner does not hold a token in the form `fleet token set` writes; run `fleet token set owner`';
+    r.claude!.fail = new ClaudeLaunchError('token-file', 'owner', msg);
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    await tick(r);
+    assert.equal(r.claude!.specs.length, 1, 'harness: the launch reached the ClaudeBackend');
+    assert.deepEqual(r.reported, [{ account: 'owner', why: { kind: 'auth', reason: msg } }], 'reportDown, auth-style, with the message');
+    await tick(r);
+    await tick(r);
+    const t = task(r, fg);
+    assert.equal(t.failed_attempts, 0, 'no attempt used');
+    assert.equal(t.state, 'ready');
+    assert.ok((t.state_reason ?? '').includes(msg), `the reason carries the message (it names fleet token set): ${t.state_reason}`);
+    assert.equal(r.claude!.specs.length, 1, 'no relaunch on later ticks (hasToken still says present)');
+    assert.equal(r.store.attempts.byTask(fg).length, 1);
+    assert.equal(r.reported.length, 1, 'reported once');
+  });
+
+  it('any other rejection is attempt-failed harness (8b\'s rule, unchanged)', async () => {
+    const r = setup({ claude: { tokens: ['owner'] } });
+    r.claude!.fail = new ClaudeLaunchError('line', 'owner', 'the Anthropic line could not be built');
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    await tick(r);
+    assert.equal(task(r, fg).failed_attempts, 1);
+  });
+});
+
+describe('B3: Claude handles are not local jobs', () => {
+  it('pause launches them; /fleet stop leaves them running and counts only local jobs', async () => {
+    const r = setup({ claude: { tokens: ['owner'] } });
+    r.monitor.models(model(IMPLEMENT));
+    await r.s.start();
+    r.s.pause();
+    const fg = direct(r, 'fact-gatherer');
+    await tick(r);
+    assert.equal(task(r, fg).state, 'running', 'launched under pause');
+    r.s.resume();
+    assert.equal(r.s.stop(), 0, 'no local job to stop');
+    await r.s.idle();
+    const h = r.claude!.handle(runningRow(r, fg).id);
+    assert.deepEqual(h.calls, [], 'the Claude handle was not stopped or held');
+    assert.equal(task(r, fg).state, 'running');
+  });
+});
+
+describe('B4: a hard cap with no clear time (G460)', () => {
+  it('raises the engineer\'s anthropic-cap issue once, not at every tick', async () => {
+    const r = setup({ claude: { tokens: ['second'] } });
+    const why = 'Anthropic account second is at its hard cap (a server window at 1.0 with no reset time)';
+    r.meter.answer = () => ({ ok: false, reason: why });
+    await r.s.start();
+    const hers = direct(r, 'fact-gatherer', { account: 'second' });
+    await tick(r);
+    await tick(r);
+    await tick(r);
+    assertWaiting(r, hers, why);
+    const issues = r.store.issues.open('owner').filter((i) => i.standalone_key === 'anthropic-cap:second');
+    assert.equal(issues.length, 1, 'one issue on the engineer\'s account');
+    const events = r.store.db.prepare('SELECT COUNT(*) AS n FROM issue_events WHERE issue = ?').get(issues[0]!.id) as { n: number };
+    assert.equal(Number(events.n), 1, 'raised once, not once per tick');
+    r.meter.answer = () => ({ ok: true });
+    await tick(r);
+    assert.equal(task(r, hers).state, 'running');
+    assert.equal(r.store.issues.open('owner').filter((i) => i.standalone_key === 'anthropic-cap:second').length, 0,
+      'resolved once the cap cleared');
+  });
+});

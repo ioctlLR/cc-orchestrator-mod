@@ -18,8 +18,9 @@
 //   A  An Anthropic-typed ready task (an agent type with `model`; a judge-performed task as config's type `judge`,
 //      G395): under dev with deps.scripted: claim → attempts.start({ endpoint 'anthropic', model: the type's,
 //      account, defs }) → started → launchSpec → scripted.launch; outside the planner (never in `ready`); not held
-//      by pause; launched while the router is down; not while stopped. Without dev, or with no scripted backend:
-//      left ready, state_reason ANTHROPIC_NOT_BUILT, no row, no launch. [G54; STEP-2-PLAN §1 "Anthropic seams"]
+//      by pause; launched while the router is down; not while stopped. Without dev, or with no scripted backend (and no
+//      ClaudeBackend: 4k): left ready, state_reason "no Anthropic token for account <a>: run `fleet token set <a>`",
+//      no row, no launch. [G54, G440; STEP-2-PLAN §1 "Anthropic seams"; 4k's rules: loop-anthropic.test.ts]
 //   X  A ready task performed by script:<name> with deps.scripts[name] (G380: the loop dispatches the acts, as 6d's
 //      runners say: "run() ... returns the script event for the caller (8b) to deliver"): claim → started →
 //      scripts[name](the running row), once → a non-null event delivered with engine.handle. No attempts row (an
@@ -45,7 +46,7 @@ import assert from 'node:assert/strict';
 
 import type { EngineEvent } from '../../src/templates/engine.ts';
 import type { TaskRow } from '../../src/store/tasks.ts';
-import { ANTHROPIC_NOT_BUILT, JUDGE_NOT_ANTHROPIC, SCHEDULER_TICK_MS, type ScriptAct } from '../../src/scheduler/loop.ts';
+import { JUDGE_NOT_ANTHROPIC, SCHEDULER_TICK_MS, type ScriptAct } from '../../src/scheduler/loop.ts';
 import {
   FIX, IMPLEMENT, ACT_ONLY, ACT_OTHER, JUDGE_ONLY, canned, closeRigs, direct, launchReady, model, pipelineOf, runningRow, setup,
   switchable, task, tick, typeOf, type Rig,
@@ -202,7 +203,7 @@ describe('A: Anthropic-typed tasks (G54)', () => {
       await tick(r);
       for (const t of [fg, judge]) {
         assert.equal(task(r, t).state, 'ready');
-        assert.equal(task(r, t).state_reason, ANTHROPIC_NOT_BUILT);
+        assert.equal(task(r, t).state_reason, 'no Anthropic token for account owner: run `fleet token set owner`');
         assert.equal(r.store.attempts.byTask(t).length, 0);
       }
       assert.equal(r.esa.specs.length + (r.scripted?.specs.length ?? 0), 0);

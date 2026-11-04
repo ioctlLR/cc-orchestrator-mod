@@ -28,6 +28,7 @@
 // close() waits for the tick in flight and the hold, release and stop calls it started, never for a script act: an act
 // that settles after close delivers nothing, and the next start() runs it again (G386).
 
+import type { AnthropicDown } from '../anthropic/backend.ts';
 import type { AgentBackend, AttemptHandle, LaunchSpec } from '../backends/types.ts';
 import type { AgentType, Backend, FleetConfig } from '../config/types.ts';
 import type { Paths } from '../daemon/paths.ts';
@@ -81,6 +82,14 @@ export interface SchedulerDeps {
   esa: AgentBackend;
   /** 9b's ScriptedBackend, given only under --dev (G54). */
   scripted?: AgentBackend;
+  /** 4k STUB (test/scheduler/loop-anthropic.test.ts): ClaudeBackend, for an account with a usable token. */
+  claude?: AgentBackend & { hasToken(account: AccountName): boolean };
+  /** 4k STUB: 4g's meter; canStart once per Claude launch, its refusal the task's state_reason (G438, G460). */
+  meter?: { canStart(account: AccountName): { ok: true } | { ok: false; reason: string; until?: number } };
+  /** 4k STUB: G439's down reason for the account (AnthropicDowns.reason), undefined while its launches may go. */
+  anthropicDown?: (account: AccountName) => string | undefined;
+  /** 4k STUB: puts the account down (AnthropicDowns.report): a launch refused for its token file ('token-file'). */
+  reportDown?: (account: AccountName, why: AnthropicDown) => void;
   /** 9b: test (6c TestRun), integrate (6c), land, merge (6d), by script name. */
   scripts: Record<string, ScriptAct>;
   /** 9b: 2b's worktree, 7a's exchange dir, the first turn (and the card bootstrap before a card root's first attempt). */
