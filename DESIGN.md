@@ -736,7 +736,7 @@ Measured on Claude Code 2.1.295 to 2.1.302 (SPIKE.md, whose §7 holds the 2026-1
 `claude -p`, for Anthropic agents:
 
 - `--bare` disables every hook, wire hooks registered over stdin and `--plugin-dir` plugins' hooks alike, although the init frame lists the plugins as loaded. Hence agents are not `--bare`, and isolation comes from the empty config dir, `--setting-sources ""` and `--strict-mcp-config`: with those, only the `--plugin-dir` plugins and the built-ins load, and only the `--tools` list is offered (SPIKE.md §6, cell G). Without the last two flags a `-p` run loads every claude.ai MCP connector.
-- A `-p` host can register hooks over stdin (`initialize.hooks`) and answer each `hook_callback` after a wait bounded only by the declared `timeout`, honoured up to `2147483` s; an omitted or zero timeout means 600 s, and a miss fails closed. A wire or plugin `allow` overrides a `dontAsk` deny and an engine `ask`; a hook `deny` overrides a settings allow rule.
+- A `-p` host can register hooks over stdin (`initialize.hooks`) and answer each `hook_callback` after a wait bounded only by the declared `timeout`, honoured up to `2147483` s (a 3 h hold measured on 2.1.318); an omitted or zero timeout means 600 s, and a miss fails closed. A wire or plugin `allow` overrides a `dontAsk` deny and an engine `ask`; a hook `deny` overrides a settings allow rule.
 - Stdin user turns during a turn queue to the next tool boundary and need a `priority`; without one they are folded into the running turn, which drops its remaining tool calls. `priority: "now"` waits for the running tool, ends that turn and runs as its own. `interrupt` ends a turn and, since 2.1.318, aborts a running tool at once; the turn ends `error_during_execution`, the session survives, and the next turn runs normally (SPIKE.md §14 item 9).
 - A `-p` process reads its turns and its hook answers from one host, so it cannot outlive that host: agents die with fleetd.
 - `claude -p` starts in an untrusted cwd with no trust refusal, and against a dead endpoint retries 10 times with backoff from 530 ms (2026-10-11).
@@ -854,7 +854,7 @@ Labels keep the numbering of the sidecar each point came from (retired 2026-10-1
 
 Anthropic agents, at the start of §16 step 2 (the A- spike list):
 
-- A-S1 to A-S8, `priority: "now"` and `interrupt` were verified on 2.1.318 on 2026-11-04 (SPIKE.md §14, facts in §13). Still open: a `hook_callback` withheld for hours (running, SPIKE.md §14 item 11). A rate limit uses the documented shape (§13), not a measured one.
+- A-S1 to A-S8, `priority: "now"` and `interrupt` were verified on 2.1.318 on 2026-11-04 (SPIKE.md §14, facts in §13). A `hook_callback` withheld for 3 h was answered cleanly and the tool ran (SPIKE.md §14 item 11). A rate limit uses the documented shape (§13), not a measured one.
 - `claude setup-token`: whether its browser sign-in can be completed on another device (a printed link and a pasted code), for the second person's setup.
 
 Issue chats, still open from the 2026-10-17 spike:
