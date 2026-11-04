@@ -35,7 +35,10 @@
 //     modelUsage, per-turn model_usage_since_last_result unless `omitSinceLastResult`); `<synthetic>` outage results
 //     carry this turn's usage in model_usage_since_last_result where the engine's carry `{}`;
 //   - `lingerAfterEof` keeps the process alive after stdin EOF (until a signal), for G435's SIGTERM-after-EOF branch;
-//   - a `now` turn during a text step waits for the whole turn (only the running-tool case was measured).
+//   - a `now` turn during a text step waits for the whole turn (only the running-tool case was measured);
+//   - an `invalid` step is the engine's own input-validation refusal (measured on 2.1.318 by the 4h review: a Read
+//     with `{}` gets an is_error tool_result `<tool_use_error>InputValidationError: …</tool_use_error>` and no
+//     PreToolUse fires); the message text after the marker is a stand-in.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -538,6 +541,16 @@ async function runStep(step, tools, signal) {
     return step.text;
   }
   if (step.tool !== undefined || step.parallel !== undefined) return runTools(step.parallel ?? [step], tools, signal, step.usage);
+  if (step.invalid !== undefined) {
+    // the engine refuses the call on its schema before any hook: no hook_callback, an is_error tool_result
+    countRequest();
+    const v = step.invalid;
+    const block = { type: 'tool_use', id: v.id ?? `toolu_fake_${String(++toolSeq).padStart(4, '0')}`, name: v.tool, input: v.input ?? {}, caller: { type: 'direct' } };
+    assistant([block], step.usage);
+    const text = `<tool_use_error>InputValidationError: ${v.tool} failed due to the following issue:\nThe required parameter \`${v.missing ?? 'file_path'}\` is missing</tool_use_error>`;
+    userFrame([{ type: 'tool_result', content: text, is_error: true, tool_use_id: block.id }], { tool_use_result: `InputValidationError: ${v.tool}` });
+    return;
+  }
   if (step.rateLimit !== undefined) {
     const r = step.rateLimit;
     const status = r.status ?? 'allowed';

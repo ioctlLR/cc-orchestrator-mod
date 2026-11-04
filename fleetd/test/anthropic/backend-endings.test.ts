@@ -376,3 +376,80 @@ describe('N10–N11 the launch checks (G432)', () => {
     tokenSweep(r);
   });
 });
+
+// Appended with 4h's review rulings (2026-11-04, orchestrator):
+// N12 The engine's own input-validation refusal (measured on 2.1.318: a Read with `{}` gets an is_error tool_result
+//     `<tool_use_error>InputValidationError: …</tool_use_error>` and no PreToolUse fires) is no lost hook: it is
+//     logged, written as an `engine` tool_calls row, no account goes down and the attempt goes on; before an outcome
+//     and after one. Every other hook-less result still trips G432's guard (N11).
+// N13 Exactly one ending per launch, through one guarded path: a fault (G432's guard) while a model stop is pending
+//     resolves the stop (with G445's handoff) and the backend sends no engine event itself; a fault while a trip's
+//     stop is pending leaves the trip's attempt-failed the only ending.
+describe('N12 the engine\'s input-validation refusal is no lost hook', () => {
+  it('before an outcome: an engine row, no down, the attempt goes on to its verdict', async () => {
+    r = rig();
+    const l = await launchAt(r, 'judge-tests', [scenario({ turns: [{ steps: [
+      { invalid: { tool: 'Read', id: 'toolu_invalid' } }, VERDICT,
+    ] }] })]);
+    await waitFor(() => ended(l.handle), 'the attempt to end');
+    assert.deepEqual(r.downs, [], 'no account down');
+    assert.deepEqual(outcomes(r).map((e) => e.kind), ['verdict']);
+    const rows = r.h.store.attempts.toolCalls(l.spec.attemptId).filter((x) => x.call_id === 'toolu_invalid');
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.verdict, 'engine');
+    assert.equal(rows[0]!.tool, 'Read');
+    assert.equal(rows[0]!.is_error, true);
+    assert.equal(report(r).exit?.why, 'eof', 'ended by fleetd closing stdin, not killed');
+    tokenSweep(r);
+  });
+
+  it('after an outcome: no down, no second ending, the process ends by EOF', async () => {
+    r = rig();
+    const l = await launchAt(r, 'judge-tests', [scenario({ turns: [{ steps: [
+      VERDICT, { invalid: { tool: 'Read', id: 'toolu_invalid_after' } },
+    ] }] })]);
+    await waitFor(() => ended(l.handle), 'the attempt to end');
+    await sleep(50);
+    assert.deepEqual(r.downs, []);
+    assert.deepEqual(outcomes(r).map((e) => e.kind), ['verdict']);
+    assert.equal(report(r).exit?.why, 'eof');
+    tokenSweep(r);
+  });
+});
+
+describe('N13 one ending per launch', () => {
+  const readOf = (rr: Rig, id: string) => ({ tool: 'Read', input: { file_path: `${rr.dirs.worktree}/src/a.ts` }, id, output: 'x' });
+  const lostHook = (rr: Rig, id: string) => ({ tool: 'Grep', input: { pattern: 'x', path: rr.dirs.worktree }, id, skipHook: true });
+
+  it('a fault while a model stop is pending: the stop resolves with the transcript handoff; no engine event', async () => {
+    r = rig();
+    const l = await launchAt(r, 'facts', [scenario({ turns: [
+      { steps: [{ text: 'FAULT-TEXT: working' }, { sleepMs: 400 }, lostHook(r, 'toolu_lost')] },
+      { steps: [{ sleepMs: 1_000_000_000 }] },   // the handoff request's turn: says nothing before the kill
+    ] })]);
+    await waitReport(r, (x) => x.turns.length === 1, 'the first turn');
+    await sleep(50);
+    const out = await l.handle.stop({ handoff: 'model' });
+    assert.ok(out.handoff?.startsWith(HANDOFF_HEADER), 'the transcript handoff');
+    assert.match(out.handoff ?? '', /FAULT-TEXT: working/);
+    await waitFor(() => ended(l.handle), 'the handle to end');
+    await sleep(50);
+    assert.deepEqual(r.downs.map((d) => d.why.kind), ['config'], 'the fault is still the account\'s');
+    assert.deepEqual(outcomes(r), [], 'the stop\'s caller acts: no outage, no attempt-failed from the backend');
+    tokenSweep(r);
+  });
+
+  it('a fault while a trip\'s stop is pending: attempt-failed loop is the one ending', async () => {
+    r = rig();
+    const l = await launchAt(r, 'facts', [scenario({ turns: [
+      { steps: [readOf(r, 'toolu_l0'), readOf(r, 'toolu_l1'), readOf(r, 'toolu_l2'), lostHook(r, 'toolu_lost')] },
+      { steps: [{ tool: P('fleet_handoff'), input: { outcome: 'blocked', summary: 'never reached', citations: [] } }] },
+    ] })]);
+    await waitFor(() => ended(l.handle), 'the attempt to end');
+    await sleep(100);
+    assert.deepEqual(r.downs.map((d) => d.why.kind), ['config']);
+    const ends = outcomes(r);
+    assert.deepEqual(ends.map((e) => [e.kind, (e as { failure?: unknown }).failure]), [['attempt-failed', 'loop']], JSON.stringify(ends.map((e) => e.kind)));
+    tokenSweep(r);
+  });
+});

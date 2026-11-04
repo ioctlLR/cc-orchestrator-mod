@@ -212,6 +212,16 @@ export class AttemptRepo {
     }
   }
 
+  /** 4h: the engine's session id on a session row once the engine names it (a Claude session's `init` frame). */
+  setEngineSession(id: number, engineSessionId: string): void {
+    this.store.db.prepare('UPDATE sessions SET engine_session_id = ? WHERE id = ?').run(engineSessionId, id);
+  }
+
+  /** 4h (G435): one more nudge turn written for the attempt. */
+  addNudge(id: number): void {
+    this.store.db.prepare('UPDATE attempts SET nudges = COALESCE(nudges, 0) + 1 WHERE id = ?').run(id);
+  }
+
   /** The attempt's sessions ordered by seq. */
   sessions(attempt: number): SessionRow[] {
     return rows(this.store.db, 'SELECT * FROM sessions WHERE attempt = ? ORDER BY seq', attempt).map(toSession);
@@ -247,12 +257,23 @@ export class AttemptRepo {
   /**
    * G466(2) (4h): call `callId` was denied by a stop. The attempt's latest row of that call, whatever the gate wrote
    * there (an allow waiting on pacing, `gate.aborted`), becomes verdict 'deny', rule 'claude.stop', `reason`; with no
-   * row one is inserted (tool and input as given). Afterwards the attempt holds exactly one row of the call. Stub: 4h's
-   * implementer fills it in.
+   * row one is inserted (tool, input and session as given). Afterwards the attempt holds exactly one row of the call: the
+   * caller calls it again when the gate's own row lands after the stop's (a check that settled late), and the
+   * rows past the first are removed. Idempotent.
    */
-  markStopped(attempt: number, callId: string, f: { reason: string; tool: string; input: unknown }): void {
-    void attempt; void callId; void f;
-    throw new Error('not implemented');
+  markStopped(attempt: number, callId: string, f: { reason: string; tool: string; input: unknown; session?: number }): void {
+    this.store.tx(() => {
+      const ids = rows(this.store.db, 'SELECT id FROM tool_calls WHERE attempt = ? AND call_id = ? ORDER BY seq', attempt, callId)
+        .map((r) => r.id as number);
+      if (ids.length === 0) {
+        this.recordToolCall({ attempt, ...(f.session !== undefined ? { session: f.session } : {}), tool: f.tool, input: f.input,
+          verdict: 'deny', reason: f.reason, rule: 'claude.stop', call_id: callId });
+        return;
+      }
+      const [keep, ...extra] = ids;
+      for (const id of extra) this.store.db.prepare('DELETE FROM tool_calls WHERE id = ?').run(id);
+      this.store.db.prepare("UPDATE tool_calls SET verdict = 'deny', rule = 'claude.stop', reason = ? WHERE id = ?").run(f.reason, keep!);
+    });
   }
 
   /** Whether the attempt has a tool_calls row of call `callId` (with `open`, one with no result yet: ended_at NULL). */

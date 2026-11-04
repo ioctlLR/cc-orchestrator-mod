@@ -38,7 +38,8 @@ export interface ToolUseBlock { type: 'tool_use'; id: string; name: string; inpu
 export interface ToolResultBlock {
   type: 'tool_result';
   tool_use_id: string;
-  /** Measured: a string (Bash, MCP) or an array of blocks. The reader does not read it. */
+  /** Measured: a string (Bash, MCP) or an array of blocks. The reader reads it only for the engine's own
+   *  input-validation refusal (the `refusal` fact). */
   content?: unknown;
   /** Measured: absent on MCP tool results (as6-next); absent means false. */
   is_error?: boolean;
@@ -229,6 +230,9 @@ export type StreamFact =
       usage?: Usage[];
       /** This turn's cost: the sum of `model_usage_since_last_result[*].costUSD`, else `total_cost_usd`. */
       costUsd?: number;
+      /** added (4h, G464): true when `costUsd` is the session's cumulative `total_cost_usd` (no
+       *  `model_usage_since_last_result`), so 4h takes the difference from the previous turn's. */
+      costCumulative?: true;
       /** added: this turn's cost per model, same source as `usage`. */
       costByModel?: Record<string, number>;
       /** added: the frame's `errors`, each redacted. */
@@ -244,7 +248,11 @@ export type StreamFact =
   | { kind: 'control'; frame: ControlFrame }
   /** Not JSON, JSON that is not an object with a string `type`, or a line over `maxLineLength`. Logged, never
    *  fatal. `line` is redacted, then cut (stream.ts's MALFORMED_KEEP). */
-  | { kind: 'malformed'; line: string };
+  | { kind: 'malformed'; line: string }
+  /** added (4h review): an `is_error` tool_result whose content carries the engine's own
+   *  `<tool_use_error>InputValidationError` (measured on 2.1.318: the engine refuses a call whose input fails the tool's
+   *  schema before any PreToolUse hook). Comes just before that result's `event`. */
+  | { kind: 'refusal'; callId: string; reason: 'input-validation' };
 
 export interface StreamReaderOptions {
   attemptId: number;

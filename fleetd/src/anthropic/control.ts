@@ -232,13 +232,20 @@ export class ControlHost {
    *  hold like fleetd's other fixed denies, with `reason` redacted; aborts their onHook signals and empties
    *  pending(). Logged with rule `claude.stop`. The host stays open: later callbacks go to onHook as before.
    *  G466(3) (4h's amendment): a call for which `keep(call)` is true is left pending, untouched (a model stop keeps
-   *  the fleet_handoff and fleet_escalate it asks for). Stub: `keep` is not honoured yet; 4h's implementer adds it. */
+   *  the fleet_handoff and fleet_escalate it asks for); a `keep` that throws keeps nothing (fail closed: denied). */
   denyPending(reason: string, keep?: (call: HookCall) => boolean): void {
-    void keep;
     if (this.#closed) return;
     const text = typeof reason === 'string' && reason !== '' ? this.#cut(redact(reason, this.#secrets)) : REASON_STOP;
-    const calls = [...this.#pending.values()];
-    this.#pending.clear();   // held answers for these ids become no-ops in #writeDue; late verdicts are dropped
+    const calls: PendingCall[] = [];
+    for (const [id, p] of this.#pending) {
+      let kept = false;
+      if (keep !== undefined && !p.forceDeny) {
+        try { kept = keep(p.call) === true; } catch { kept = false; }
+      }
+      if (kept) continue;
+      calls.push(p);
+      this.#pending.delete(id);   // held answers for this id become no-ops in #writeDue; a late verdict is dropped
+    }
     for (const p of calls) {
       if (p.timer !== undefined) { this.#clock.clearTimeout(p.timer); p.timer = undefined; }
       try { p.ac.abort(); } catch { /* an abort listener threw; nothing to do */ }

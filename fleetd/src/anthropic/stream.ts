@@ -42,6 +42,19 @@ function capped<K>(c: Set<K> | Map<K, unknown>): void {
   }
 }
 
+/** The engine's own refusal of a call whose input fails the tool's schema (measured on 2.1.318; no hook fires). */
+const INPUT_VALIDATION = '<tool_use_error>InputValidationError';
+/** How much of a tool_result's text is searched for it. */
+const REFUSAL_SCAN = 4096;
+
+/** Whether a tool_result's content (a string, or text blocks) starts its text with the input-validation marker. */
+function refusedInput(content: unknown): boolean {
+  const first = typeof content === 'string' ? content
+    : Array.isArray(content) ? content.find((b): b is { type: 'text'; text: string } =>
+      isObj(b) && b.type === 'text' && typeof b.text === 'string')?.text : undefined;
+  return typeof first === 'string' && first.slice(0, REFUSAL_SCAN).trimStart().startsWith(INPUT_VALIDATION);
+}
+
 /** The last-resort fact when even building a malformed fact failed: carries no input text. */
 const UNREADABLE: StreamFact = Object.freeze({ kind: 'malformed', line: '' }) as StreamFact;
 
@@ -345,6 +358,7 @@ export class StreamReader {
       const call = this.#calls.get(callId);
       const e: Rec = { type: 'result', callId, tool: call?.tool ?? '', isError: r.is_error === true };
       if (call) e.durationMs = this.#now - call.at;
+      if (r.is_error === true && refusedInput(r.content)) out.push({ kind: 'refusal', callId, reason: 'input-validation' });
       out.push(this.#ev(e));
     }
   }
@@ -447,7 +461,7 @@ export class StreamReader {
       r.costByModel = Object.fromEntries(byModel);
       if (since) r.costUsd = [...byModel.values()].reduce((a, b) => a + b, 0);
     }
-    if (!since && typeof f.total_cost_usd === 'number') r.costUsd = f.total_cost_usd;
+    if (!since && typeof f.total_cost_usd === 'number') { r.costUsd = f.total_cost_usd; r.costCumulative = true; }
     out.push(r);
 
     this.#synText = undefined;

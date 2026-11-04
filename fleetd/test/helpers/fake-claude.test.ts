@@ -629,3 +629,24 @@ test('lingerAfterEof: stays after stdin EOF until SIGTERM', async () => {
   assert.deepEqual(await h.exited, { code: 143, signal: null });
   assert.equal(h.report().exit?.why, 'SIGTERM');
 });
+
+// Appended with 4h's review (2026-11-04): the `invalid` step, the engine's own input-validation refusal as measured
+// on 2.1.318 (no hook_callback; an is_error tool_result starting `<tool_use_error>InputValidationError`).
+test('invalid: a tool_use, no hook_callback, an is_error InputValidationError tool_result; the turn goes on', async () => {
+  const h = start({ turns: [{ steps: [{ invalid: { tool: 'Read', id: 'toolu_inv' } }, { text: 'after' }] }] });
+  h.init();
+  h.turn('go');
+  const res = await h.result();
+  assert.equal(res.is_error, false);
+  const use = h.frames.find((f) => f.type === 'assistant' && f.message?.content?.[0]?.type === 'tool_use')!;
+  assert.equal(use.message.content[0].id, 'toolu_inv');
+  assert.deepEqual(use.message.content[0].input, {});
+  const tr = h.frames.find((f) => f.type === 'user')!.message.content[0];
+  assert.equal(tr.tool_use_id, 'toolu_inv');
+  assert.equal(tr.is_error, true);
+  assert.ok(String(tr.content).startsWith('<tool_use_error>InputValidationError'));
+  assert.ok(!h.frames.some(isHook), 'no hook_callback');
+  h.end();
+  await h.exited;
+  assert.deepEqual(h.report().hookCalls, []);
+});

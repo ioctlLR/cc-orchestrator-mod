@@ -324,6 +324,10 @@ export interface Launched { cardRoot: TaskId; task: TaskRow; spec: LaunchSpec; h
 /** The LaunchSpec of a fresh card's running `node` task (judge-tests: judge, check; facts: fact-gatherer, produce). */
 export async function specAt(r: Rig, node: 'judge-tests' | 'facts', over: Partial<LaunchSpec> = {}): Promise<{ cardRoot: TaskId; spec: LaunchSpec }> {
   const cardRoot = await cardAt(r.h, node);
+  // The basic tree's facts node declares `fact-sheet` as an output, so the real gate (G26) requires citations on its
+  // result tools; these scenarios send `citations: []` to exercise the backend, not citation rules (gate.test.ts
+  // pins those), so the rig's facts task declares none. S1b/S1c cite on purpose and still pass.
+  if (node === 'facts') r.h.store.tasks.update(latest(r.h.store, cardRoot, node).id, { out_artifacts: [] });
   const task = latest(r.h.store, cardRoot, node);
   const att = r.h.store.attempts.byTask(task.id).at(-1);
   if (!att || att.state !== 'running') throw new Error(`rig: the ${node} task has no running attempt row`);

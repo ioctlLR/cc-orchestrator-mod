@@ -49,6 +49,7 @@ export type Step =
   | { synthetic: string; error?: string; apiError?: string; apiErrorStatus?: number; exitCode?: number } // e.g. auth's 401
   | { end: 'max_turns' }
   | { crash: { code?: number; signal?: NodeJS.Signals; stderr?: string } }                       // no result
+  | { invalid: { tool: string; input?: Record<string, unknown>; id?: string; missing?: string }; usage?: Usage }   // the engine's input-validation refusal: no hook
   | { sleepMs: number }
   | { stderr: string }
   | { raw: string }                                               // a raw stdout line (malformed)

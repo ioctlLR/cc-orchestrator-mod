@@ -38,6 +38,9 @@ type Anthropic = NonNullable<ReturnType<FleetConfig['accounts']['get']>>['anthro
 const MAX_WINDOW_NAMES = 32;
 const MAX_NAME_LEN = 128;
 
+/** One UTC day in ms (G461's day total). */
+const DAY_MS = 86_400_000;
+
 const fin = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 const count = (x: unknown): number => (fin(x) && x > 0 ? x : 0);
 
@@ -49,6 +52,7 @@ export class AnthropicMeter {
   readonly #rejected = new Map<AccountName, number>();   // clear time C, ms
   readonly #last = new Map<AccountName, number>();       // rpm floor: time of the last scheduled answer
   readonly #starts = new Map<AccountName, number>();     // time of the last counted start
+  readonly #spend = new Map<AccountName, { day: number; usd: number }>();   // G461: the UTC day's cost total
 
   constructor(d: { store: Store; config: () => FleetConfig; clock: Clock }) {
     this.#store = d.store;
@@ -186,11 +190,21 @@ export class AnthropicMeter {
     return result;
   }
 
-  /** G461, G466(4) (added in 4h): one turn's cost in USD, added to the account's current UTC day total; canStart
-   *  refuses while the total is ≥ the account's usd_per_day. Stub: 4h's implementer fills it in (and canStart's check). */
+  /** G461, G466(4): one turn's cost in USD, added to the account's current UTC day total; canStart refuses while
+   *  the total is ≥ the account's usd_per_day. A cost that is not a finite number ≥ 0 is ignored. */
   cost(account: AccountName, usd: number): void {
-    void account; void usd;
-    throw new Error('not implemented');
+    if (!fin(usd) || usd < 0) return;
+    if (!this.#acct(account)) return;
+    const day = Math.floor(this.#clock.now() / DAY_MS);
+    const cur = this.#spend.get(account);
+    if (cur === undefined || cur.day !== day) this.#spend.set(account, { day, usd });
+    else cur.usd += usd;
+  }
+
+  /** The account's cost total for the current UTC day. */
+  #spentToday(account: AccountName, nowMs: number): number {
+    const cur = this.#spend.get(account);
+    return cur !== undefined && cur.day === Math.floor(nowMs / DAY_MS) ? cur.usd : 0;
   }
 
   /** u ≥ levers.steer: the TemplateEngine's `steering` dep. */
@@ -211,6 +225,11 @@ export class AnthropicMeter {
     if (c !== undefined) {
       const r = `account ${account} is rate-limited by the server`;
       return Number.isFinite(c) ? { ok: false, reason: r, until: c } : { ok: false, reason: r };
+    }
+    const perDay = a.budget.usd_per_day;
+    if (fin(perDay) && this.#spentToday(account, now) >= perDay) {
+      return { ok: false, reason: `account ${account} has spent its usd_per_day for today`,
+        until: (Math.floor(now / DAY_MS) + 1) * DAY_MS };
     }
     const lv = this.#levers();
     const level = this.level(account);

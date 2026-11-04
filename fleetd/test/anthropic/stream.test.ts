@@ -798,3 +798,45 @@ describe('bounded state: per-id sets are capped and cleared per turn', () => {
     assert.ok(!('durationMs' in ev));
   });
 });
+
+// Appended with 4h's review (2026-11-04): the `costCumulative` marker (G464, so 4h charges the per-turn difference)
+// and the `refusal` fact (the engine's own input-validation refusal, measured on 2.1.318: no PreToolUse fires).
+describe('4h additions: costCumulative and refusal', () => {
+  it('costCumulative is true only when costUsd is the cumulative total_cost_usd', () => {
+    const since = { type: 'result', subtype: 'success', is_error: false, uuid: 'r1', total_cost_usd: 0.9,
+      model_usage_since_last_result: { 'claude-opus-5-5': { inputTokens: 1, outputTokens: 1, costUSD: 0.25 } } };
+    const none = { type: 'result', subtype: 'success', is_error: false, uuid: 'r2', total_cost_usd: 0.9 };
+    const [a, b] = ofKind(feed(frames(since, none)), 'result');
+    assert.equal(a!.costUsd, 0.25);
+    assert.ok(!('costCumulative' in a!), 'per-turn cost: no marker');
+    assert.equal(b!.costUsd, 0.9);
+    assert.equal(b!.costCumulative, true);
+    const [bare] = ofKind(feed(frames({ type: 'result', subtype: 'success', is_error: false })), 'result');
+    assert.ok(!('costCumulative' in bare!), 'no cost: no marker');
+  });
+
+  const call = (id: string) => ({ type: 'assistant', message: { model: 'claude-opus-5-5', id: `m-${id}`, role: 'assistant',
+    content: [{ type: 'tool_use', id, name: 'Read', input: {} }], usage: { input_tokens: 1, output_tokens: 1 } } });
+  const res = (id: string, content: unknown, isError: boolean) => ({ type: 'user', message: { role: 'user',
+    content: [{ type: 'tool_result', tool_use_id: id, content, ...(isError ? { is_error: true } : {}) }] } });
+  const MARK = '<tool_use_error>InputValidationError: Read failed due to the following issue:\nThe required parameter `file_path` is missing</tool_use_error>';
+
+  it('an is_error result starting with the marker (string or text block) gets a refusal fact just before its event', () => {
+    const fs = feed(frames(call('t1'), res('t1', MARK, true), call('t2'), res('t2', [{ type: 'text', text: MARK }], true)));
+    const refusals = ofKind(fs, 'refusal');
+    assert.deepEqual(refusals.map(({ callId, reason }) => ({ callId, reason })),
+      [{ callId: 't1', reason: 'input-validation' }, { callId: 't2', reason: 'input-validation' }]);
+    for (const r of refusals) {
+      const next = fs[fs.indexOf(r as unknown as Tagged) + 1] as unknown as { kind: string; event?: { type: string; callId: string } };
+      assert.equal(next.kind, 'event');
+      assert.equal(next.event?.type, 'result');
+      assert.equal(next.event?.callId, r.callId);
+    }
+  });
+
+  it('no refusal for a result that is not is_error, or whose text does not start with the marker', () => {
+    const fs = feed(frames(call('t1'), res('t1', MARK, false), call('t2'), res('t2', `ran: ${MARK}`, true),
+      call('t3'), res('t3', 'Error: no such file', true)));
+    assert.deepEqual(ofKind(fs, 'refusal'), []);
+  });
+});
