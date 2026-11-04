@@ -2,8 +2,8 @@
 
 ## For humans
 
-What changed: 2026-11-04 07:12 -06:00: you approved D-P8 (DESIGN.md §15): notices go to a web-app inbox with Web Push, conversations go through a claude.ai connector, and approvals happen only in the web app. That replaces issue chats, so steps 5a and 5b become one step 5 and N-P4, N-P6 and N-P2 no longer need ruling. Your `setup-token` token is in place, and the A-S checks passed (07:22): step 2's Anthropic half can start. Three findings change how it is built (DESIGN.md §11a and §13): the token goes into the sandbox through a pipe, the agent role's tools must pass through the permission step, and an outage reads as `success` unless fleetd checks `is_error`. The 3-hour held approval passed too. 2026-11-02 09:34 -06:00: step 2's item 10 is built, so a closed pipeline keeps its evidence and every deny and ask records a rule id. The `fleet` user and the router key are done, so of your setup only `setup-token` remains before step 2's Anthropic half. 2026-10-30 10:48 -05:00: step 2 gains one small item that does not wait on you: keep evidence past pipeline close and give policy rules stable ids, because history closed before it lands is lost. 2026-10-28 08:40 -05:00: step 4 is complete; step 2's local half is built and its exit run passes. What is left of step 2 is the Anthropic half, which needs your `setup-token`. Progress and rulings: BUILD-STATUS.md.
-Human section checked: 2026-11-04 07:12 -06:00
+What changed: 2026-11-04 13:26 -06:00: step 2's Anthropic half (item 4, 4a–4l) is built and reviewed on `build/step-2`; fleetd's suite passes (5127, 4 skipped) and the mod's (495 + 161). Its live runs wait on your token setup (O1, below). Steps 3 and 7 can start. 2026-11-04 07:12 -06:00: you approved D-P8 (DESIGN.md §15): notices go to a web-app inbox with Web Push, conversations go through a claude.ai connector, and approvals happen only in the web app. That replaces issue chats, so steps 5a and 5b become one step 5 and N-P4, N-P6 and N-P2 no longer need ruling. Your `setup-token` token is in place, and the A-S checks passed (07:22): step 2's Anthropic half can start. Three findings change how it is built (DESIGN.md §11a and §13): the token goes into the sandbox through a pipe, the agent role's tools must pass through the permission step, and an outage reads as `success` unless fleetd checks `is_error`. The 3-hour held approval passed too. 2026-11-02 09:34 -06:00: step 2's item 10 is built, so a closed pipeline keeps its evidence and every deny and ask records a rule id. The `fleet` user and the router key are done, so of your setup only `setup-token` remains before step 2's Anthropic half. 2026-10-30 10:48 -05:00: step 2 gains one small item that does not wait on you: keep evidence past pipeline close and give policy rules stable ids, because history closed before it lands is lost. 2026-10-28 08:40 -05:00: step 4 is complete; step 2's local half is built and its exit run passes. What is left of step 2 is the Anthropic half, which needs your `setup-token`. Progress and rulings: BUILD-STATUS.md.
+Human section checked: 2026-11-04 13:26 -06:00
 
 **Read this first**
 
@@ -11,7 +11,7 @@ Human section checked: 2026-11-04 07:12 -06:00
 - Build in the order below. DESIGN.md §16 says what each step contains, and each step ends runnable and tested before the next one starts.
 - Your setup is done: the `setup-token` token, the router key and the `fleet` user. What remains for you is in the table below.
 - Step 5 (D-P8's inbox, connector and approvals) first needs DESIGN.md's sections rewritten as D-P8 lists, then its spikes and research. The second person's side follows it.
-- The A-S checks (the Anthropic agents' launch, sandbox and proxy) passed on 2026-11-04 (SPIKE.md §14). Step 2's Anthropic half is next.
+- Step 2 is built, its Anthropic half included (2026-11-04). What it still needs from you: the token setup (O1) for its live runs. Step 3 (real judges, Fable, Haiku and the producers) and step 7 (the `fleet` user's service) are next.
 
 ### Order
 
@@ -19,7 +19,7 @@ Human section checked: 2026-11-04 07:12 -06:00
 |---|---|---|---|
 | 0 | Checks that need no fleet code (list in the agent detail) | those needing nothing from you **done** (2026-10-23; SPIKE.md §8–§11); the A-S checks **done** (2026-11-04, SPIKE.md §14) | your token, the router key, the `fleet` user, depending on the check |
 | 1 | fleetd core: config, store, templates and routing rules, policy evaluator, socket with the peer allowlist, router monitors | **built** (2026-10-20); 7c live router check passed 2026-10-25 | nothing |
-| 2 | Agents and git: local jobs through ESA, the Anthropic launcher behind the proxy, git acts, bootstrap, scheduler | local half **built**, exit run passing (2026-10-28), item 10 built (2026-11-02); A-S checks passed (2026-11-04); the Anthropic half next | nothing |
+| 2 | Agents and git: local jobs through ESA, the Anthropic launcher behind the proxy, git acts, bootstrap, scheduler | **built** (Anthropic half 2026-11-04); live Anthropic runs wait on O1 | your token setup (O1) for the live runs only |
 | 3 | Real judges, Fable, Haiku and the Anthropic producers | after 2 | nothing new |
 | 4 | Client mod: `/fleet on`, the `fleet_*` tools, attach, digests | **built** (2026-10-23; the push's end-to-end test 2026-10-28) | nothing |
 | 6 | UI: band, pane, `/fleet` commands (approvals at the terminal live here) | after 4 | nothing new |
@@ -31,6 +31,7 @@ Human section checked: 2026-11-04 07:12 -06:00
 
 | What | Needed by |
 |---|---|
+| O1: copy `config.example/accounts/owner.json` to `~/.config/fleet/accounts/`, then `fleet token set owner --config-dir ~/.config/fleet < ~/.config/fleet/spike-anthropic.token`; then run `FLEET_LIVE_ANTHROPIC=1 FLEET_LIVE_TOKEN_FILE=~/.config/fleet/accounts/owner.token npm run test:live` in `fleetd/` (or ask the build to) | step 2's live Anthropic runs |
 | Tap-through checks on your Android phone (D-P8's spikes: a push opening the Claude app) | step 5 |
 | A Cloudflare account, and Google sign-in for the two addresses | step 5 |
 | With the second person: installing the web app and the connector on her account | step 5's end to end |
