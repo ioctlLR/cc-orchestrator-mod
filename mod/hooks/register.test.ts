@@ -24,12 +24,12 @@ const ISSUE_CHAT_LAUNCH = { role: 'client', socket: '/home/fleet/.cache/fleet/fl
 // agent type is offered to the Agent tool"; §2: no hub session).
 const SPIKE_CALLS = ['session.send', 'agent.register', 'agent.spawn', 'process.spawn'] as const
 
-// Everything the agent-role stub must not do: it registers nothing yet.
-const AGENT_STUB_FORBIDDEN = [
-  ...SPIKE_CALLS,
-  'tool.register', 'command.register', 'http.fetch', 'process.run',
-  'prompt.submit', 'clock.every', 'clock.after', 'ui.open',
-] as const
+// The agent role's nine tools (4j; mod/hooks/agent/agent.test.ts pins them): its only hooks
+// besides session.start are a tool.check and a tool.call on each.
+const AGENT_TOOLS = [
+  'fleet_handoff', 'fleet_ask', 'fleet_escalate', 'fleet_verdict', 'fleet_answer',
+  'fleet_git_log', 'fleet_git_diff', 'fleet_git_show', 'fleet_git_status',
+].map(n => `mcp__fleet__${n}`)
 
 type World = { logs: string[]; forbidden: string[] }
 
@@ -75,12 +75,17 @@ function world(on: On, forbidden: readonly string[]): World {
   return w
 }
 
-// A recording `on` for calling register() directly: which events it hooks.
-function recordingOn(): { on: On; events: string[] } {
+// A recording `on` for calling register() directly: which events it hooks, with each matcher's tool.
+function recordingOn(): { on: On; events: string[]; matched: { event: string; tool: unknown }[] } {
   const events: string[] = []
-  const registration = { catch: () => undefined }
-  const on = ((event: string) => { events.push(event); return registration }) as unknown as On
-  return { on, events }
+  const matched: { event: string; tool: unknown }[] = []
+  const registration = { catch: () => registration }
+  const on = ((event: string, a: unknown, b?: unknown) => {
+    events.push(event)
+    matched.push({ event, tool: b === undefined ? undefined : (a as { tool?: unknown } | undefined)?.tool })
+    return registration
+  }) as unknown as On
+  return { on, events, matched }
 }
 
 const AGENT_ROLE_LOG = /agent role/i
@@ -125,10 +130,13 @@ describe('role switch (register.ts)', () => {
   })
 
   test('role agent registers none of the client parts and no guard', () => {
-    const { on, events } = recordingOn()
+    const { on, matched } = recordingOn()
     register(on, { ...AGENT_LAUNCH, socket: '', account: '', issue: '' })
-    // at most the session.start that logs the stub's line
-    expect(events.filter(ev => ev !== 'session.start')).toEqual([])
+    // session.start, and tool.check / tool.call hooks matched to the agent's nine tools only (4j)
+    for (const h of matched.filter(m => m.event !== 'session.start')) {
+      expect(['tool.check', 'tool.call']).toContain(h.event)
+      expect(AGENT_TOOLS, `an agent-role ${h.event} hook on ${String(h.tool)} (a guard, or a client tool)`).toContain(h.tool)
+    }
   })
 
   test('role client hooks nothing of the spike (no agent offer)', () => {
@@ -139,12 +147,20 @@ describe('role switch (register.ts)', () => {
   })
 })
 
-describe('role agent (stub until step 2’s Anthropic half)', () => {
-  test('logs that the agent role is not built yet, and calls nothing else', { options: AGENT_LAUNCH }, async ($, on) => {
-    const w = world(on, AGENT_STUB_FORBIDDEN)
+describe('role agent (4j: its tools are pinned in agent/agent.test.ts)', () => {
+  test('starts with none of the spike’s calls', { options: AGENT_LAUNCH }, async ($, on) => {
+    on('tool.register', ($, e) => ({ value: { tool: `mcp__fleet__${(e as { name: string }).name}` } }) as never)
+    // the agent role's two once-per-session git reads (4j): the object format, then the filter drivers
+    on('process.run', ($, e) => {
+      const argv = (e as { argv: readonly string[] }).argv
+      const r = (exitCode: number, stdout: string) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }) as never
+      if (argv.includes('--show-object-format')) return r(0, 'sha1\n')
+      if (argv.includes('config') && argv.includes('--get-regexp')) return r(1, '')
+      return r(1, '')
+    })
+    const w = world(on, SPIKE_CALLS)
     await $.session.start(AGENT_START)
     expect(w.forbidden).toEqual([])
-    expect(w.logs.some(t => AGENT_ROLE_LOG.test(t)), `ui.log lines: ${JSON.stringify(w.logs)}`).toBe(true)
   })
 
   test('no guard: the model’s tool calls reach the engine untouched (fleetd’s wire hook decides)', { options: AGENT_LAUNCH }, async ($, on) => {
