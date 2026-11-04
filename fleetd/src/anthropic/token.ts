@@ -1,6 +1,10 @@
 // token (STEP-2-PLAN §2.8 4f, §3 Item 4 4f; G440; DESIGN §8, §12): an account's Anthropic token file,
-// <config>/accounts/<account>.token, read at each launch, and its status. STUB: the rules are pinned in
-// test/anthropic/token.test.ts's header; the implementation replaces the bodies below.
+// <config>/accounts/<account>.token, read at each launch, and its status. The rules are pinned in
+// test/anthropic/token.test.ts's header. The token is never cached, logged or put in an error: an error
+// names the account and the check that failed, never what the file holds.
+
+import { constants, closeSync, fstatSync, lstatSync, openSync, readSync, type Stats } from 'node:fs';
+import { join } from 'node:path';
 
 import type { AccountName } from '../domain.ts';
 import type { PolicyConfig } from '../config/types.ts';
@@ -17,8 +21,9 @@ export interface TokenStatus {
   expiresAt?: number;
   expiring: boolean;
   down?: string;
-  /** The file check (link, type, owner, mode) a file that exists fails; present is then false. Content is
-   * not checked here (readToken does, at launch). Proposed in 4f's tests. */
+  /** Why the file is refused; present is then false. A file that exists and fails a file check (link, type,
+   * owner, mode) gives that check; an account name outside the stem rule gives 'malformed'. Content is not
+   * checked here (readToken does, at launch). Proposed in 4f's tests. */
   refused?: TokenRefusal;
 }
 
@@ -33,12 +38,13 @@ export class TokenFileError extends Error {
   readonly reason: TokenRefusal;
   readonly issue: string;
 
-  constructor(account: AccountName, reason: TokenRefusal, message: string) {
+  /** `issue` defaults to `token-file:<account>`; a name that is not an account stem passes its own. */
+  constructor(account: AccountName, reason: TokenRefusal, message: string, issue = `token-file:${account}`) {
     super(message);
     this.name = 'TokenFileError';
     this.account = account;
     this.reason = reason;
-    this.issue = `token-file:${account}`;
+    this.issue = issue;
   }
 }
 
@@ -47,13 +53,152 @@ export interface TokenOpts {
   uid?: number;
 }
 
+/** The loader's entity-name rule minus hidden names (as cli/token-set.ts): no '/', no leading '.'. */
+const ACCOUNT_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
+/** What token-set writes: printable ASCII with no space (the one trailing newline is removed first). */
+const TOKEN = /^[\x21-\x7e]+$/;
+
+const REASON_TEXT: Record<TokenRefusal, string> = {
+  symlink: 'is a symbolic link, or accounts/ is one',
+  'not-regular': 'is not a regular file',
+  owner: "is not owned by fleetd's user",
+  mode: 'is readable or writable by others (it must be 0600 or narrower)',
+  empty: 'is empty',
+  malformed: "does not hold a token in the form `fleet token set` writes",
+};
+
+function refuse(account: AccountName, reason: TokenRefusal): TokenFileError {
+  return new TokenFileError(account, reason,
+    `the token file for account ${account} ${REASON_TEXT[reason]}; run \`fleet token set ${account}\``);
+}
+
+function errCode(e: unknown): string | undefined {
+  return (e as NodeJS.ErrnoException | undefined)?.code;
+}
+
+/** The file checks (type, owner, mode) on a stat of the file itself. */
+function fileCheck(st: Stats, uid: number): TokenRefusal | undefined {
+  if (st.isSymbolicLink()) return 'symlink';
+  if (!st.isFile()) return 'not-regular';
+  if (st.uid !== uid) return 'owner';
+  if ((st.mode & 0o7177) !== 0) return 'mode';
+  return undefined;
+}
+
+/**
+ * accounts/ and the token file's path, after the name and accounts/ checks; undefined when accounts/ is
+ * missing. Throws TokenFileError for a bad name or accounts/ that is a link or not a directory.
+ */
+function tokenPath(p: Pick<Paths, 'configDir'>, account: AccountName): string | undefined {
+  // The name is never echoed (not in the message, account or issue): it failed the rule, so it is not
+  // known to be a name and might be something pasted in its place.
+  if (!ACCOUNT_NAME.test(account)) {
+    throw new TokenFileError('', 'malformed', 'the account name is not an account file stem; no token file read',
+      'token-file:invalid-name');
+  }
+  const dir = join(p.configDir, 'accounts');
+  let st: Stats;
+  try {
+    st = lstatSync(dir);
+  } catch (e) {
+    const code = errCode(e);
+    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+    throw new Error(`cannot stat the accounts directory (${code ?? 'error'})`);
+  }
+  if (st.isSymbolicLink()) throw refuse(account, 'symlink');
+  if (!st.isDirectory()) throw refuse(account, 'not-regular');
+  return join(dir, `${account}.token`);
+}
+
 /** The token, read now (never cached, never logged); undefined when the file is missing; TokenFileError when refused. */
-export function readToken(_p: Pick<Paths, 'configDir'>, _account: AccountName, _o: TokenOpts = {}): string | undefined {
-  throw new Error('not implemented');
+export function readToken(p: Pick<Paths, 'configDir'>, account: AccountName, o: TokenOpts = {}): string | undefined {
+  const uid = o.uid ?? process.getuid!();
+  const file = tokenPath(p, account);
+  if (file === undefined) return undefined;
+  let fd: number;
+  try {
+    // O_NONBLOCK: a FIFO opens at once and is refused by the fstat below, never read.
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (e) {
+    const code = errCode(e);
+    if (code === 'ENOENT') return undefined;
+    if (code === 'ELOOP') throw refuse(account, 'symlink');
+    if (code === 'ENXIO' || code === 'ENOTDIR') throw refuse(account, 'not-regular');
+    if (code === 'EACCES' || code === 'EPERM') {
+      // A file fleetd cannot open is usually one another user wrote (a wrong-user `fleet token set`: 0600,
+      // owned by that user): name the file check it fails, as tokenStatus does, so the owner issue says
+      // why. No unit test covers this branch: making the file unreadable to the test needs a chown.
+      let reason: TokenRefusal | undefined;
+      try { reason = fileCheck(lstatSync(file), uid); } catch { reason = undefined; }
+      if (reason !== undefined) throw refuse(account, reason);
+    }
+    throw new Error(`cannot open the token file for account ${account} (${code ?? 'error'})`);
+  }
+  // One byte past the cap tells an oversize file apart without trusting st.size. Zeroed on every path.
+  const buf = Buffer.alloc(TOKEN_FILE_MAX_BYTES + 1);
+  try {
+    let n = 0;
+    try {
+      const reason = fileCheck(fstatSync(fd), uid);
+      if (reason !== undefined) throw refuse(account, reason);
+      for (;;) {
+        const got = readSync(fd, buf, n, buf.length - n, null);
+        if (got === 0) break;
+        n += got;
+        if (n === buf.length) break;
+      }
+    } catch (e) {
+      if (e instanceof TokenFileError) throw e;
+      throw new Error(`cannot read the token file for account ${account} (${errCode(e) ?? 'error'})`);
+    } finally {
+      closeSync(fd);
+    }
+    if (n > TOKEN_FILE_MAX_BYTES) throw refuse(account, 'malformed');
+    let end = n;
+    if (end > 0 && buf[end - 1] === 0x0a) end--;
+    if (end === 0) throw refuse(account, 'empty');
+    const text = buf.toString('latin1', 0, end);
+    if (!TOKEN.test(text)) throw refuse(account, 'malformed');
+    return text;
+  } finally {
+    buf.fill(0);
+  }
 }
 
 /** The file's status, from lstat only (G440); `down` is the account's Anthropic down state, passed through. */
-export function tokenStatus(_p: Pick<Paths, 'configDir'>, _account: AccountName, _policy: Pick<PolicyConfig, 'token_expiry_warn_days'>,
-  _now: number, _o: TokenOpts & { down?: string } = {}): TokenStatus {
-  throw new Error('not implemented');
+export function tokenStatus(p: Pick<Paths, 'configDir'>, account: AccountName, policy: Pick<PolicyConfig, 'token_expiry_warn_days'>,
+  now: number, o: TokenOpts & { down?: string } = {}): TokenStatus {
+  const uid = o.uid ?? process.getuid!();
+  const base = (): TokenStatus => {
+    const s: TokenStatus = { account, present: false, expiring: false };
+    if (o.down !== undefined) s.down = o.down;
+    return s;
+  };
+  let file: string | undefined;
+  try {
+    file = tokenPath(p, account);
+  } catch (e) {
+    // A stat error on accounts/ is reported like one on the file (below), not thrown.
+    return { ...base(), refused: e instanceof TokenFileError ? e.reason : 'not-regular' };
+  }
+  if (file === undefined) return base();
+  let st: Stats;
+  try {
+    st = lstatSync(file);
+  } catch (e) {
+    const code = errCode(e);
+    if (code === 'ENOENT') return base();
+    // Any other errno (EACCES on accounts/, ENOTDIR ...): not a usable file, reported rather than thrown.
+    return { ...base(), refused: 'not-regular' };
+  }
+  const reason = fileCheck(st, uid);
+  if (reason !== undefined) return { ...base(), refused: reason };
+  const setAt = Math.floor(st.mtimeMs);
+  const expiresAt = setAt + TOKEN_LIFE_MS;
+  const s: TokenStatus = {
+    account, present: true, setAt, expiresAt,
+    expiring: now >= expiresAt - policy.token_expiry_warn_days * 24 * 60 * 60 * 1000,
+  };
+  if (o.down !== undefined) s.down = o.down;
+  return s;
 }

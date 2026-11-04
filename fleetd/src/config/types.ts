@@ -56,6 +56,7 @@ export interface AgentType {
 	git?: true;
 	active_ms?: number;
 	max_questions?: number;
+	max_turns?: number; /* G441; absent: policy.anthropic_max_turns */
 	scope: 'project' | 'global';
 	local_equivalent?: string | string[]; /* a list is G25's future form (chooseType picks) */
 	grey?: string[]; /* G12 */
@@ -90,7 +91,14 @@ export interface PolicyConfig {
 	min_release_age_days: number;
 	executable_config: string[];
 	relay?: { reserve_tokens?: number; handoff_words?: number }; /* ESA relay thresholds (DESIGN §2a); the rest stays ESA's */
+	anthropic_levers: AnthropicLevers; /* G438: 0.8 / 0.9 / 1.0, slow <= steer <= cap */
+	anthropic_max_turns: number; /* G441: 100; an agent type's max_turns overrides it */
+	stop_turn_grace_ms: number; /* G444: 30 s */
+	handoff_deadline_ms: number; /* G444: 120 s */
 }
+
+/** The Anthropic lever thresholds as fractions of a budget window (G438; anthropic/usage.ts). */
+export interface AnthropicLevers { slow: number; steer: number; cap: number }
 
 export interface ProjectConfig {
 	key: ProjectKey; /* from the path */

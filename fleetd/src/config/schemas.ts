@@ -12,6 +12,7 @@ import { THINKING_LEVELS } from './types.ts';
 const nonEmpty = z.string().min(1);
 const posInt = z.number().int().positive();
 const nonNegInt = z.number().int().nonnegative();
+const posNum = z.number().positive();
 
 // ---- accounts (§12, §3 Accounts) ----
 
@@ -93,6 +94,7 @@ export const AgentTypeSchema = z.strictObject({
 	git: z.literal(true).optional(),
 	active_ms: posInt.optional(),
 	max_questions: posInt.optional(),
+	max_turns: posInt.optional(),   // G441
 	scope: z.enum(['project', 'global']),
 	local_equivalent: z.union([nonEmpty, z.array(nonEmpty).min(1)]).optional(),   // a list: G25
 	grey: z.array(nonEmpty).optional(),
@@ -145,6 +147,16 @@ export const PolicySchema = z.strictObject({
 	executable_config: z.array(nonEmpty).prefault(EXECUTABLE_CONFIG_DEFAULT),
 	// ESA relay thresholds (DESIGN §2a); handoff_deadline_s and summarize_timeout_s stay ESA's.
 	relay: z.strictObject({ reserve_tokens: posInt.optional(), handoff_words: posInt.optional() }).optional(),
+	// G438: the Anthropic levers; each key defaults on its own, and the order is checked after the defaults.
+	anthropic_levers: z.strictObject({
+		slow: posNum.prefault(0.8),
+		steer: posNum.prefault(0.9),
+		cap: posNum.prefault(1.0),
+	}).refine((l) => l.slow <= l.steer && l.steer <= l.cap, { message: 'the levers must be ordered: slow <= steer <= cap' })
+		.prefault({}),
+	anthropic_max_turns: posInt.prefault(100),   // G441
+	stop_turn_grace_ms: posInt.prefault(30_000),   // G444
+	handoff_deadline_ms: posInt.prefault(120_000),   // G444
 });
 
 // ---- loops (§4 Loop detection) ----

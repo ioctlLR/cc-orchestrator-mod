@@ -77,6 +77,10 @@ const EXECUTABLE_CONFIG_DEFAULT = [
   '.claude/', '.mcp.json', 'CLAUDE.md', '.envrc', '.vscode/', '.cargo/config.toml', '.npmrc',
   'uv.toml', 'pnpm-workspace.yaml', '.esa/config.json', '.github/workflows/', '.husky/',
 ]; // §4 Bootstrap "Executable config"; a trailing / is a directory (G16); husky's files are `.husky/`
+// Item 4's keys (4f; G438, G441, G444), pinned in anthropic-keys.test.ts; the basic fixture omits them.
+function ITEM4_POLICY_DEFAULTS() {
+  return { anthropic_levers: { slow: 0.8, steer: 0.9, cap: 1.0 }, anthropic_max_turns: 100, stop_turn_grace_ms: 30_000, handoff_deadline_ms: 120_000 };
+}
 const POLICY_DEFAULTS: PolicyConfig = {
   ask_issue_after_ms: 60 * MIN,
   attachment_expiry_polls: 3,
@@ -95,6 +99,7 @@ const POLICY_DEFAULTS: PolicyConfig = {
   token_expiry_warn_days: 30,
   min_release_age_days: 7,
   executable_config: EXECUTABLE_CONFIG_DEFAULT,
+  ...ITEM4_POLICY_DEFAULTS(),
 };
 
 // loops.json with nothing given (DESIGN §4 Loop detection: k 4, r 3, error streak 4, 10 min, 16k tokens).
@@ -386,10 +391,11 @@ describe('policy (§12, §4 Escalation, §5, §4a, G6, G30)', () => {
     assert.deepEqual(p.executable_config, EXECUTABLE_CONFIG_DEFAULT);
   });
 
-  it('accepts the fixture with every field, unchanged', () => {
+  it('accepts the fixture (every pre-item-4 field) unchanged, and fills in the item-4 defaults', () => {
     const given = fixture('policy.json');
-    assert.deepEqual(Object.keys(given).sort(), Object.keys(POLICY_DEFAULTS).sort());
-    assert.deepEqual(accepts(PolicySchema, given), given);
+    const item4 = Object.keys(ITEM4_POLICY_DEFAULTS());
+    assert.deepEqual(Object.keys(given).sort(), Object.keys(POLICY_DEFAULTS).filter((k) => !item4.includes(k)).sort());
+    assert.deepEqual(accepts(PolicySchema, given), { ...given, ...ITEM4_POLICY_DEFAULTS() });
   });
 
   it('executable_config is loaded as given, order kept, not merged with the default', () => {

@@ -5,7 +5,10 @@
 import type { AccountName } from '../../domain.ts';
 import type { FleetConfig } from '../../config/types.ts';
 import type { TokenStatus } from '../../anthropic/token.ts';
+import { z } from 'zod';
+
 import type { CallSpec } from '../protocol.ts';
+import { peerAccount } from './common.ts';
 
 export interface TokenDeps {
   config: () => FleetConfig;
@@ -16,6 +19,18 @@ export interface TokenDeps {
 export type TokenReq = Record<string, never>;
 export interface TokenRes { accounts: TokenStatus[] }
 
-export function tokenCall(_deps: TokenDeps): CallSpec<TokenReq, TokenRes> {
-  throw new Error('not implemented');
+const schema = z.strictObject({});
+
+export function tokenCall(deps: TokenDeps): CallSpec<TokenReq, TokenRes> {
+  return {
+    name: 'token',
+    acting: true,
+    schema: schema as unknown as z.ZodType<TokenReq>,
+    handler: (_req, ctx) => {
+      const account = peerAccount(ctx);
+      const cfg = deps.config();
+      const names = cfg.accounts.get(account)?.engineer === true ? [...cfg.accounts.keys()] : [account];
+      return { accounts: names.sort().map((a) => deps.tokenStatus(a)) };
+    },
+  };
 }

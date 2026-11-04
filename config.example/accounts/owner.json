@@ -1,0 +1,21 @@
+{
+  "names": ["Andrew", "Andy"],
+  "wait_class": "patient",
+  "engineer": true,
+  "unix_user": "afward",
+  "config_dir": "~/logins/owner",
+  "neutral_cwd": "~/neutral/owner",
+  "chat_model": "sonnet",
+  "issue_chats": { "max_open": 4, "idle_s": 3600 },
+  "anthropic": {
+    "rate": { "rpm": 50, "tpm": 400000 },
+    "budget": {
+      "windows": [
+        { "span_s": 18000, "weighted_tokens": 2000000 },
+        { "span_s": 604800, "weighted_tokens": 20000000 }
+      ],
+      "usd_per_day": 40
+    },
+    "pacing": { "base_ms": 0, "max_ms": 30000 }
+  }
+}
