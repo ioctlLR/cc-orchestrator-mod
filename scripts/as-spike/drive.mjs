@@ -195,7 +195,8 @@ child.on('exit', (code, sig) => {
   fs.writeFileSync(path.join(runDir, 'stderr.log'), stderrText);
   const summary = { name: spec.name, model: spec.model, wall_ms: ms(), leaks: { ...leaks, config_dir: cfgLeaks, debug: debugLeaks },
     config_files: cfgFiles, stderr_tail: stderrText.slice(-1500), events };
-  fs.writeFileSync(path.join(runDir, 'summary.json'), JSON.stringify(summary, null, 1));
+  const text = redact(JSON.stringify(summary, null, 1)); // events hold tool input and output as the model wrote them
+  fs.writeFileSync(path.join(runDir, 'summary.json'), text);
   out.end();
-  console.log(JSON.stringify(summary, null, 1));
+  console.log(text);
 });

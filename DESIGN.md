@@ -745,12 +745,12 @@ Measured on Claude Code 2.1.295 to 2.1.302 (SPIKE.md, whose §7 holds the 2026-1
 
 On a `setup-token` token, inside fleetd's line (2.1.318, 2026-11-04, SPIKE.md §14):
 
-- The token works in `CLAUDE_CODE_OAUTH_TOKEN` on the isolation line for `opus`, `fable` and `haiku`, concurrently, and appears in no stream-json, stderr, debug or config-dir file. `initialize`'s response names the source (`account.tokenSource`); the init frame's `apiKeySource` says `none`. The token is scoped to inference only: no claude.ai connector or Artifact tool is available on it.
-- Behind `netLine` and the proxy, the engine contacts only the API host. The cwd can be read-only. The token is stripped from tools' environments but readable from `/proc/<pid>/environ` of `claude` and the forwarder (§15 A-P4). bwrap's `--setenv` would put it in an argv any host process can read, so the token goes in through `--args <fd>`.
+- The token works in `CLAUDE_CODE_OAUTH_TOKEN` on the isolation line for `opus`, `fable` and `haiku`, concurrently, and appears in no stream-json, stderr, debug or config-dir file. `initialize`'s response names the source (`account.tokenSource`); the init frame's `apiKeySource` says `none`. The token is scoped to inference only: no claude.ai connector loads on it, and the line offers no Artifact tool (whether a full login would is untested).
+- Behind `netLine` and the proxy, only the API host reaches the proxy and the debug log shows no failed connection. The cwd can be read-only. The token is stripped from tools' environments but readable from `/proc/<pid>/environ` of `claude` and the forwarder (§15 A-P4). bwrap's `--setenv` would put it in an argv any host process can read, so the token goes in through `--args <fd>`.
 - `--tools ""` refuses mod-registered tools as well as built-ins. A type with only the mod's tools names them in `--tools`.
 - The wire `PreToolUse` sees a mod tool's call, with its full input, only beneath the mod's `tool.call` hook: the hook awaits `next(e)` first, and `next` resolves to the "no tool.call hook answered" error on an allow and to `PreToolUse:<tool> hook error: <reason>` on a deny.
 - Every frame carries input, output and cache read and write tokens (5 m and 1 h), `result.modelUsage` the cost, and a `rate_limit_event` per turn the server's utilization per window. Against an outage: 10 retries, backoff 0.6 s doubling to a cap of about 37 s, about 3 min in all, then a `result` of `subtype: "success"` with `is_error: true` and exit 1.
-- Requests identify as Claude Code (user agent, `x-app`, a billing-header system block, the Agent SDK identity line ahead of a custom system prompt). `CLAUDE_CODE_ATTRIBUTION_HEADER=0` would drop the billing block alone; it is left on.
+- Requests identify as Claude Code (user agent, `x-app`, a billing-header system block, the Agent SDK identity line ahead of a custom system prompt). `CLAUDE_CODE_ATTRIBUTION_HEADER=0` would drop the billing block alone; the recommendation, for the owner to confirm, is to leave it on.
 
 Git through fleetd (2026-10-27, SPIKE.md §13, git 2.53, one uid; the two-uid check waits on the `fleet` user):
 
