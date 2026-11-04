@@ -232,3 +232,16 @@ export function netLine(spec: NetSpec): string[] {
     '--', node, FORWARDER, String(spec.port), SANDBOX_PROXY_SOCKET, '--', ...s.command,
   ];
 }
+
+/** netLine's spec plus env vars that must never reach an argv (4a; STEP-2-PLAN §2.8). Keys /^[A-Z_][A-Z0-9_]*$/,
+ * none also in env, no proxy variable; values non-empty, no NUL. */
+export interface SecretNetSpec extends NetSpec { secrets: Record<string, string> }
+
+/**
+ * netLine's argv with `--args <fd>` after `--clearenv` and the plain `--setenv` list, before the forwarder's `--`;
+ * payload = `--setenv\0K\0V\0` per secret, for bwrap to read from the inherited pipe at `fd` (DESIGN §11a; SPIKE
+ * §14 item 4). No secret value ever appears in argv. STUB (4a test-writer): not implemented yet.
+ */
+export function netLineSecret(_s: SecretNetSpec, _fd: number): { argv: string[]; payload: Buffer } {
+  throw new Error('netLineSecret: not implemented');
+}
