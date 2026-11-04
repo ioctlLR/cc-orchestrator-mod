@@ -251,7 +251,11 @@ describe('live Anthropic (FLEET_LIVE_ANTHROPIC=1): Haiku, a judge attempt, evide
     assert.deepEqual(verdicts.map((v) => v.decision), ['accept'], `the engine's events: ${JSON.stringify(w.handled.map((e) => e.kind))}`);
     const rows = w.h.store.attempts.toolCalls(spec.attemptId);
     assert.ok(rows.length >= 2, `tool_calls rows: ${JSON.stringify(rows)}`);
-    for (const row of rows) assert.ok(typeof row.rule === 'string' && row.rule !== '', `a tool_calls row has no rule: ${JSON.stringify(row)}`);
+    // 10a: a deny or an ask carries its rule id; a plain allow carries none (gate.ts).
+    for (const row of rows) {
+      if (row.verdict === 'allow') assert.equal(row.rule, null, `an allow row carries a rule: ${JSON.stringify(row)}`);
+      else assert.ok(typeof row.rule === 'string' && row.rule !== '', `a ${row.verdict} row has no rule: ${JSON.stringify(row)}`);
+    }
     assert.deepEqual(w.downs, [], 'no down state');
     assert.deepEqual(w.refusals, [], 'L2: the proxy refused nothing (A-S4)');
     await waitFor(() => !w.backend.live().includes(handle), 'the handle to leave live()');

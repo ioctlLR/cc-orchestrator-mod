@@ -164,7 +164,8 @@ describe('step 2 exit run with a real haiku judge-tests (FLEET_LIVE_ANTHROPIC=1)
     const verdictCalls = calls.filter((c) => c.tool.endsWith('fleet_verdict'));
     assert.equal(verdictCalls.length, 1, `one fleet_verdict call: ${JSON.stringify(calls)}`);
     assert.equal((JSON.parse(verdictCalls[0]!.input) as { decision?: string }).decision, 'accept');
-    for (const c of calls) assert.ok(c.rule, `a tool_calls row has no rule: ${JSON.stringify(c)}`);
+    // 10a: a deny or an ask carries its rule id; a plain allow carries none (gate.ts).
+    for (const c of calls) if (c.verdict !== 'allow') assert.ok(c.rule, `a ${c.verdict} row has no rule: ${JSON.stringify(c)}`);
     const rounds = JSON.parse(q<{ r: string }>(w, 'SELECT rounds AS r FROM pipelines WHERE root = ?', cardRoot)[0]!.r);
     assert.equal(rounds.test ?? 0, 0, 'no send-back');
 
