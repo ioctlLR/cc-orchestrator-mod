@@ -712,3 +712,89 @@ describe('chunking', () => {
     assert.deepEqual(b.end(), [{ kind: 'malformed', line: '{"type":"res' }]);
   });
 });
+
+// ── Added after the 4b implementation review (robustness and bounded state) ─────────────────────────────────────────
+
+describe('robustness: deep nesting never throws or loses other facts', () => {
+  // Built as text: JSON.stringify itself overflows at this depth (JSON.parse does not).
+  const deep = (depth: number): string => '{"d":'.repeat(depth) + JSON.stringify(TOKEN) + '}'.repeat(depth);
+  const init = JSON.stringify({ type: 'system', subtype: 'init', session_id: 's', tools: [], model: 'm' });
+
+  it('a depth-10,000 control_request and a depth-10,000 tool input, each followed by a normal line in one chunk', () => {
+    const ctl = `{"type":"control_request","request_id":"deep","request":{"subtype":"hook_callback","input":${deep(10_000)}}}`;
+    const call = `{"type":"assistant","message":{"id":"m1","model":"claude-haiku-5-5","role":"assistant",`
+      + `"content":[{"type":"tool_use","id":"toolu_D","name":"Read","input":${deep(10_000)}}]}}`;
+    const r = new StreamReader({ attemptId: 1, session: 1, clock: new FakeClock(0), secrets: [TOKEN] });
+    const out = [...r.push(`${ctl}\n${init}\n${call}\n${init}\n`), ...r.end()];
+    assert.deepEqual(out.map((f) => (f.kind === 'event' ? f.event.type : f.kind)), ['control', 'init', 'call', 'init', 'usage']);
+    // The deep leaves are redacted (walked iteratively).
+    let v = (out[0] as unknown as { frame: { request: { input: unknown } } }).frame.request.input;
+    for (let i = 0; i < 10_000; i++) v = (v as { d: unknown }).d;
+    assert.equal(v, '[REDACTED]');
+    v = (out[2] as unknown as { event: { input: unknown } }).event.input;
+    for (let i = 0; i < 10_000; i++) v = (v as { d: unknown }).d;
+    assert.equal(v, '[REDACTED]');
+  });
+
+  it('a "__proto__" model key keeps its cost', () => {
+    const line = '{"type":"result","subtype":"success","is_error":false,"model_usage_since_last_result":{"__proto__":{"costUSD":0.25}}}';
+    const [res] = ofKind(feed([line]), 'result');
+    assert.equal(res!.costUsd, 0.25);
+    assert.ok(Object.prototype.hasOwnProperty.call(res!.costByModel, '__proto__'));
+    assert.equal(Object.getOwnPropertyDescriptor(res!.costByModel, '__proto__')!.value, 0.25);
+  });
+
+  it('a rate_limit_event with an unknown status gives nothing', () => {
+    assert.deepEqual(feed(frames({ type: 'rate_limit_event', rate_limit_info: { status: 'weird' } },
+      { type: 'rate_limit_event', rate_limit_info: {} })), []);
+  });
+
+  it('a \\u-escaped token in a malformed line is decoded, then cut', () => {
+    const esc = [...TOKEN].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`).join('');
+    const [m] = ofKind(feed([`{"type":"x","bad": "${esc}`], { secrets: [TOKEN] }), 'malformed');
+    assert.ok(!m!.line.includes(TOKEN), m!.line);
+    assert.ok(!m!.line.includes(esc), m!.line);
+    assert.ok(m!.line.includes('[REDACTED]'), m!.line);
+  });
+
+  it('only printable ASCII escapes are decoded: \\u000a and \\u001b stay escaped in a malformed line', () => {
+    const [m] = ofKind(feed(['{"type":"x","bad": "a \\u000a b \\u001b[31m c \\u0041']), 'malformed');
+    assert.ok(!m!.line.includes('\n') && !m!.line.includes('\u001b'), JSON.stringify(m!.line));
+    assert.ok(m!.line.includes('\\u000a') && m!.line.includes('\\u001b'), m!.line);
+    assert.ok(m!.line.includes(' A'), m!.line);
+  });
+});
+
+describe('bounded state: per-id sets are capped and cleared per turn', () => {
+  it('many calls and turns keep the sets bounded', () => {
+    const r = new StreamReader({ attemptId: 1, session: 1, clock: new FakeClock(0) });
+    const se = (event: unknown) => JSON.stringify({ type: 'stream_event', event });
+    let maxCalls = 0;
+    let maxPartial = 0;
+    for (let turn = 0; turn < 3; turn++) {
+      const lines: string[] = [];
+      for (let i = 0; i < 2500; i++) {
+        const id = `m${turn}-${i}`;
+        lines.push(se({ type: 'message_start', message: { id, model: 'claude-haiku-5-5', content: [], usage: {} } }));
+        lines.push(JSON.stringify({ type: 'assistant', message: { id, model: 'claude-haiku-5-5', role: 'assistant',
+          content: [{ type: 'tool_use', id: `toolu_${turn}_${i}`, name: 'Read', input: {} }] } }));
+        lines.push(se({ type: 'message_stop' }));
+      }
+      r.push(lines.join('\n') + '\n');
+      maxCalls = Math.max(maxCalls, r.stateSizes.calls);
+      maxPartial = Math.max(maxPartial, r.stateSizes.partialIds);
+      r.push(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }) + '\n');
+      assert.equal(r.stateSizes.partialIds, 0);
+      assert.equal(r.stateSizes.usageDone, 0);
+      assert.equal(r.stateSizes.pending, 0);
+    }
+    assert.ok(maxCalls <= 2000, `calls ${maxCalls}`);
+    assert.ok(maxPartial <= 2000, `partialIds ${maxPartial}`);
+    // An evicted call's result: tool '' and no durationMs (F3).
+    const [res] = r.push(JSON.stringify({ type: 'user', message: { role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 'toolu_0_0', content: 'x' }] } }) + '\n');
+    const ev = (res as { event: { tool: string } }).event;
+    assert.equal(ev.tool, '');
+    assert.ok(!('durationMs' in ev));
+  });
+});

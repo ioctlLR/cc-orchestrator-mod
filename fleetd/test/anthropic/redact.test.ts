@@ -112,3 +112,19 @@ describe('R6 redactValue', () => {
 
   it('a bare string', () => assert.equal(redactValue(`t ${TOKEN}`, []), `t ${REDACTED}`));
 });
+
+describe('R6 redactValue at depth (added after the 4b implementation review)', () => {
+  it('a depth-10,000 value is copied and redacted without overflowing the stack', () => {
+    let v: unknown = `x ${TOKEN}`;
+    for (let i = 0; i < 10_000; i++) v = i % 2 ? { k: v } : [v];
+    let out = redactValue(v, [TOKEN]);
+    for (let i = 9_999; i >= 0; i--) out = i % 2 ? (out as { k: unknown }).k : (out as unknown[])[0];
+    assert.equal(out, `x ${REDACTED}`);
+  });
+
+  it('a "__proto__" key stays an own key', () => {
+    const out = redactValue(JSON.parse('{"__proto__":{"a":1}}') as object, []);
+    assert.ok(Object.prototype.hasOwnProperty.call(out, '__proto__'));
+    assert.equal(Object.getPrototypeOf(out), Object.prototype);
+  });
+});
