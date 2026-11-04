@@ -237,11 +237,31 @@ export function netLine(spec: NetSpec): string[] {
  * none also in env, no proxy variable; values non-empty, no NUL. */
 export interface SecretNetSpec extends NetSpec { secrets: Record<string, string> }
 
+const SECRET_KEY = /^[A-Z_][A-Z0-9_]*$/;
+
 /**
  * netLine's argv with `--args <fd>` after `--clearenv` and the plain `--setenv` list, before the forwarder's `--`;
  * payload = `--setenv\0K\0V\0` per secret, for bwrap to read from the inherited pipe at `fd` (DESIGN §11a; SPIKE
- * §14 item 4). No secret value ever appears in argv. STUB (4a test-writer): not implemented yet.
+ * §14 item 4). No secret value ever appears in argv, nor in any error this throws (keys and the fd only).
  */
-export function netLineSecret(_s: SecretNetSpec, _fd: number): { argv: string[]; payload: Buffer } {
-  throw new Error('netLineSecret: not implemented');
+export function netLineSecret(s: SecretNetSpec, fd: number): { argv: string[]; payload: Buffer } {
+  if (!Number.isInteger(fd) || fd < 3) throw new Error(`sandbox secret fd ${String(fd)} is not an integer >= 3`);
+  const parts: Buffer[] = [];
+  for (const [k, v] of Object.entries(s.secrets)) {
+    if (!SECRET_KEY.test(k)) throw new Error(`sandbox secret key ${JSON.stringify(k)} is outside /^[A-Z_][A-Z0-9_]*$/`);
+    if (PROXY_VAR.test(k)) throw new Error(`sandbox secret key ${k} is a proxy variable: netLine sets the proxy itself`);
+    if (Object.hasOwn(s.env, k)) throw new Error(`sandbox secret key ${k} is also in env`);
+    if (typeof v !== 'string' || v.length === 0) throw new Error(`sandbox secret ${k} has an empty value`);
+    if (v.includes('\0')) throw new Error(`sandbox secret ${k} has a value containing NUL`);
+    parts.push(Buffer.from(`--setenv\0${k}\0${v}\0`, 'utf8'));
+  }
+  const { secrets: _, ...plain } = s;
+  const line = netLine(plain);
+  // Walk netLine's tail rather than search for `--`: a plain env value may itself be `--`.
+  let j = line.indexOf('--clearenv');
+  if (j < 0) throw new Error('netLine gave no --clearenv');
+  j += 1;
+  while (line[j] === '--setenv') j += 3;
+  if (line[j] !== '--') throw new Error('netLine gave an unexpected tail after its --setenv list');
+  return { argv: [...line.slice(0, j), '--args', String(fd), ...line.slice(j)], payload: Buffer.concat(parts) };
 }
