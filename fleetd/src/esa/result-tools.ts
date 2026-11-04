@@ -48,7 +48,11 @@ const HANDOFF = {
 
 const ESCALATE = {
   type: 'object',
-  properties: { reason: { type: 'string', minLength: 1 }, citations: { type: 'array', items: GROUP } },
+  properties: {
+    reason: { type: 'string', minLength: 1 },
+    to: { type: 'string', enum: ['fable', 'user'] },
+    citations: { type: 'array', items: GROUP },
+  },
   required: ['reason', 'citations'],
   additionalProperties: false,
 } as const;
