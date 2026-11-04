@@ -1,11 +1,11 @@
 # Step 4 plan: the client mod
 
 Agent-only document (no human section, per `~/.claude/user-memory/project-docs-format.md`). The owner's view of progress is BUILD-STATUS.md.
-What changed: created 2026-10-20 11:55 -05:00 by the step 4 planning subagent.
+What changed: 2026-11-04 08:35 -06:00: the agent-role stub entries now point at STEP-2-PLAN §3 4j (the mod's agent role) and 4d (G61 at the gate, G433). Created 2026-10-20 11:55 -05:00 by the step 4 planning subagent.
 
 ## Orchestrator digest
 
-Scope: DESIGN §16 step 4 ("mod, client role") with BUILD-PLAN's step 4 notes: `/fleet on|off` with the per-project memory, the allowlist guard (SendMessage and ListAgents allowed), `prompt.compose` and `tool.describe`, the `fleet_*` tools with the `fleet_assign` schema, `fleet_unseen` and the parcel tools, attach (cwd, account, kind), detach, re-attach on `/clear`, the `session.compact` hook, wake polling and digests, plus `git push fleet <base>` on `create_task` and the fast-forward after a `build` merge. It also takes the fleetd side those need (wakes, `unseen`, parcels, attach changes), which `LATER_CALLS` assigns to step 4. The band, pane, other `/fleet` commands and toasts are step 6; the agent role is step 2's Anthropic half (WAITING), kept here as a stub entry. Runs alongside step 2 (BUILD-PLAN): it needs only step 1's socket. Process: BUILD-STATUS "Agent detail". Gaps: §6, G61–G72 (STEP-2-PLAN ends at G60).
+Scope: DESIGN §16 step 4 ("mod, client role") with BUILD-PLAN's step 4 notes: `/fleet on|off` with the per-project memory, the allowlist guard (SendMessage and ListAgents allowed), `prompt.compose` and `tool.describe`, the `fleet_*` tools with the `fleet_assign` schema, `fleet_unseen` and the parcel tools, attach (cwd, account, kind), detach, re-attach on `/clear`, the `session.compact` hook, wake polling and digests, plus `git push fleet <base>` on `create_task` and the fast-forward after a `build` merge. It also takes the fleetd side those need (wakes, `unseen`, parcels, attach changes), which `LATER_CALLS` assigns to step 4. The band, pane, other `/fleet` commands and toasts are step 6; the agent role is step 2's Anthropic half, planned 2026-11-04 as STEP-2-PLAN §3 4j (kept here as a stub entry). Runs alongside step 2 (BUILD-PLAN): it needs only step 1's socket. Process: BUILD-STATUS "Agent detail". Gaps: §6, G61–G72 (STEP-2-PLAN ends at G60).
 
 **Waits on the `$.prompt.submit` step-0 check:** only 4e's delivery of a digest into a terminal chat. The plugin reference (2.1.299) already says a submit "starts a turn of its own once the session is idle (never folded into a running turn…)"; the open case is a draft the person has typed but not sent. 4e is built on G66's default (defer while `$.prompt.read()` shows a draft) and finished once the check is recorded in SPIKE.md. Everything else proceeds now.
 
@@ -77,7 +77,7 @@ mod/
   hooks/client/wakes.ts           digests, acks, session.compact
   hooks/client/git.ts             push before create_task, fast-forward on ff
   hooks/client/parcels.ts         fleet_unseen, parcel tools
-  hooks/agent/index.ts            registers nothing yet; logs that the agent role comes with step 2's Anthropic half
+  hooks/agent/index.ts            registers nothing yet; built by STEP-2-PLAN 4j (index.ts, stubs.ts, git.ts, lib/agent-schemas.ts)
   hooks/lib/*.ts                  pure: schemas.ts, digest.ts, porcelain.ts, mode-key.ts (no $)
   hooks/**/*.test.ts              claude plugin test mod
   test/lib/*.test.ts              node --test for hooks/lib (run from the repo root)
@@ -90,7 +90,7 @@ fleetd/src/store/                 wakes.ts seen.ts (+ schema migration; coordina
 - **One socket client** (`socket.ts`) for every call, so the envelope, protocol and error handling live in one place. Errors reach the model as plain text, never a stack.
 - **Mode** is a pure function of `$.store` and the project root (`lib/mode-key.ts`); the guard, `tool.describe` and `prompt.compose` read it, so `/fleet on` takes effect on the next call with no reload.
 - **Step 6 seams:** the band and pane read the `$.state` values 4b and 4e write (connection, attachment, project, mode, last status, unseen count). Step 6 adds the components and the other commands; nothing here draws, except `$.ui.status` for a connection problem (G71).
-- **Step 2 Anthropic seam:** `hooks/agent/index.ts` is where the `fleet_*` stubs and `fleet_git_*` land. They will be listed as `mcp__fleet__fleet_<name>`, so fleetd's tool classifier must map that prefix away for the `claude` backend (G61; noted in STEP-2-PLAN §1).
+- **Step 2 Anthropic seam:** `hooks/agent/index.ts` is where the `fleet_*` stubs and `fleet_git_*` land: **STEP-2-PLAN §3 4j** (planned 2026-11-04; `registerAgent(on, opts)` beside `registerClient` in `register.ts`, the measured `tool.check` + `tool.call` pattern, G434, G451, G452; `mod-warden/` deleted there). They are listed as `mcp__fleet__fleet_<name>`; fleetd removes that prefix at the gate's entry for the `claude` backend, not only in the classifier (STEP-2-PLAN 4d, G433, which amends G61's last clause).
 
 ## 2. Interface sketches
 
@@ -266,7 +266,7 @@ Batch the `implement` jobs (L1, F1's queue and renderer, F2, F3's three handlers
 
 ## 6. Gaps where DESIGN.md is silent (proposed defaults; building continues on the default)
 
-- **G61. Tool names.** `$.tool.register` lists a tool as `mcp__fleet__<name>`. Proposed: register DESIGN's names (`fleet_assign`, …), so the model sees `mcp__fleet__fleet_assign` and the docs stay greppable; the guard allows the `mcp__fleet__` prefix; for the agent role (step 2's Anthropic half) fleetd's classifier strips `mcp__fleet__` before its `fleet_*` rules, since the gate's result-tool set uses the bare names.
+- **G61. Tool names.** `$.tool.register` lists a tool as `mcp__fleet__<name>`. Proposed: register DESIGN's names (`fleet_assign`, …), so the model sees `mcp__fleet__fleet_assign` and the docs stay greppable; the guard allows the `mcp__fleet__` prefix; for the agent role (step 2's Anthropic half) fleetd's classifier strips `mcp__fleet__` before its `fleet_*` rules, since the gate's result-tool set uses the bare names. Amended 2026-11-04 by STEP-2-PLAN G433: the gate maps the name at its entry, since it reads `call.tool` beside the classifier (built in STEP-2-PLAN 4d).
 - **G62. The account in `attach`.** The issue-chat launch line passes no account, and the owner should not have to type one. Proposed: `account` optional in `attach`; fleetd resolves it from the peer uid's `unix_user`, or from the issue for `issue:<n>`; a configured `account` is still checked against the peer (step 1's 403).
 - **G63. Which branch is pushed.** Proposed: the project's `merge.json` target, returned by `attach` as `project_target`; the push runs only when the chat's cwd is under the recorded checkout; a rejected push (the fleet's target is ahead after a `build` merge) first tries the fast-forward, else the tool explains and creates nothing.
 - **G64. `socket` default.** Proposed: no default in `userConfig` (fleetd's production socket is under `fleet`'s home, which the client cannot guess); the owner sets it once; empty means `unconfigured`.

@@ -1,11 +1,11 @@
 # Step 2 plan: agents and git (the parts that need nothing from the owner)
 
 Agent-only document (no human section, per `~/.claude/user-memory/project-docs-format.md`). The owner's view of progress is BUILD-STATUS.md.
-What changed: created 2026-10-20 11:52 -05:00 by the step 2 planning subagent.
+What changed: 2026-11-04 08:35 -06:00: item 4 (the Anthropic half) planned into sub-items 4a–4l (§3 Item 4, §2.8, §4, §5, gaps G432–G459), after the A-S checks passed (SPIKE.md §14). Created 2026-10-20 11:52 -05:00 by the step 2 planning subagent.
 
 ## Orchestrator digest
 
-Scope: BUILD-PLAN step 2, items 1–3 and 5–9, plus step 1's carry-overs (item 0). Item 4 (the Anthropic half) is WAITING on the owner's `claude setup-token` and the A-S checks: seams only (§1 "Anthropic seams"), no sub-items. Process: BUILD-STATUS "Agent detail" exactly (test-writer → test review → implementer → review → final review → commits by path; 3 tries, then Fable). Vocabulary: DESIGN §0. Gaps: §6, G36–G60.
+Scope: BUILD-PLAN step 2, items 1–3 and 5–9, plus step 1's carry-overs (item 0); all built by 2026-11-02. Item 4 (the Anthropic half) is planned 2026-11-04 as 4a–4l (§3 Item 4; graph in §4, who in §5, gaps G432–G459): 4a, 4b, 4c, 4d, 4f, 4g, 4j start at once; 4e → 4h → 4i → 4k → 4l; one owner step (O1, the dev account and its token) before 4l. Process: BUILD-STATUS "Agent detail" exactly (test-writer → test review → implementer → review → final review → commits by path; 3 tries, then Fable). Vocabulary: DESIGN §0. Gaps: §6, G36–G60.
 
 **Before anything launches a job:** 0a. The vendored ESA copy has no `extensions/esa.ts` and no `assets/forwarder.mjs`, which `dist/pi.js` and `dist/sandbox.js` load by relative path, so every delegate from fleetd fails today. ESA's working tree is also dirty (uncommitted `waitForStop`, `engine_pid`, a `paused` state after an answer): vendor from a commit.
 
@@ -25,7 +25,7 @@ Scope: BUILD-PLAN step 2, items 1–3 and 5–9, plus step 1's carry-overs (item
 - P3: 5a, 5b (after 1c); 7a (after 2c, 0e); 6b (after 6a, 3a, 1c); 6d (after 6a, 2c, 0b).
 - P4: 6c (after 6b, 7a); 7b, 7c (after 5b; 7b also 2c, 5a); 8c (after 6d).
 - P5: 8b (after 8a, 1c, 1d, 5a, 7c, 0c). P6: 9b (after everything).
-Critical path: 0a → 1b → 1c → 5b → 7c → 8b → 9b. Start 8a's tests and 6b's ecosystem tests early.
+Critical path: 0a → 1b → 1c → 5b → 7c → 8b → 9b. Start 8a's tests and 6b's ecosystem tests early. Item 4's graph and groups (Q0–Q5) are in §4, not drawn here.
 
 **Sub-items** (who: T = test-writer, I = implementer; C = Claude subagent; `impl` = local `implement`, `scaf` = local `scaffold`):
 | # | What | T / I |
@@ -45,7 +45,18 @@ Critical path: 0a → 1b → 1c → 5b → 7c → 8b → 9b. Start 8a's tests an
 | 2c | gate commits (idempotent, G44), snapshots with the `.gitignore` check, `snapshotAndReset`, `ownsRef`, write-tree hash; snapshots repo | C / C (+ impl: repo) |
 | 3a | CONNECT egress proxy on a Unix socket, host allowlist, refused log (G48) | C / C |
 | 3b | forwarder copy (G38); fleetd's bwrap lines: script (no network) and net (via forwarder) | C / C |
-| 4 | **WAITING** (setup-token, A-S1–A-S8): Anthropic launcher, control protocol, stream-json, tokens, mod agent role | — |
+| 4a | `netLine` secret env through bwrap `--args <fd>`; the sandboxed spawn | C / C |
+| 4b | stream-json frames → `WorkerEvent`s, usage, rate limits, retries, the outcome (pure) | C / impl |
+| 4c | the fake `claude` (stream-json + control protocol) for every unit test | C / C |
+| 4d | G61: `mcp__fleet__<name>` → `<name>` at the gate's entry and in the classifier | C / C |
+| 4e | control-protocol host: `initialize`, `hook_callback` → gate → answer, turns with priority, `interrupt`, hold | C / C |
+| 4f | tokens: read at launch, status and expiry, socket `token` handler, `config.example/accounts/` | C / impl (handler) |
+| 4g | usage windows, server utilization, pacing delay, levers (slow, steer, cap) (pure) | C / impl |
+| 4h | `ClaudeBackend`: the §11a line, launch, init checks, outcomes, stop, loops, transcript handoff | C / C |
+| 4i | the Haiku one-shot (DESIGN §7) for step 3's chooser, judges' digests and the digest step | C / C |
+| 4j | mod `agent` role: `fleet_*` stubs, `fleet_git_*`, the `tool.check`/`tool.call` pattern; `mod-warden/` retired | C / C |
+| 4k | wiring: `wire.ts`, the scheduler's per-account backend choice, restart replacements, G54's message gone | C / C |
+| 4l | integration (bwrap + fake `claude`) and live (`FLEET_LIVE_ANTHROPIC=1`) runs, evidence layout (G431) | C / orchestrator |
 | 5a | questions (G37 adapter, X8), harness question (G39), stop with handoff (X9, R6), replacements incl. startup (X10, G59) | C / C |
 | 5b | event recorder: sessions + conversation ids (X11), hold/wait ledger (R7), spill (X12), summarizer (R14) | C / impl |
 | 6a | script-run framework: report files, tracked-change check, per-spec mutex | C / C |
@@ -70,7 +81,7 @@ Critical path: 0a → 1b → 1c → 5b → 7c → 8b → 9b. Start 8a's tests an
 - node-gyp with `--nodedir=/usr` offline for a project other than fleetd (fleetd's own addon is done, SPIKE.md §8). Gates 6b's npm build step.
 - fleetd's flags and environment over each tool's repo config: uv now; npm needs the fleet's own npm ≥11.10 (Debian's is 9.2: install one into a dev prefix with network, orchestrator); pnpm and cargo are not installed, so their checks wait for the first project that uses them (6b tests them with fake binaries).
 
-**Needs the owner (not on this step's build path):** the router key (step 1's 7c, and 9b's live exit run with Flash-Next; the scripted exit run needs nothing); `setup-token` (item 4); the `fleet` user (bare clones as `fleet`, the push and gc check, step 7); GitHub tokens (a real `pr` land, step 7). Later lines: `fleet deploy` decides how the bins run (step 7); the `token` call stays 501 until item 4 (the `fleet token set` CLI is built and needs no socket).
+**Needs the owner (not on this step's build path):** the router key (step 1's 7c, and 9b's live exit run with Flash-Next; the scripted exit run needs nothing); for item 4 only O1 (§3 Item 4: `accounts/owner.json` in the dev config dir and `fleet token set owner` from the spike token file, by stdin), before 4l; the `fleet` user (bare clones as `fleet`, the push and gc check, step 7); GitHub tokens (a real `pr` land, step 7). Later lines: `fleet deploy` decides how the bins run (step 7); the `token` call stays 501 until 4f/4k (the `fleet token set` CLI is built and needs no socket).
 
 <!-- agents: read the whole file. -->
 
@@ -117,7 +128,9 @@ fleetd/
   src/
     esa/        config-extra.ts delegate-spec.ts result-tools.ts backend.ts events.ts leases.ts
                 questions.ts replace.ts handoff-file.ts
-    backends/   types.ts (AgentBackend) scripted.ts            (anthropic/ comes with item 4)
+    backends/   types.ts (AgentBackend) scripted.ts
+    anthropic/  frames.ts stream.ts control.ts launch.ts backend.ts handoff.ts token.ts usage.ts haiku.ts   (item 4)
+    sandbox/    spawn.ts                                        (4a, beside bwrap.ts)
     git/        run.ts env.ts worktrees.ts commits.ts snapshots.ts tree-view.ts project-add.ts
     egress/     proxy.ts allowlist.ts
     sandbox/    bwrap.ts
@@ -139,7 +152,7 @@ scripts/vendor-esa.mjs                                                          
 - **`FleetPorts`** (0e) implements step 1's `Ports` by delegating to sub-ports set by later items: `git` (2c), `workers` (`stopTask`, `deliverAnswer`: 1c/5a), `external` (6d), `issues` (store, as today), `artifacts` (disk, G47), `chooser` (first candidate until step 3's Haiku). `main.ts` swaps `StepOnePorts` for it in 9b; until then step 1's e2e keeps passing.
 - **The outbox** (0b) sits inside `TemplateEngine`: the effect ops a transaction queues are inserted into `effects` in that transaction; after commit they are issued and settled. On startup, before the scheduler starts, `engine.resumeEffects()` re-issues every `pending` row in id order. Every port method is idempotent (§2.4).
 - **Paths** (`daemon/paths.ts`) gain `projects` (G42), `run` (proxy sockets, `<state>/run`), `egress` (refused logs), `gitconfig` (G43).
-- **Anthropic seams (item 4, WAITING; nothing to build now):** `ClaudeBackend implements AgentBackend` in `src/anthropic/`; it reuses `sandbox/bwrap.ts` `netLine` with the proxy allowlist `api.anthropic.com:443` (A-S4 adds or removes hosts), the gate's `check` from the wire hook's `hook_callback` (pacing delays the answer), `store.usage` for the windows, `WorkerEvent`s from stream-json, and stop via `priority: "now"` / `interrupt` / signals (§4 Loop detection). The agent-role mod registers its tools as `mcp__fleet__fleet_*`, so the gate's tool-name classifier must map `mcp__fleet__<name>` to `<name>` for `claude` backends (G61 in STEP-4-PLAN). Until item 4, a node performed by an Anthropic type is launched only by `ScriptedBackend` under `--dev`; otherwise it waits `ready` with the reason "Anthropic agents are not built yet" (G54). `fleet token set` is built (2026-10-27, `src/cli/token-set.ts`: it writes `accounts/<name>.token` 0600 directly); only the socket `token` call stays 501.
+- **Anthropic seams (item 4, planned 2026-11-04 as 4a–4l, §3 Item 4; interfaces §2.8):** `ClaudeBackend implements AgentBackend` in `src/anthropic/` (4h), mirroring `EsaBackend`'s seams (gate, engine, store, config, paths, clock, emit, treeHash, its own `LoopDetector` per launch and the ledger's active time). It runs `claude -p` on DESIGN §11a's line inside `netLine` (4a adds the secret route: the token goes to bwrap as NUL-separated `--setenv` arguments on an inherited pipe, `--args <fd>`, never on argv; SPIKE §14 item 4) behind `EgressProxy.open(id, ['api.anthropic.com:443'])` (A-S4 found no other host). The control-protocol host (4e) sends `initialize` with the `PreToolUse` registration (`timeout: 2147483`) first and requires `hooks_applied: true` and `account.tokenSource === "CLAUDE_CODE_OAUTH_TOKEN"` in its response (G432); every `hook_callback` goes to the gate's `check` (with G61's `mcp__fleet__` prefix removed at the gate's entry, 4d, G433) and its answer is delayed for pacing (4g) or held while parked. The stream reader (4b) turns frames into `WorkerEvent`s and usage; the outcome is `result.is_error`, never `subtype` (A-S7). Stop per DESIGN §4 with §13's 2.1.318 facts (G444). The mod's `agent` role (4j) uses the measured `tool.check` + `tool.call` pattern (A-S6). Wiring (4k) picks `ClaudeBackend` for an Anthropic type when the pipeline's account has a token, `ScriptedBackend` under `--dev` otherwise, and otherwise leaves the task `ready` with the reason that names `fleet token set` (G54's "not built yet" goes, G440). `fleet token set` is built (2026-10-27, `src/cli/token-set.ts`); the socket `token` call leaves 501 in 4f/4k.
 
 ## 2. Interface sketches
 
@@ -273,6 +286,89 @@ export type Decision = { launch: TaskId[]; hold: { attempt: number; keepLease: b
 export function plan(i: SchedInput): Decision;                             // 8a, pure
 ```
 
+### 2.8 Anthropic (`sandbox/spawn.ts`, `anthropic/*`; item 4)
+
+§2.1 is unchanged: `ClaudeBackend` adds a producer of the same `WorkerEvent`s. `request.usage` carries `Usage` below; `session.how` carries the ending's text (`is_error`, the `<synthetic>` message).
+
+```ts
+// 4a (sandbox/bwrap.ts, sandbox/spawn.ts)
+export interface SecretNetSpec extends NetSpec { secrets: Record<string, string> }   // keys /^[A-Z_][A-Z0-9_]*$/, not in env, no NUL
+export function netLineSecret(s: SecretNetSpec, fd: number): { argv: string[]; payload: Buffer };
+  // argv = netLine's with `--args <fd>` after --clearenv and the plain --setenv list, before the forwarder's `--`;
+  // payload = `--setenv\0K\0V\0` per secret. No secret value ever appears in argv.
+export function spawnSandboxed(argv: string[], payload: Buffer, o: { cwd: string; stdio: 'pipe' }): ChildProcess;
+  // spawns /usr/bin/bwrap with stdio[fd] a pipe; writes the payload and ends it before returning; env {}.
+
+// 4b (anthropic/frames.ts: the frame types as measured on 2.1.318; anthropic/stream.ts)
+export interface Usage { input: number; output: number; cacheRead: number; cacheWrite5m: number; cacheWrite1h: number; model: string; messageId: string }
+export interface RateLimit { status: 'allowed' | 'allowed_warning' | 'rejected'; resetsAt?: number /* Unix s */;
+  windows: Record<string, { utilization?: number; resetsAt?: number; status?: string }> }
+export type StreamFact =
+  | { kind: 'init'; sessionId: string; tools: string[]; model: string }
+  | { kind: 'event'; event: WorkerEvent }                       // call, result, text, thinking, request (with usage)
+  | { kind: 'usage'; usage: Usage }                             // once per message id, its last frame (G437)
+  | { kind: 'rate'; rate: RateLimit }
+  | { kind: 'retry'; attempt: number; maxRetries: number; delayMs: number; error: string }
+  | { kind: 'result'; isError: boolean; subtype: string; text?: string; errorText?: string; numTurns: number;
+      usage?: Usage[]; costUsd?: number }                       // errorText from the <synthetic> assistant message
+  | { kind: 'malformed'; line: string };                        // logged redacted, never fatal
+export class StreamReader { constructor(o: { attemptId: number; session: number; clock: Clock });
+  push(chunk: Buffer | string): StreamFact[]; end(): StreamFact[] }
+
+// 4e (anthropic/control.ts)
+export interface HookCall { requestId: string; toolUseId: string; tool: string; input: Record<string, unknown> }
+export type HookAnswer = { allow: true } | { allow: false; reason: string };
+export class ControlHost {
+  constructor(o: { stdin: Writable; onHook(c: HookCall, signal: AbortSignal): Promise<HookAnswer>;
+    delay(): number /* 4g pacing ms */; clock: Clock; timers: Timers });
+  initialize(): Promise<{ hooksApplied: boolean; tokenSource?: string; apiProvider?: string }>;  // first frame; rejects on timeout
+  onControl(frame: unknown): void;                    // control_request (hook_callback, others → error reply) / control_response
+  turn(text: string, priority: 'now' | 'next'): void; // every turn carries a priority (G450)
+  interrupt(): Promise<void>;
+  hold(): void; release(): void;                      // defers hook answers and turns (G447)
+  pending(): HookCall[];                              // callbacks not yet answered
+  close(): void;                                      // aborts pending onHook signals; later callbacks are denied
+}
+
+// 4f (anthropic/token.ts)
+export interface TokenStatus { account: AccountName; present: boolean; setAt?: number; expiresAt?: number; expiring: boolean; down?: string }
+export function readToken(p: Paths, account: AccountName): string | undefined;   // per launch; never cached, never logged
+export function tokenStatus(p: Paths, account: AccountName, policy: PolicyConfig, now: number): TokenStatus; // mtime + 365 d (G440)
+
+// 4g (anthropic/usage.ts)
+export function weightedOf(u: Usage, weights: Record<string, { token_weight: number }>): { key: string; weighted: number }; // G437
+export class AnthropicMeter {
+  constructor(d: { store: Store; config: () => FleetConfig; clock: Clock });
+  record(account: AccountName, u: Usage): void;        // every configured window, window_start = floor(at / span) * span
+  rate(account: AccountName, r: RateLimit): void;      // server utilization; rejected → capped until resetsAt
+  level(account: AccountName): number;                 // u = max(local used / cap, server utilization), 0..∞
+  pacingMs(account: AccountName): number;              // G438
+  steering(account: AccountName): boolean;             // wire.ts's TemplateEngine `steering` dep
+  canStart(account: AccountName): { ok: true } | { ok: false; reason: string; until?: number }; // slow start, hard cap
+}
+
+// 4h (anthropic/launch.ts, backend.ts, handoff.ts)
+export interface ClaudeLine { argv: string[]; payload: Buffer; configDir: string; promptFile: string; proxy: EgressBox }
+export function buildLine(i: { spec: LaunchSpec; tools: string[]; prompt: string; token: string; paths: Paths;
+  claudeBin: string; modDir: string; egress: EgressProxy; session: number; maxTurns: number }): Promise<ClaudeLine>;
+export function toolsFor(type: AgentType, performer: 'check' | 'produce' | 'none'): string[];   // G434: built-ins + mcp__fleet__…
+export function transcriptHandoff(configDir: string, why: string): string | undefined;          // G445
+export class ClaudeBackend implements AgentBackend {
+  readonly kind: 'claude';
+  constructor(d: { gate: PolicyGate; engine: Pick<TemplateEngine, 'handle'>; store: Store; config: () => FleetConfig;
+    paths: Paths; clock: Clock; egress: EgressProxy; meter: AnthropicMeter; emit: (e: WorkerEvent) => void;
+    treeHash: TreeHashFn; claudeBin: string; modDir: string; down: (account: AccountName, why: AnthropicDown) => void;
+    spawn?: typeof spawnSandboxed /* tests: the fake claude without bwrap */ });
+  hasToken(account: AccountName): boolean;
+}
+export type AnthropicDown = { kind: 'api' | 'auth' | 'config'; reason: string } | { kind: 'rate'; until: number };
+
+// 4i (anthropic/haiku.ts)
+export type HaikuResult = { ok: true; text: string; usage: Usage[] } | { ok: false; error: 'outage' | 'auth' | 'rate' | 'harness' | 'timeout'; reason: string };
+export function haiku(d: HaikuDeps, i: { account: AccountName; purpose: 'digest' | 'choose' | 'summarize';
+  system: string; user: string; timeoutMs?: number }): Promise<HaikuResult>;
+```
+
 ## 3. Sub-items
 
 DESIGN sections in brackets are what each test rests on. Every test file is `test/<area>/<name>.test.ts` unless marked integration (`test/integration/*.int.test.ts`, run by the orchestrator: real pi, bwrap, git servers or tools).
@@ -353,9 +449,81 @@ DESIGN sections in brackets are what each test rests on. Every test file is `tes
 - argv: `--die-with-parent --unshare-all`, `/` ro, `--dev /dev --proc /proc`, tmpfs `/tmp`, `/run` and HOME, home binds, ro then rw binds by depth, masks (`<config dir>`, `~/logins`, the socket dir) last, `--clearenv` and the given env only; `netLine` adds the proxy socket bind and `node <forwarder> <port> <socket> --`, `HTTPS_PROXY`/`HTTP_PROXY` to `http://127.0.0.1:<port>`, no `NO_PROXY` [§6 Sandboxes; §4 Bootstrap Egress].
 - integration: in `scriptLine` a TCP connect to any host fails; in `netLine` an allowed fake host is reached through the proxy and a refused one is logged; masked paths are empty; the bare clone bound ro refuses `git update-ref` [§13 Sandbox].
 
-### Item 4: the Anthropic half — WAITING
+### Item 4: the Anthropic half (planned 2026-11-04)
 
-Waits on the owner's `claude setup-token` and the A-S1–A-S8 checks (§15). Not planned into sub-items; its seams are §1 "Anthropic seams" and §2.1. When it starts: re-check §13's `claude -p` facts on the installed version, then the bubblewrap line (3b's `netLine`), the launch line (§11a), `fleet token set` and the token files, the control-protocol host, the stream-json reader, stop and re-run, and the mod's agent role (STEP-4-PLAN keeps a stub entry for it).
+The A-S checks passed on 2.1.318 (SPIKE.md §14; facts in DESIGN §13's block "On a `setup-token` token, inside fleetd's line"). Every test here rests on those facts, the §11a line and its paragraph, §4 Loop detection and stopping, §5 Anthropic and Endpoint outage, §6 Anthropic agents and Read-only types, §7 Haiku calls, §10 and §12. Writable Anthropic types are out (§15 A-P2), so every line mounts the worktree read-only and no type has Bash (A-P4 stays moot). Rules for every sub-item: a token appears in no argv, log line, error message, test fixture or store row; tests use the fake token `sk-ant-oat01-FAKE-test-token` and assert it is absent from argv, logs and the state dir. Unit tests use the fake `claude` (4c) without bwrap; bwrap and real-`claude` cases are `test/integration/*.int.test.ts` and `test/live/*.live.test.ts`, run by the orchestrator. Run fleetd's tests with `PATH=/usr/bin:$PATH`. The park path (4e, 4h: a `hook_callback` left unanswered while an ask waits) rests on §13's stated 2147483 s timeout; SPIKE §14 item 11 (a 3 h hold) is still running at planning time (ends about 10:13). If it fails, the park path needs a G-item (a shorter timeout with a re-ask) before 4k wires it.
+
+**O1 (the owner, before 4l; nothing else waits on it).** The dev config dir is `~/.config/fleet` (it holds `router.key`; the live tests read it) and has no `accounts/` yet. 4f adds `config.example/accounts/owner.json` (the fixture `test/fixtures/config/basic/accounts/owner.json`, with `unix_user` the owner's). The owner copies it to `~/.config/fleet/accounts/owner.json`, then runs `fleet token set owner --config-dir ~/.config/fleet < ~/.config/fleet/spike-anthropic.token` (stdin, never argv), checks `ls -l` shows `owner.token` 0600, and may then delete the spike file. fleetd never reads `spike-anthropic.token`.
+
+**4a. The secret route and the sandboxed spawn.** Files: `src/sandbox/bwrap.ts` (`netLineSecret`), `src/sandbox/spawn.ts`, `test/sandbox/bwrap-secret.test.ts`, `test/integration/sandbox-secret.int.test.ts`. Interfaces: §2.8 4a. Depends on nothing. Security: Claude writes tests and code.
+- argv is `netLine`'s for the same spec with `--args <fd>` inserted after `--clearenv` and the plain `--setenv` list and before the forwarder's `--` (the order bwrap needs: `--clearenv` before the secret `--setenv`s); no secret value or key-value pair is in argv; the payload is exactly `--setenv\0K\0V\0` per secret; `esaMounts`' tail check still holds for the plain part [§11a "it goes to bwrap as `--setenv` arguments read from an inherited pipe"; SPIKE §14 item 4].
+- refused: a secret key also in `env`, a proxy variable as a secret, a key outside `/^[A-Z_][A-Z0-9_]*$/`, a value containing NUL or empty, `fd` < 3.
+- `spawnSandboxed` writes the payload and ends the pipe before returning; the child's env is `{}` (bwrap's own environ holds no secret); a payload write error kills the child and rejects.
+- integration: bwrap runs `sh -c 'printf %s "$SECRET_X" > out; cat /proc/self/cmdline'` inside `netLineSecret`: `out` holds the value; a host-side scan of every `/proc/*/cmdline` and of bwrap's `/proc/<pid>/environ` while the child sleeps finds the value in none [SPIKE §14 item 4 scan].
+
+**4b. The stream reader.** Files: `src/anthropic/frames.ts` (types only, Claude), `src/anthropic/stream.ts` (`impl`), `src/anthropic/redact.ts` (Claude: the one helper every Anthropic log and malformed line passes through), `test/anthropic/{stream,redact}.test.ts`, `test/fixtures/anthropic/*.jsonl` (redacted copies of the spike's `stream.jsonl` files from `~/.cache/fleet/spike/a-s-2026-11-04/`: as1-haiku, as4-sandbox, as6-next, as7-outage, x-interrupt, x-priority-now; the orchestrator copies them and greps them for the token first). Interfaces: §2.8 4b. Depends on nothing.
+- `system/init` → `init` (session id, tools, model); `assistant` `tool_use` → `call` (callId = `tool_use_id`, the raw tool name); the `user` frame's `tool_result` → `result` (`is_error`); `text` and `thinking` blocks → deltas from the partial `stream_event`s, never doubled by the final `assistant` frame; `stream_event` `message_start`…`message_stop` → one `request` with its ms and its usage [A-S7; G446].
+- usage: one `usage` fact per `message.id`, from that message's last frame (partial frames repeat it), with the 5 m/1 h cache split; `result.modelUsage` cost kept [A-S7; G437].
+- `rate_limit_event` → `rate` with `status`, `resetsAt` (Unix seconds) and `unifiedWindows`; a `rejected` frame in the documented shape (a hand-written fixture, since none was provoked) is read the same [A-S2].
+- `system/api_retry` → `retry`; the outage fixture's `result` is `isError: true` with `subtype: "success"` and `errorText` from the `<synthetic>` assistant message; `x-interrupt`'s `error_during_execution` result is `isError` with the subtype kept [A-S7; §13 stdin bullet].
+- a line that is not JSON is `malformed` with the line redacted (the reader is given the token's set of strings to cut, G453); a frame split across chunks parses once.
+
+**4c. The fake `claude`.** Files: `test/helpers/fake-claude.mjs`, `test/helpers/fake-claude.ts` (scenario types and a `fakeClaudeSpawn` that runs it with no bwrap), `test/helpers/fake-claude.test.ts`. Depends on nothing. Claude (it is the oracle for 4e, 4h, 4i). Behaviour is G453; the self-test drives one scenario of each kind.
+
+**4d. G61 at the gate.** Files: `src/policy/classify.ts` (`fleetToolName`), `src/policy/gate.ts` (the entry), `src/policy/evaluate.ts` (rule ids only), `test/policy/classify.test.ts` (extended), `test/policy/gate-claude-names.test.ts`. Depends on nothing. Security: Claude.
+- on backend `claude`, `check` replaces `mcp__fleet__<name>` by `<name>` before anything reads `call.tool`, so the evaluator, `RESULT_TOOLS`, `CHECK_ONLY`, stopping's "only `fleet_handoff`", citation pinning and the `tool_calls` row all see `fleet_verdict`, not `mcp__fleet__fleet_verdict` (today `mcpOf` would classify it `mcp` first and the result-tool checks would miss it) [§10; STEP-4-PLAN G61; G433].
+- `mcp__fleet__<x>` with `<x>` outside the closed claude set (`fleet_handoff`, `fleet_ask`, `fleet_verdict`, `fleet_answer`, `fleet_escalate`, the four git tools) is denied with rule `fleet.unknown-tool` (4d adds it to `evaluate.ts`'s `RuleId` list, together with every item-4 rule id: `claude.unknown-callback` (G459), `claude.outcome-recorded` (G435), `claude.stop` (G444), `claude.internal`; 10a); on backend `esa` the prefix means nothing (an MCP name as today); `recordResult` takes the same mapping.
+- cases: a judge's `mcp__fleet__fleet_verdict` with bad citations is denied naming the group; a stopping attempt's `mcp__fleet__fleet_handoff` is allowed and `mcp__fleet__fleet_git_log` denied; a producer's `mcp__fleet__fleet_verdict` is denied by G19's check-only rule.
+
+**4e. The control-protocol host.** Files: `src/anthropic/control.ts`, `test/anthropic/control.test.ts` (on 4c's fake). Interfaces: §2.8 4e. Depends on 4b, 4c. Claude.
+- the first frame written is `initialize` with `hooks: { PreToolUse: [{ matcher: '*', hookCallbackIds: ['fleet-pre'], timeout: 2147483 }] }`; `initialize()` resolves with `hooks_applied` and `account.tokenSource`/`apiProvider` from the response, and rejects after 30 s [§11a; §13; SPIKE §14 items 1, 6; G432].
+- each `hook_callback` → `onHook` → a `control_response` `{ subtype: 'success', request_id, response: { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' | 'deny', permissionDecisionReason } } }`, sent no sooner than `delay()` ms after the verdict; answers may go out of order; a callback for an id it was not registered with, or after `close()`, is answered deny [§6 "never answers a hook_callback for a process it does not know"; G459].
+- a callback whose verdict is pending (a park) stays unanswered, however long; `close()` aborts its signal (the gate withdraws the ask) [§6 Grey zone].
+- `turn` is paced as hook answers are (no sooner than `delay()` after the previous turn's `result`, DESIGN §5 lever 1) and writes `{ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: '', priority }`; a turn with no priority is a type error; `interrupt` sends `{ subtype: 'interrupt' }` and resolves on its response [§11 channel 2; §13; G450].
+- `hold` defers every answer and turn until `release`, in order (G447); other control requests from the engine get an error response and a log line.
+
+**4f. Tokens and item 4's config keys.** Files: `src/anthropic/token.ts`, `src/socket/handlers/token.ts` (`impl` from the stub beside `result.ts`), `src/config/{types,schemas}.ts` (the new keys), `config.example/accounts/owner.json`, `test/anthropic/token.test.ts`, `test/socket/token.test.ts`, `test/config/anthropic-keys.test.ts`. Interfaces: §2.8 4f. Depends on nothing. 4k registers the handler and takes `token` out of `LATER_CALLS` in the same commit, so the call is never unserved and not 501. Claude writes the tests and `token.ts`.
+- `readToken` reads `accounts/<name>.token` at each launch, refuses a symlink, a file not owned by fleetd's uid or wider than 0600 (owner issue `token-file:<account>`, no launch), trims the one newline; the value is returned, never stored, logged or put in an error [§8 "re-read on change"; §12; G440].
+- `tokenStatus`: `present`, `setAt` the file's mtime, `expiresAt` = mtime + 365 d, `expiring` within `policy.token_expiry_warn_days`, `down` from the account's Anthropic down state; never the token or its length [§5 Endpoint outage "a token near its one-year expiry"; G440].
+- config: `policy.json` gains `anthropic_levers { slow, steer, cap }` (G438), `anthropic_max_turns`, `stop_turn_grace_ms`, `handoff_deadline_ms` (G441, G444); `agents/<type>.json` gains `max_turns?` (G441); each optional with the default given there; the fixtures still load unchanged and the defaults apply when a key is absent.
+- socket `token {}` (an acting call already): the attachment's account's status; the engineer's attachment gets every account's; no field accepts a token, and a body carrying one is refused 400 without echo [§8 "`/fleet token` shows status and expiry only and never accepts a token"; §11].
+
+**4g. Usage, pacing and the levers.** Files: `src/anthropic/usage.ts` (`impl`), `test/anthropic/usage.test.ts`. Interfaces: §2.8 4g. Depends on nothing. Claude writes the tests (table-driven).
+- weights: the model id maps to the `endpoints.json` key by prefix (`claude-haiku-5-5` → `haiku`, `claude-opus-5-5` → `opus`, `claude-fable-5-1` → `fable`); weighted per G437; `record` upserts every configured window of the account [§5 Anthropic; §12 `token_weight`].
+- `rate`: server utilization per window type kept; `rejected` caps the account until `resetsAt` (seconds → ms) [A-S2].
+- `pacingMs`, `canStart` and `steering` per G438's table (slow start, steering, hard cap, `rpm` floor); `canStart`'s refusal reason names the account and the time it clears [§5 levers 1–4].
+
+**4h. `ClaudeBackend`.** Files: `src/anthropic/{launch,backend,handoff}.ts`, `test/anthropic/{launch,backend,backend-endings,backend-stop,handoff}.test.ts` (on 4c's fake via `spawn`). Interfaces: §2.8 4h. Depends on 4a, 4b, 4c, 4d, 4e, 4f, 4g. Claude.
+- line: §11a exactly, under G441–G443: env built from scratch (no `ANTHROPIC_*`, no `NO_PROXY`; the token only as a secret), `--setting-sources ""`, `--model` from the type, `--system-prompt-file` (type prompt then skills, stable first), `--tools` from `toolsFor` (G434), `--permission-mode dontAsk`, `--max-turns` (G441), `--plugin-dir` the mod dir, `--strict-mcp-config`, `--settings` with `attribution: false`, `totalTokensReminder: "off"` and `pluginConfigs.fleet.options { role: "agent", task, attempt, git }`, the stream-json flags; `--effort` and `--mcp-config` only when declared (a type declaring `mcp` is refused at launch until an MCP config writer exists, G457); never `--bare`, `--resume`, `--dangerously-skip-permissions` or `--debug-file`; `GIT_DIR`/`GIT_WORK_TREE` only with `type.git` [§11a; §6 Read-only types; CLAUDE.md].
+- launch: `EgressProxy.open('claude-<attempt>-<session>', ['api.anthropic.com:443'])`, a `sessions` row (`engine_session_id` from `init`), `initialize` before the first turn; `hooks_applied` false or `tokenSource` other than `CLAUDE_CODE_OAUTH_TOKEN` kills the process and ends per G432; the first turn is `spec.firstTurn` (with `spec.handoff` for a replacement) at `priority: "next"` [§11 channel 2; A-S1].
+- every `hook_callback` → `gate.check({ task, attempt, ctx: { backend: 'claude', readOnly: true, … } }, { tool, input }, { signal, callId: tool_use_id })`; a stream-side guard kills a process whose `tool_use` reaches its `tool_result` with no callback seen (G432); `call`/`result` events → `gate.recordResult`, the `WorkerEvent` emit, the loop detector and the ledger (G446) as `EsaBackend` does; a trip stops with `model` and fails the attempt with the trigger [§4 Loop detection; §6 "the error streak is counted from the transcript"].
+- outcomes per G435 and endings per G436, each a test: handoff, verdict, escalate, question (the session stays; `reply` is a `next` turn, G448), max turns, an outage (no attempt used, the account down through `down`), auth, a rejected rate limit, no outcome (one nudge), a crash.
+- stop per G444 (`model`: stopping, the pending call denied, the `now` turn, the interrupt after the grace, the ignored-deny count, SIGTERM then SIGKILL; `file`: at once; a judge or Fable: no handoff) and `cancel` (SIGTERM, no handoff); the transcript handoff per G445 from the session's `projects/**/*.jsonl`; `hold`/`release` through the host (G447) [§4; §13 "since 2.1.318, aborts a running tool at once"].
+- usage: every `usage` fact to `meter.record`, every `rate` to `meter.rate`; pacing is the host's `delay` [§5].
+- tests assert the fake token never appears in argv (the fake records its own argv and `/proc/self/cmdline`), in a log line or under the state dir, and that the fake saw it in `CLAUDE_CODE_OAUTH_TOKEN` (it reports equality only).
+
+**4i. The Haiku one-shot.** Files: `src/anthropic/haiku.ts`, `test/anthropic/haiku.test.ts` (fake). Interfaces: §2.8 4i. Depends on 4h (its `buildLine`). Claude.
+- the §11a line with `--model haiku`, `--tools ""`, `--max-turns 1`, no git env, the assembled input as the system prompt file and `user` as the one turn (G449); `initialize` with the hook (every callback denied); returns the `result` text, or a typed error from G436's map; SIGTERM at `timeoutMs` (default 60 s) [§7 Haiku calls; A-S5].
+- usage recorded to the account; nothing written to `attempts`; the config dir removed after the call; at most 4 at once per account, queued beyond.
+- exported for step 3's chooser (`ports.chooser` stays first-candidate until step 3 wires it), the judges' summaries and the digest step (D-P8); nothing calls it in step 2 but 4l.
+
+**4j. The mod's agent role.** Files: `mod/hooks/agent/{index,stubs,git}.ts`, `mod/hooks/lib/agent-schemas.ts`, `mod/hooks/register.ts` (`registerAgent(on, opts)` beside `registerClient`), `mod/hooks/agent/*.test.ts`, `test/mod-lib/agent-schemas.test.ts` (node:test, repo root, per the 4a ruling), delete `mod-warden/`. Depends on nothing for its unit tests; its real-engine case is in 4l. Claude (use the `plugin-authoring` skill). Gate: `claude plugin validate mod`, `tsc -p mod`, `claude plugin test mod`.
+- registers at `session.start`, `isDeferred: false`: `fleet_handoff`, `fleet_ask`, `fleet_escalate`, `fleet_verdict`, `fleet_answer`, and with `options.git` the four git tools; each registration refused by `--tools` is caught and logged at debug, never thrown (G434); the schemas match fleetd's `RESULT_TOOLS` for the shared two (a repo-root test compares them) and DESIGN §10 for the rest [§10].
+- the measured pattern (SPIKE §14 item 6): a `tool.check` hook per tool records `{ decision, reason }` by `tool_use_id`; the `tool.call` hook awaits `next(e)` (which runs the check and the wire hook), then acts only on a recorded `allow`, consumed once; anything else (a deny, no record, `next` throwing) answers `{ deny: <fleetd's reason or "fleetd did not allow this call"> }` (G452).
+- stubs answer fixed text: `fleet_handoff` "Handoff recorded. Stop now."; `fleet_ask` "Question sent; stop now." (DESIGN §6 Questions); `fleet_verdict`, `fleet_answer`, `fleet_escalate` "Recorded. Stop now." fleetd records them from the hook, never from the mod [§6 Anthropic agents].
+- git tools per G451: `$.process.run(['git', …])` with fleetd's fixed `-c` flags, the four operations only, revisions and paths checked, output cut at 64 KiB with a note; no other process is run [§6 Read-only types].
+- `options.role` `agent` registers no client hooks and no guard; `mod-warden/` is deleted (nothing outside it imports it; `grep -rn mod-warden` is empty but for docs). The CLAUDE.md layout lines on `mod-warden/` and "the spike code still has the old `client`, `hub` and `worker` roles" are then stale (mod/ already has only `client` and `agent`): listed for the owner (G456), not edited by the build.
+
+**4k. Wiring.** Files: `src/daemon/wire.ts`, `src/daemon/args.ts` (`--claude-bin`, `--mod-dir`, G442), `src/socket/protocol.ts` (`token` out of `LATER_CALLS`), `src/scheduler/loop.ts` (`#launchAnthropic`), `src/esa/replace.ts` (`replaceAfterRestart`'s claude branch), `test/daemon/wiring-anthropic.test.ts`, `test/scheduler/loop-anthropic.test.ts`, `test/esa/replace.test.ts` (extended). Depends on 4f, 4g, 4h, 4i. Claude. The only sub-item touching `wire.ts`, `loop.ts` and `replace.ts`: never in parallel with another edit to them.
+- `backends`: one `AnthropicMeter`, one `ClaudeBackend` (fake-free), `live()` includes it; the TemplateEngine's `steering` dep becomes `meter.steering` (G438); the socket registers 4f's `token`; a start-time and daily `token-expiry:<account>` check raises the engineer's issue (G440); `claude --version` checked once at start (G442).
+- `#launchAnthropic` per task: the pipeline's account has a token → `ClaudeBackend` after `meter.canStart` (its refusal is the task's `state_reason`); no token and `--dev` → `ScriptedBackend`; else the reason "no Anthropic token for account <a>: run `fleet token set <a>`"; an account down (G439) → its reason; `ANTHROPIC_NOT_BUILT` is deleted with its tests [G54; §5 levers].
+- restart (G59): a running attempts row with endpoint `anthropic` and no handoff gets G445's transcript handoff from its last session's config dir; a judge, Fable or Haiku row gets none (re-run, no attempt used) [§11a "dies with fleetd, then re-run if stateless, else replaced from its handoff"].
+- shutdown: Anthropic handles stop through 5a's `stopAttempt`, whose `resident: () => false` gives `file`: the transcript handoff, as §11a intends (G444: do not "fix" it to `model`).
+
+**4l. Integration, live and evidence.** Files: `test/integration/claude-backend.int.test.ts` (bwrap + fake `claude`), `test/live/anthropic.live.test.ts`, `test/live/exit-run-anthropic.live.test.ts`, `test/integration/exit-run-world.ts` (an option for a real judge), `test/runners/evidence*.test.ts` (a fixture of the real layout). Depends on 4j, 4k, and O1 for the live files. Claude writes them; the orchestrator runs them (G454).
+- integration: `ClaudeBackend` with the fake `claude` inside `netLineSecret` behind a live `EgressProxy` (the fake connects to a fake upstream through `HTTPS_PROXY`): the token reaches the fake only through the fd; the `/proc` scan finds it in no cmdline; the worktree is read-only; `~/.config/fleet` is empty; no `/run/user`.
+- live (`FLEET_LIVE_ANTHROPIC=1`, else skipped with the reason): (1) one Haiku one-shot answers "ok", usage rows on `owner`, `hooks_applied` and `tokenSource` checked; (2) a judge attempt on `--model haiku` (cheap) in a scratch worktree whose prompt asks it to call `fleet_git_status` then `fleet_verdict accept`: both reach the wire hook with full input (4d's names), the git tool runs inside the sandbox through the pinned mod bound read-only (the engine lays `types/` only where it can write, so this also confirms a read-only mod dir loads), the verdict reaches the engine, `tool_calls` rows carry rules, the first turn at `priority: "next"` behaves as the spike's (G450); (3) after cancel and cleanup, `tasks/<task>/evidence/claude/<attempt>/<session>/` holds the transcript from `<workers>/<task>/<attempt>/<session>/projects/**/*.jsonl` (G431 confirmed on a real run); (4) the token appears in no file under the state dir, no log, no stream line and no `/proc/*/cmdline`.
+- live exit run (`exit-run-anthropic.live.test.ts`, `FLEET_LIVE_ANTHROPIC=1`): the 9b exit world with FakeRouter's scripted test-writer, the hand-written fact sheet, and judge-tests performed by the real `ClaudeBackend` (type `judge` on `--model haiku`, a prompt that accepts): asserts one judge-tests attempt, verdict `accept`, the gate commit with fleetd's trailers, then cancel and cleanup. Cost: one Haiku call per judge-tests attempt, under $0.01.
 
 ### Item 5: ESA, second half (X8–X12 with R6, R7, R9, R11, R12, R14–R16)
 
@@ -460,7 +628,15 @@ Edges (a ← b means a needs b):
 6c ← 6a 2c 7a 6b                  7b ← 5b 2c 5a    7c ← 5b          8c ← 6d 0e
 8b ← 8a 1c 1d 5a 7c 0c            9b ← all of the above, 9a
 no dependants: 0d, 0f
+
+item 4 (all of items 0–3 and 5–10 are built):
+4a, 4b, 4c, 4d, 4f, 4g, 4j ← nothing (4j's real-engine case is in 4l)
+4e ← 4b 4c        4h ← 4a 4b 4c 4d 4e 4f 4g        4i ← 4h
+4k ← 4f 4g 4h 4i  4l ← 4j 4k O1
 ```
+
+- **Item 4's groups:** Q0 (now, in parallel): 4a, 4b, 4c, 4d, 4f, 4g, 4j (disjoint files: `sandbox/`, `anthropic/{frames,stream}`, `test/helpers/fake-claude*`, `policy/{classify,gate}`, `anthropic/token` + `socket/`, `anthropic/usage`, `mod/`). Q1: 4e. Q2: 4h. Q3: 4i. Q4: 4k. Q5: 4l (orchestrator runs; live needs O1). Critical path: 4c → 4e → 4h → 4i → 4k → 4l. 4i may start on 4h's committed `launch.ts` before 4h's backend review ends, since it uses only `buildLine`.
+- **Item 4's shared files:** `src/daemon/wire.ts`, `src/scheduler/loop.ts`, `src/esa/replace.ts` (4k only); `src/policy/{gate,classify,evaluate}.ts` (4d only); `src/socket/protocol.ts` (4k only); `src/config/{types,schemas}.ts` (4f only); no item-4 sub-item edits `main.ts`, `store/attempts.ts` or `esa/backend.ts`; if 4h finds it needs a store method, it adds it to `store/attempts.ts` itself and nothing else runs on that file meanwhile.
 
 - **P0 (now, in parallel):** 0a, 0b, 0c, 0d, 0e, 0f, 2a, 3a, 9a; 8a's tests (8a has no code deps).
 - **P1:** 1a, 1b, 1d (after 0a); 2b (after 2a); 3b (after 3a).
@@ -504,6 +680,20 @@ Local models fit a sub-item whose failing tests exist, that touches one or two f
 | 8c handlers | Claude | `implement` (guide, gc from stubs beside Claude's `result.ts`) | the 6c fan-out pattern |
 | 9a templates | `scaffold` (JSON from §4's sketch) | Claude review | mechanical data |
 | 9b wiring, exit run | Claude | Claude | everything meets |
+| 4a secret route, spawn | Claude | Claude | security: the token's only route |
+| 4b stream reader | Claude | `implement` (`stream.ts`; Claude writes `frames.ts`) | table-driven over fixtures |
+| 4c fake `claude` | Claude | Claude | the oracle for 4e, 4h, 4i |
+| 4d G61 at the gate | Claude | Claude | security: the policy's entry |
+| 4e control host | Claude | Claude | async protocol, fail closed |
+| 4f tokens | Claude | Claude (`token.ts`); `implement` (the socket handler from a stub) | the file checks are security; the handler is the 8c pattern |
+| 4g usage, pacing | Claude | `implement` | pure, from G437/G438's tables |
+| 4h ClaudeBackend | Claude | Claude | security and orchestration |
+| 4i Haiku one-shot | Claude | Claude | small, but it launches the line |
+| 4j mod agent role | Claude | Claude | engine hooks; local jobs lack `claude` and the engine types |
+| 4k wiring | Claude | Claude | everything meets |
+| 4l integration, live | Claude | orchestrator (runs them) | bwrap, real `claude`, the token |
+
+Item 4 uses local models only for 4b's `stream.ts`, 4f's handler and 4g, each with its failing tests committed and the types (`frames.ts`, §2.8) in place; they cannot run `claude`, `bwrap` or network tests, and get no token, real or spike. Every sub-item follows BUILD-STATUS "Process" (test-writer → test review → implementer → implementation review → final review → commits by path; 3 tries, then Fable); each subagent gets its own scratchpad subdir.
 
 Profiles: `scaffold` = Flash-Next (one slot, slow to swap in), `implement` = Qwen3.8-27B (two slots). Batch `implement` jobs per group (P1: 1a, 1b, 1d together; P3/P4: 5b, 7a, 7b, 7c; 6b's drivers), and `scaffold` jobs together (2a's git helper, 9a).
 
@@ -534,3 +724,34 @@ Profiles: `scaffold` = Flash-Next (one slot, slow to swap in), `implement` = Qwe
 - **G58. "By" times.** Proposed: a held job's bound is its in-flight request's elapsed time plus the p95 request duration from observations, plus the target model's `load_ms_ewma`; one `wait` issue per top-level pipeline, updated.
 - **G59. A replacement after a restart.** Proposed: for each attempt `running` at startup, the handoff is built from the ESA job's transcripts (`job.json`'s `transcripts`) with ESA's `buildFallbackHandoff`, imported by `file:` URL from the vendored `dist/handoff.js` until R18 gives an export; then a delegate with `handoff`, no attempt used.
 - **G60. The exit run's cut.** Proposed: the real `software` template up to judge-tests' gate commit, with verdicts `[send-back to tests, accept]`, then a cancel and cleanup; implement onward belongs to step 3 and step 8.
+
+Item 4's gaps (2026-11-04; G61–G431 are in STEP-4-PLAN and BUILD-STATUS):
+
+- **G432. The launch checks.** DESIGN §11a names `initialize` first but not what fleetd checks in its answer; the spike's responses carry `hooks_applied: true` (in every `stream.jsonl` under `a-s-2026-11-04/`) and `account: { tokenSource, apiProvider }` (SPIKE §14 item 1). Proposed: `hooks_applied !== true`, `tokenSource !== "CLAUDE_CODE_OAUTH_TOKEN"` or `apiProvider !== "firstParty"` kills the process before any turn, marks the account down `config` (G439) with an engineer issue `anthropic-line:<account>`, and requeues the task through `outage` (fleetd's fault, no attempt used). Defence in depth: a `tool_use` whose `tool_result` arrives with no `hook_callback` seen for its `tool_use_id` (`dontAsk` would auto-allow Read, Grep and Glob if the hook were lost) kills the process the same way.
+- **G433. Where the `mcp__fleet__` prefix goes.** STEP-4-PLAN G61 says "the classifier strips it", but the gate reads `call.tool` before and beside the classifier (`RESULT_TOOLS`, `CHECK_ONLY`, stopping's `fleet_handoff`, pinning). Proposed: the gate's `check` and `recordResult` map the name on backend `claude` at entry; `tool_calls.tool` holds the bare name; an unknown `mcp__fleet__*` is denied `fleet.unknown-tool`.
+- **G434. Which stubs a type gets.** `AgentType` has `tools` and `git` but no stub list; DESIGN §10's table splits judges and Fable (`fleet_verdict`, `fleet_answer`, `fleet_escalate`) from producers (`fleet_handoff`, `fleet_ask`, `fleet_escalate`). Proposed: fleetd derives the set from the node (performer `judge` or a check function or a ladder rung → the check set; else the produce set; Haiku none), adds the git tools with `type.git`, and names exactly those as `mcp__fleet__…` in `--tools` beside the type's built-ins. The mod registers all of them and treats a refusal by `--tools` as normal (logged at debug); 4l confirms an unnamed mod tool is refused rather than offered (A-S5 showed only that naming one registers it).
+- **G435. When a recorded call becomes the outcome.** DESIGN says fleetd records the stubs from the hook but not when it acts. Proposed: an allowed result-tool call's input and pinned citations are kept by `tool_use_id`; the engine event (`handoff`, `verdict`, `escalate`, `question`, `answer`) is sent at that call's `tool_result` without `is_error`; then fleetd waits for the turn's `result`, closes stdin (EOF ends `-p`), and sends SIGTERM 10 s later and SIGKILL 5 s after that if it lingers. Once an outcome is recorded for an attempt, every further `hook_callback` of it is denied with rule `claude.outcome-recorded` ("your <tool> was recorded; end the turn"), so the engine gets at most one outcome event per attempt (4h pins it); likewise one open `fleet_ask` at a time. A turn that ends with no outcome and no open question gets one nudge turn ("End with fleet_handoff…" for a producer, "…fleet_verdict" for a check; `attempts.nudges` + 1, `priority: "next"`), and a second such end is attempt-failed `no_result`.
+- **G436. The ending map for a `claude -p` process**, as 2.2's for ESA. Proposed, read only from `is_error` and the facts before it, never from `subtype` alone (A-S7): outcome delivered → that event; `is_error` after `api_retry` frames or a `<synthetic>` `server_error` → `outage`, the account down `api`, the handoff from the transcript; text naming authentication (401, "OAuth", "authentication", "invalid x-api-key") → `outage`, down `auth`, the owner's issue "the token needs renewing"; a `rate_limit_event` `rejected` → `outage`, down `rate` until `resetsAt`; `subtype: "error_max_turns"` → attempt-failed `turns`; exit with no `result` and not killed by fleetd, or a spawn or bwrap failure → attempt-failed `harness`. Only `harness`, `turns`, `no_result` and the loop triggers use an attempt (§4 Escalation).
+- **G437. Weighted usage.** DESIGN gives per-model weights but no formula, and `--include-partial-messages` repeats a message's usage on several frames. Proposed: one count per `message.id` (its last frame); weighted = (input + cache writes 5 m and 1 h + output + 0.1 × cache reads) × the model key's `token_weight`; the key by prefix of the model id (`claude-<key>-…`), an unknown model weight 1 with one warning; every configured window bucketed `floor(at / span_s) × span_s`. `result.modelUsage.costUSD` is summed per account per day for `usd_per_day`.
+- **G438. The levers' thresholds.** DESIGN §5 orders pacing, slower starts, steering and the hard cap without numbers. Proposed: u = max over windows of (local weighted / `weighted_tokens`, the server's utilization for the matching window); pacing delay `base_ms` below u 0.5, then linear to `max_ms` at u 1.0, and never below 60000 / `rpm` ms between one account's hook answers when `rpm` is set (`tpm` unused in v1); slower starts at u ≥ 0.8 (one new Anthropic start per account per `max_ms`); steering at u ≥ 0.9 (the engine's `steering` dep); hard cap at u ≥ 1.0 or a `rejected` window until its `resetsAt`. Thresholds in `policy.json` `anthropic_levers { slow: 0.8, steer: 0.9, cap: 1.0 }`, defaults as given.
+- **G439. An Anthropic account's down state and recovery.** DESIGN §5 says launches resume "once its monitor sees the endpoint up", but nothing monitors the API. Proposed: down is per account (`anthropic:<account>` in the scheduler's `down`); `api` retries after a backoff of 1, 2, 4 … 30 min, the next launch being the probe (success clears it); `rate` clears at `resetsAt`; `auth` and `config` clear when the token file's mtime changes or at a restart; the band and `status` show the reason.
+- **G440. Token status, expiry and a missing token.** The token file holds only the token (token-set.ts), so fleetd cannot know its real expiry. Proposed: `expiresAt` = the file's mtime + 365 d (`setup-token`'s one-year life, §13); an engineer issue `token-expiry:<account>` from `token_expiry_warn_days` before it, checked at start and daily; the socket `token` returns `TokenStatus` (§2.8) and never the token or its length; with no token file, that account's Anthropic tasks wait `ready` with "no Anthropic token for account <a>: run `fleet token set <a>`" (under `--dev`, `ScriptedBackend` runs them instead). The file must be a regular file owned by fleetd's uid, mode 0600 or narrower.
+- **G441. Paths and the turn budget.** §8 names `workers/<task>/<attempt>/<session>/` but not whether `<attempt>` is the id or n, where the prompt file lives, or where a Haiku call runs; `--max-turns <budget>` has no config field. Proposed: `<attempt>` is n and `<session>` the session's seq (as evidence's `esa/<n>`); the system prompt file at `<workers>/<task>/<n>/<seq>.prompt.md`, bound read-only outside the writable config dir so an agent cannot rewrite its replacement's prompt; Haiku in `<workers>/haiku/<uuid>/`, removed after the call and never evidence; `agents/<type>.json` gains `max_turns?`, default `policy.json` `anthropic_max_turns` (100), Haiku 1.
+- **G442. Which `claude` and which mod in dev.** `fleet deploy` pins both in step 7. Proposed: `--claude-bin` (default the realpath of `~/.local/bin/claude`) and `--mod-dir` (default `<repo>/mod`, resolved from fleetd's own path); at start fleetd runs `<bin> --version` under `env -i` with no token: below 2.1.318 (the version every §13 fact here was measured on) Anthropic launches are refused with an engineer issue; any version other than 2.1.318 is logged as "re-check DESIGN §13" and allowed.
+- **G443. The Anthropic line's mounts and environment**, beyond §6's list. Proposed: cwd the worktree read-only; with `type.git` the per-worktree git dir and the clone's common dir read-only; exchange dir read-only, artifact dir writable; the session config dir writable (a home bind when under home); the prompt file, the `claude` binary and the mod dir read-only; node `process.execPath`; masks the config dir, the socket dir, `~/logins`, `~/run` (§12 `masked_paths`); env exactly §11a's variables plus `HOME`, `PATH=/usr/bin:/bin`, `LANG`, `TERM=dumb`, the token only as a secret (4a). No `--debug-file` in production; tests may add one under the session dir.
+- **G444. The stop sequence's timings.** DESIGN §4 gives the order, not the bounds. Proposed: `stop({ handoff: 'model' })` on a producer sets stopping, answers a pending callback deny ("stop now and call fleet_handoff"), writes the handoff request at `priority: "now"`; with no tool boundary or `result` within `policy.json` `stop_turn_grace_ms` (30 s), `interrupt` and the request again; after `stop_ignored_denies` (3, exists) ignored denies, a dead stdin, or `handoff_deadline_ms` (120 s) in all, SIGTERM, SIGKILL 5 s later, and G445's handoff. `stop({ handoff: 'file' })`: interrupt, SIGTERM at once, G445. A judge, Fable or Haiku: interrupt and SIGTERM, output discarded. Shutdown reaches Claude handles through 5a's `stopAttempt` with `resident: () => false`, so `file`: intended (§11a "dies with fleetd … replaced from its handoff"), not a bug.
+- **G445. A handoff built from a Claude transcript.** §7 says a handoff a worker did not write is built from the stream-json transcript, without saying how. Proposed: from the session's `projects/**/<session id>.jsonl`, else fleetd's in-memory frames (the last 2000, G458): a header "fleetd built this handoff from the transcript; the worker wrote none", the last assistant text (at most 600 words), then the last 30 tool calls (name and compact input), at most 1000 words in all, no citations. Used by stop `file`, a crash, an outage and the restart branch.
+- **G446. Active time of an Anthropic attempt.** Proposed: request spans from `message_start` to `message_stop` of the partial stream; tool spans from the `tool_use` to its `tool_result`, less the time its callback was pending (pacing, a park, a hold); `api_retry` waits add nothing; written to `LedgerRepo` as ESA's recorder does, so 7c's budget applies unchanged.
+- **G447. `hold` on a Claude handle.** §5 never holds Anthropic agents (no GPU; they keep running under `/fleet pause`). Proposed: `hold` defers every hook answer and stdin turn until `release`, with no signal sent; nothing in v1 calls it, and `state()` says `held` meanwhile.
+- **G448. A question's session.** Proposed: `fleet_ask` allowed → the stub's "Question sent; stop now" → the engine's `question` at its `tool_result`; the turn's `result` leaves stdin open and the handle `waiting`; `reply` writes the answer at `priority: "next"`; the type's `max_questions` caps them (the evaluator's).
+- **G449. Haiku's line.** §11a: "A Haiku call is this line with no tools, `--max-turns 1`", which includes `--plugin-dir`; but `--tools ""` refuses every mod tool (SPIKE §14 item 5), so the mod has nothing to do there. Proposed: the Haiku line omits `--plugin-dir` and `pluginConfigs` (one less load, no refusal noise), keeps `initialize` with a deny-all hook, runs with an empty read-only cwd and no git env, is not an attempt (no `attempts` row; usage only). For the owner: confirm or keep the mod on that line.
+- **G450. The first turn's priority.** §11 says every turn fleetd writes carries a `priority`; the spike's first turns carried none. Proposed: the first turn is `next`; 4l's live run confirms it behaves as the spike's.
+- **G451. The git tools' surface.** DESIGN §6: four operations, paths confined, output bounded. Proposed schemas: `fleet_git_log { rev?, paths?, max_count? ≤ 200 }`, `fleet_git_diff { from?, to?, paths?, stat? }`, `fleet_git_show { rev, path? }`, `fleet_git_status {}`; a revision matches `^[A-Za-z0-9][A-Za-z0-9._/@^~{}-]{0,199}$` with no `..`; a path is relative, has no `..` segment, no leading `-` or `:`, at most 64; argv `git --no-pager -c core.fsmonitor=false -c core.hooksPath=/dev/null -c diff.external= <op> --no-ext-diff --no-textconv --no-color … -- <paths>`; `GIT_DIR`/`GIT_WORK_TREE` from the environment fleetd set, and `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` if `$.process.run` takes an env; output cut at 64 KiB. 4l confirms `$.process.run` sees `GIT_DIR` inside the sandbox; if not, the fallback is `git --git-dir … --work-tree …` from `pluginConfigs` options, which needs two `userConfig` fields.
+- **G452. The verdict record in the mod.** Proposed: keyed by `tool_use_id`, consumed by the one `tool.call` that reads it, dropped after 10 min unread; no record, a deny, or `next(e)` throwing answers `{ deny }` with fleetd's reason when known (the text after `hook error: `), else "fleetd did not allow this call". The string match on `next(e)`'s error text (SPIKE §14 item 6) is not used: it is only a fallback for a missing `tool.check`, which then fails closed anyway.
+- **G453. The fake `claude` and redaction.** Proposed: `fake-claude.mjs` reads a scenario file named by its one argument (never the token), checks it was started with the §11a flags it is told to expect, records its argv, its own `/proc/self/cmdline` and whether `CLAUDE_CODE_OAUTH_TOKEN` equals the expected fake (a boolean, never the value) to a report file; answers `initialize` (with `hooks_applied` and `tokenSource` settable), emits `init`, scripted assistant `tool_use`s each preceded by a `hook_callback` (tool names as the engine gives them, `mcp__fleet__…` included) and waits for the answer; scripted `rate_limit_event`, `api_retry` × n then `success` + `is_error`, `<synthetic>` text, `error_max_turns`; queues a `priority: "now"` turn until the running scripted tool ends and an unprioritized one is a protocol error; `interrupt` aborts a running scripted tool at once and ends the turn `error_during_execution`; writes a transcript under `CLAUDE_CONFIG_DIR/projects/<slug>/<session>.jsonl`; can connect through `HTTPS_PROXY` to a URL for 4l. Every reader and log path in fleetd's Anthropic code redacts the account's token string before writing anything (as the spike driver did).
+- **G454. Live runs.** Proposed: `FLEET_LIVE_ANTHROPIC=1` gates `test/live/anthropic*.live.test.ts` and `exit-run-anthropic.live.test.ts` (skipped with the reason otherwise; `npm run test:live` sets both live flags); the world's temp config dir gets the token by `fleet token set owner --config-dir <tmp>` with stdin from `FLEET_ANTHROPIC_TOKEN_FILE` (default `~/.config/fleet/accounts/owner.token`), never argv, removed in `after`; every model is `haiku`; each run scans the state dir, logs and `/proc/*/cmdline` for the token.
+- **G455. The dev account.** `config.example/` has no `accounts/` (step 7's), and the dev config dir `~/.config/fleet` has none. Proposed: 4f adds `config.example/accounts/owner.json` (the basic fixture's, `unix_user` the owner's login); the account is `owner`, as in the fixtures; the owner installs it and the token (O1).
+- **G456. CLAUDE.md's layout is stale** after 4j: "The spike code still has the old `client`, `hub` and `worker` roles" (mod/ has only `client` and `agent` since step 4) and the `mod-warden/` bullet. For the owner (the build does not edit CLAUDE.md): drop both lines once 4j lands.
+- **G457. A type that declares `mcp` or `effort`.** §11a passes `--mcp-config` and `--effort` "only when the type declares them", but nothing writes the MCP config yet (§6 MCP, `mcp/<server>.json` comes with the first server). Proposed: `--effort` is passed as declared; a type with a non-empty `mcp` is refused at launch with an engineer issue until a writer exists (the judge example has `mcp: []`).
+- **G458. Memory bounds for a live process.** Proposed: fleetd keeps the last 2000 frames per session in memory (for G445 when the transcript file is missing) and drops older ones; stdout lines over 4 MiB are cut and logged `malformed`; stderr is kept to its last 64 KiB, redacted, in the attempt's log on a crash.
+- **G459. Callbacks fleetd does not know.** Proposed: a `hook_callback` with a callback id other than the one registered, for a process whose handle has ended, or for a tool outside that launch's `--tools` list is answered deny with rule `claude.unknown-callback` and logged; an unknown `control_request` subtype gets an error response.
