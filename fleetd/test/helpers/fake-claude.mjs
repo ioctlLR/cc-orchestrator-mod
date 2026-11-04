@@ -31,6 +31,10 @@
 //     status `rejected`, then a result with is_error and api_error_status 429, no <synthetic> assistant frame);
 //     that fixture and this are the documented shape, unmeasured (none was provoked, SPIKE §14 item 2);
 //   - no `tool_result_meta` on user frames;
+//   - costs are a stand-in, (input + output) × 1e-7 per turn, in the engine's shape (cumulative total_cost_usd and
+//     modelUsage, per-turn model_usage_since_last_result unless `omitSinceLastResult`); `<synthetic>` outage results
+//     carry this turn's usage in model_usage_since_last_result where the engine's carry `{}`;
+//   - `lingerAfterEof` keeps the process alive after stdin EOF (until a signal), for G435's SIGTERM-after-EOF branch;
 //   - a `now` turn during a text step waits for the whole turn (only the running-tool case was measured).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -81,7 +85,7 @@ const report = {
   received: [],         // host→fake frames, summarised
   turns: [],            // { text, priority, at }
   hookCalls: [],        // { requestId, callbackId, tool, toolUseId, sentAt, answeredAt?, decision?, reason?, raw? }
-  strayResponses: [],   // control_responses for no request the fake sent
+  strayResponses: [],   // control_responses for no request the fake sent (a hook answer's decision kept)
   controlResponses: [], // answers to control_requests the fake sent other than hook_callback
   interrupts: [],       // { at, during }
   protocolErrors: [],
@@ -284,19 +288,29 @@ let turnRateSent = false;
 
 // ---- results -----------------------------------------------------------------------------------------------
 let numTurns = 0;   // API requests in this turn (the engine's num_turns)
+// The engine's cost shape (as measured on 2.1.318, x-priority-now, as6-next): `total_cost_usd` and `modelUsage` are
+// CUMULATIVE over the session; `model_usage_since_last_result` is this turn only (omitted with the scenario's
+// `omitSinceLastResult`, for 4b's and 4h's G464 fallback). A turn's cost is (input + output) × 1e-7.
+const session = { input: 0, output: 0, cacheRead: 0, c5: 0, c1: 0, cost: 0 };
+function modelUsageOf(u, cost) {
+  return { inputTokens: u.input, outputTokens: u.output, cacheReadInputTokens: u.cacheRead, cacheCreationInputTokens: u.c5 + u.c1,
+    cacheCreationEphemeral5mInputTokens: u.c5, cacheCreationEphemeral1hInputTokens: u.c1, costUSD: cost, contextWindow: 1000000,
+    maxOutputTokens: 128000 };
+}
 function result(r) {
   const cost = (turnUsage.input + turnUsage.output) * 1e-7;
+  session.input += turnUsage.input; session.output += turnUsage.output; session.cacheRead += turnUsage.cacheRead;
+  session.c5 += turnUsage.c5; session.c1 += turnUsage.c1; session.cost += cost;
   const frame = {
     type: 'result', subtype: r.subtype ?? 'success', is_error: r.isError ?? false, num_turns: r.numTurns ?? numTurns,
     duration_ms: r.durationMs ?? 10, duration_api_ms: r.durationApiMs ?? 5,
     stop_reason: r.stopReason ?? 'end_turn', terminal_reason: r.terminalReason ?? 'completed',
-    session_id: sessionId, total_cost_usd: cost, permission_denials: [], api_error_status: r.apiErrorStatus ?? null,
+    session_id: sessionId, total_cost_usd: session.cost, permission_denials: [], api_error_status: r.apiErrorStatus ?? null,
     usage: { input_tokens: turnUsage.input, cache_creation_input_tokens: turnUsage.c5 + turnUsage.c1, cache_read_input_tokens: turnUsage.cacheRead,
       output_tokens: turnUsage.output, cache_creation: { ephemeral_1h_input_tokens: turnUsage.c1, ephemeral_5m_input_tokens: turnUsage.c5 },
       service_tier: 'standard' },
-    modelUsage: { [model]: { inputTokens: turnUsage.input, outputTokens: turnUsage.output, cacheReadInputTokens: turnUsage.cacheRead,
-      cacheCreationInputTokens: turnUsage.c5 + turnUsage.c1, cacheCreationEphemeral5mInputTokens: turnUsage.c5,
-      cacheCreationEphemeral1hInputTokens: turnUsage.c1, costUSD: cost, contextWindow: 1000000, maxOutputTokens: 128000 } },
+    modelUsage: { [model]: modelUsageOf(session, session.cost) },
+    ...(sc.omitSinceLastResult ? {} : { model_usage_since_last_result: { [model]: modelUsageOf(turnUsage, cost) } }),
     uuid: uuid(),
   };
   if (r.result !== undefined) frame.result = r.result;
@@ -353,9 +367,13 @@ process.stdin.on('end', () => {
   maybeExit();
 });
 
+let lingering = false;
 function maybeExit() {
   // queued turns still run after EOF, as -p does; with initialize never answered they never can
-  if (stdinEnded && !running && (turnQueue.length === 0 || !initialized)) finish(sc.exitCode ?? 0, 'eof');
+  if (stdinEnded && !running && (turnQueue.length === 0 || !initialized)) {
+    if (sc.lingerAfterEof) { if (!lingering) { lingering = true; setInterval(() => {}, 1 << 30); } return; }   // stays until a signal
+    finish(sc.exitCode ?? 0, 'eof');
+  }
 }
 
 function onLine(line) {
@@ -418,7 +436,8 @@ function onControlResponse(f) {
   const id = r.request_id;
   if (pendingHooks.has(id)) { pendingHooks.get(id)(r); return; }
   if (pendingControl.has(id)) { pendingControl.get(id)(r); return; }
-  report.strayResponses.push({ requestId: id, subtype: r.subtype, at: ms() });
+  const d = r.response?.hookSpecificOutput?.permissionDecision;
+  report.strayResponses.push({ requestId: id, subtype: r.subtype, ...(typeof d === 'string' ? { decision: d } : {}), at: ms() });
   writeReport();
 }
 

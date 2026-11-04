@@ -77,6 +77,8 @@ export interface Scenario {
   rateLimitPerTurn?: false;             // default: one allowed rate_limit_event after each turn's first message (A-S2)
   ignoreSigterm?: boolean;              // linger after SIGTERM (the stop sequence's SIGKILL branch)
   exitCode?: number;                    // on stdin EOF; default 0
+  omitSinceLastResult?: boolean;        // results carry no model_usage_since_last_result (G464's fallback)
+  lingerAfterEof?: boolean;             // stay alive after stdin EOF until a signal (G435's SIGTERM-after-EOF)
 }
 
 export interface HookCallRecord { requestId: string; callbackId: string; tool: string; toolUseId: string; sentAt: number;
@@ -90,7 +92,7 @@ export interface Report {
   received: { type: string; at: number; subtype?: string; requestId?: string; priority?: string | null }[];
   turns: { text: string; priority: string | null; at: number }[];
   hookCalls: HookCallRecord[];
-  strayResponses: { requestId: string; subtype?: string; at: number }[];
+  strayResponses: { requestId: string; subtype?: string; decision?: string; at: number }[];
   controlResponses: { requestId: string; subtype: string; response: unknown; at: number }[];
   interrupts: { at: number; during: string }[];
   protocolErrors: string[];

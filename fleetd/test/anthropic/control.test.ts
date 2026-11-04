@@ -1266,4 +1266,27 @@ describe('review fixes', () => {
     assert.deepEqual(w.answers().map((f) => decisionOf(f)), ['allow', 'allow', 'allow']);
     assert.equal(w.logs.filter((l) => /delay\(\)/.test(l.msg)).length, 1);
   });
+
+  // G466(3), 4h's amendment: a model stop never denies the fleet_handoff it asks for.
+  test('denyPending(reason, keep): kept calls stay pending and are answered as the gate says; the rest are denied', async () => {
+    const w = world({ delay: 0 });
+    await w.ready();
+    w.host.onControl(hookFrame('read', { tool: 'Read', input: { file_path: '/wt/a' } }));
+    w.host.onControl(hookFrame('handoff', { tool: 'mcp__fleet__fleet_handoff', input: { outcome: 'blocked', summary: 's', citations: [] } }));
+    w.host.onControl(hookFrame('escalate', { tool: 'mcp__fleet__fleet_escalate', input: { reason: 'r', citations: [] } }));
+    await flush();
+    const kept = new Set(['mcp__fleet__fleet_handoff', 'mcp__fleet__fleet_escalate']);
+    w.host.denyPending('stop now', (c) => kept.has(c.tool));
+    assert.deepEqual(w.answers().map((f) => [f.response.request_id, decisionOf(f)]), [['read', 'deny']]);
+    assert.deepEqual(w.host.pending().map((c) => c.requestId), ['handoff', 'escalate'], 'the kept calls stay pending');
+    assert.equal(w.calls[0]!.signal.aborted, true);
+    assert.equal(w.calls[1]!.signal.aborted, false, 'a kept call\'s check goes on');
+    assert.equal(w.calls[2]!.signal.aborted, false);
+    w.calls[1]!.d.resolve(ALLOW);
+    w.calls[2]!.d.resolve(ALLOW);
+    await w.settle(10);
+    assert.deepEqual(w.answers().map((f) => [f.response.request_id, decisionOf(f)]),
+      [['read', 'deny'], ['handoff', 'allow'], ['escalate', 'allow']]);
+    assert.deepEqual(w.host.pending(), []);
+  });
 });

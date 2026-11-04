@@ -72,6 +72,12 @@
 //
 // R8 every lookup is per account: usage, server windows, the rejection, the rpm floor and starts.
 //
+// R9 cost(account, usd) (G461, G466(4); added in 4h): each turn's cost is added to the account's total for the
+//   current UTC day (day = floor(now / 86_400_000)). canStart refuses while that total is ≥ the account's
+//   anthropic.budget.usd_per_day: { ok: false, reason naming the account, until: the next UTC midnight in ms }; a
+//   new day starts the total at 0; with usd_per_day unset nothing is refused for cost. A cost that is not a
+//   finite number ≥ 0 is ignored. Per account (R8). Where the total lives (memory or store) is not pinned.
+//
 // The config is hand-built: the meter reads only accounts.get(name).anthropic, endpoints.anthropic.models
 // and policy.anthropic_levers.
 
@@ -110,6 +116,7 @@ interface AcctSpec {
   windows: { span_s: number; weighted_tokens: number }[];
   pacing?: { base_ms: number; max_ms: number };
   rpm?: number;
+  usd_per_day?: number;
 }
 
 /** A FleetConfig with only the fields the meter reads. */
@@ -120,7 +127,7 @@ function config(accts: Record<string, AcctSpec>, levers?: Record<string, number>
       name,
       anthropic: {
         rate: a.rpm === undefined ? {} : { rpm: a.rpm },
-        budget: { windows: a.windows },
+        budget: { windows: a.windows, ...(a.usd_per_day !== undefined ? { usd_per_day: a.usd_per_day } : {}) },
         pacing: a.pacing ?? { base_ms: 0, max_ms: 30000 },
       },
     });
@@ -679,5 +686,49 @@ describe('fail-closed inputs', () => {
     assert.deepEqual([meter.pacingMs('owner'), meter.pacingMs('owner')], [10, 10]);
     meter.rate('nobody', { status: 'rejected', windows: {} });
     assert.equal(meter.level('nobody'), 0);
+  });
+});
+
+describe('R9 cost and usd_per_day (G461, G466(4))', () => {
+  // T0 = 1_700_000_000_000 ms: its UTC day starts at 1_699_920_000_000 and the next at 1_700_006_400_000.
+  const NEXT_DAY = 1_700_006_400_000;
+  const BIG = { windows: [{ span_s: 3600, weighted_tokens: 1e12 }] };
+
+  it('the day total per account; canStart refuses at usd_per_day, naming the account, until the next UTC midnight', () => {
+    make(config({ owner: { ...BIG, usd_per_day: 1 }, second: { ...BIG, usd_per_day: 1 } }));
+    meter.cost('owner', 0.4);
+    meter.cost('owner', 0.5);
+    assert.deepStrictEqual(meter.canStart('owner'), { ok: true }, '0.9 < 1');
+    meter.cost('owner', 0.1);
+    const r = meter.canStart('owner');
+    assert.equal(r.ok, false);
+    assert.ok(!r.ok && r.reason.includes('owner'));
+    assert.ok(!r.ok && r.until === NEXT_DAY, `until ${!r.ok ? r.until : ''}`);
+    assert.deepStrictEqual(meter.canStart('second'), { ok: true }, 'per account');
+  });
+
+  it('a new UTC day starts the total again', () => {
+    make(config({ owner: { ...BIG, usd_per_day: 1 } }));
+    meter.cost('owner', 2);
+    assert.equal(meter.canStart('owner').ok, false);
+    clock.advance(NEXT_DAY - T0 - 1);
+    assert.equal(meter.canStart('owner').ok, false, 'still the same day');
+    clock.advance(1);
+    assert.deepStrictEqual(meter.canStart('owner'), { ok: true });
+    meter.cost('owner', 0.5);
+    assert.deepStrictEqual(meter.canStart('owner'), { ok: true }, 'the new day counts from 0');
+  });
+
+  it('usd_per_day unset: nothing is refused for cost', () => {
+    make(config({ owner: BIG }));
+    meter.cost('owner', 1e9);
+    assert.deepStrictEqual(meter.canStart('owner'), { ok: true });
+  });
+
+  it('a cost that is not a finite number >= 0 is ignored; an unknown account is a no-op', () => {
+    make(config({ owner: { ...BIG, usd_per_day: 1 } }));
+    for (const bad of [Number.NaN, Infinity, -5]) meter.cost('owner', bad);
+    assert.deepStrictEqual(meter.canStart('owner'), { ok: true });
+    assert.doesNotThrow(() => meter.cost('nobody', 1));
   });
 });

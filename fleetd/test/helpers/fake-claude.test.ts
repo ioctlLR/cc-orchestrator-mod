@@ -580,3 +580,52 @@ test('fakeClaudeSpawn walks a real netLine + --args line; refuses other shapes, 
   assert.deepEqual(rep.token, { present: true, matches: true });
   assert.ok(existsSync(files.bin));
 });
+
+test('cost shape (G466): total_cost_usd and modelUsage cumulative, model_usage_since_last_result per turn', async () => {
+  const h = start({ turns: [{ steps: [{ text: 'a', usage: { input: 10, output: 5 } }] }, { steps: [{ text: 'b', usage: { input: 100, output: 50 } }] }] });
+  h.init();
+  await h.waitFor((f) => f.type === 'control_response');
+  h.turn('one');
+  const r1 = await h.result(0);
+  h.turn('two');
+  const r2 = await h.result(1);
+  const m = 'claude-haiku-5-5';
+  assert.ok(Math.abs(r1.total_cost_usd - 15e-7) < 1e-15);
+  assert.ok(Math.abs(r2.total_cost_usd - 165e-7) < 1e-15, 'cumulative');
+  assert.equal(r2.modelUsage[m].inputTokens, 110, 'modelUsage cumulative');
+  assert.ok(Math.abs(r2.modelUsage[m].costUSD - 165e-7) < 1e-15);
+  assert.equal(r2.model_usage_since_last_result[m].inputTokens, 100, 'since-last-result per turn');
+  assert.ok(Math.abs(r2.model_usage_since_last_result[m].costUSD - 150e-7) < 1e-15);
+  assert.ok(Math.abs(r1.model_usage_since_last_result[m].costUSD - 15e-7) < 1e-15);
+  h.end();
+  await h.exited;
+});
+
+test('cost shape: omitSinceLastResult drops model_usage_since_last_result, the totals stay cumulative', async () => {
+  const h = start({ omitSinceLastResult: true, turns: [{ steps: [{ text: 'a', usage: { input: 10, output: 5 } }] }, { steps: [{ text: 'b', usage: { input: 100, output: 50 } }] }] });
+  h.init();
+  await h.waitFor((f) => f.type === 'control_response');
+  h.turn('one');
+  const r1 = await h.result(0);
+  h.turn('two');
+  const r2 = await h.result(1);
+  assert.equal('model_usage_since_last_result' in r1, false);
+  assert.equal('model_usage_since_last_result' in r2, false);
+  assert.ok(Math.abs(r2.total_cost_usd - 165e-7) < 1e-15);
+  h.end();
+  await h.exited;
+});
+
+test('lingerAfterEof: stays after stdin EOF until SIGTERM', async () => {
+  const h = start({ lingerAfterEof: true, turns: [{ steps: [{ text: 'a' }] }] });
+  h.init();
+  await h.waitFor((f) => f.type === 'control_response');
+  h.turn('one');
+  await h.result(0);
+  h.end();
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(h.child.exitCode, null, 'still alive after EOF');
+  h.child.kill('SIGTERM');
+  assert.deepEqual(await h.exited, { code: 143, signal: null });
+  assert.equal(h.report().exit?.why, 'SIGTERM');
+});

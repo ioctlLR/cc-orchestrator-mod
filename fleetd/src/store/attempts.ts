@@ -244,6 +244,17 @@ export class AttemptRepo {
     return Number(r.changes);
   }
 
+  /**
+   * G466(2) (4h): call `callId` was denied by a stop. The attempt's latest row of that call, whatever the gate wrote
+   * there (an allow waiting on pacing, `gate.aborted`), becomes verdict 'deny', rule 'claude.stop', `reason`; with no
+   * row one is inserted (tool and input as given). Afterwards the attempt holds exactly one row of the call. Stub: 4h's
+   * implementer fills it in.
+   */
+  markStopped(attempt: number, callId: string, f: { reason: string; tool: string; input: unknown }): void {
+    void attempt; void callId; void f;
+    throw new Error('not implemented');
+  }
+
   /** Whether the attempt has a tool_calls row of call `callId` (with `open`, one with no result yet: ended_at NULL). */
   hasToolCall(attempt: number, callId: string, o: { open?: boolean } = {}): boolean {
     const open = o.open === true ? ' AND ended_at IS NULL' : '';

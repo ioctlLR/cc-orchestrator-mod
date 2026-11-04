@@ -230,8 +230,11 @@ export class ControlHost {
 
   /** G444's stop: denies every pending call at once (parked, waiting on its delay, or held), bypassing delay and
    *  hold like fleetd's other fixed denies, with `reason` redacted; aborts their onHook signals and empties
-   *  pending(). Logged with rule `claude.stop`. The host stays open: later callbacks go to onHook as before. */
-  denyPending(reason: string): void {
+   *  pending(). Logged with rule `claude.stop`. The host stays open: later callbacks go to onHook as before.
+   *  G466(3) (4h's amendment): a call for which `keep(call)` is true is left pending, untouched (a model stop keeps
+   *  the fleet_handoff and fleet_escalate it asks for). Stub: `keep` is not honoured yet; 4h's implementer adds it. */
+  denyPending(reason: string, keep?: (call: HookCall) => boolean): void {
+    void keep;
     if (this.#closed) return;
     const text = typeof reason === 'string' && reason !== '' ? this.#cut(redact(reason, this.#secrets)) : REASON_STOP;
     const calls = [...this.#pending.values()];

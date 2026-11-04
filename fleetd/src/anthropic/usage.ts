@@ -186,6 +186,13 @@ export class AnthropicMeter {
     return result;
   }
 
+  /** G461, G466(4) (added in 4h): one turn's cost in USD, added to the account's current UTC day total; canStart
+   *  refuses while the total is ≥ the account's usd_per_day. Stub: 4h's implementer fills it in (and canStart's check). */
+  cost(account: AccountName, usd: number): void {
+    void account; void usd;
+    throw new Error('not implemented');
+  }
+
   /** u ≥ levers.steer: the TemplateEngine's `steering` dep. */
   steering(account: AccountName): boolean {
     if (!this.#acct(account)) return false;
