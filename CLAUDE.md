@@ -1,6 +1,6 @@
 # cc-orchestrator-mod
 
-A Claude Code mod plus a local daemon that run an agent fleet for a household of two accounts. The chat session delegates. `fleetd` runs work as templates (software: spec → cards → QA → merge), routes by rule and evaluates every tool-call policy. It launches the Anthropic agents (judges, Fable, Haiku, the producer types) as sandboxed `claude -p` processes on the requesting account's token, runs local-model workers as jobs of the `external-subagents` library (`../external-subagents`, `external-subagents/core`: pi in bwrap, router leases, relays), extended there for what fleetd needs, and reaches people through issue chats: interactive `claude --remote-control` sessions, one per issue. There is no hub session and no warden plugin.
+A Claude Code mod plus a local daemon that run an agent fleet for a household of two accounts. The chat session delegates. `fleetd` runs work as templates (software: spec → cards → QA → merge), routes by rule and evaluates every tool-call policy. It launches the Anthropic agents (judges, Fable, Haiku, the producer types) as sandboxed `claude -p` processes on the requesting account's token, runs local-model workers as jobs of the `external-subagents` library (`../external-subagents`, `external-subagents/core`: pi in bwrap, router leases, relays), extended there for what fleetd needs, and reaches people at the terminal and, under D-P8 (approved 2026-11-04, `DESIGN.md` §15), through a web-app inbox with Web Push and a claude.ai connector, which replace the earlier issue chats. There is no hub session and no warden plugin.
 
 Read first, in this order:
 
@@ -11,9 +11,8 @@ Read first, in this order:
 
 ## Layout
 
-- `mod/`: the Claude Code mod. The design has two roles, picked by `userConfig.role`: `client` (terminal chats and issue chats) and `agent` (Anthropic agents: the `fleet_*` stubs and the `fleet_git_*` tools). The spike code still has the old `client`, `hub` and `worker` roles.
-- `mod-warden/`: spike code for the warden plugin, which the design dropped with the hub on 2026-10-11. Kept as a reference until the `agent` role replaces it.
-- `fleetd/`: Node 22 daemon (socket, SQLite via `node:sqlite`, template engine and routing rules, policy evaluator, Anthropic launcher, ESA integration, issue-chat launcher). Step 1 (the core) is built in TypeScript under `fleetd/src/`, tests under `fleetd/test/`; the repo root is an npm workspace and ESA is vendored into the root `node_modules` (STEP-1-PLAN.md §1 "As built"). Run `npm test` and `npm run check` in `fleetd/`.
+- `mod/`: the Claude Code mod, with two roles picked by `userConfig.role`: `client` (terminal chats) and `agent` (Anthropic agents fleetd launches: the `fleet_*` stubs and the hardened `fleet_git_*` tools, run only on fleetd's `PreToolUse` verdict). Both are built; `mod-warden/` was retired on 2026-11-04.
+- `fleetd/`: Node 22 daemon (socket, SQLite via `node:sqlite`, template engine and routing rules, policy evaluator, the sandboxed Anthropic launcher under `src/anthropic/`, ESA integration). Steps 1, 2 and 4 are built in TypeScript under `fleetd/src/`, tests under `fleetd/test/` (`BUILD-STATUS.md` has where the build stands); the repo root is an npm workspace and ESA is vendored into the root `node_modules` (STEP-1-PLAN.md §1 "As built"). Run `npm test` and `npm run check` in `fleetd/`, with `PATH=/usr/bin:$PATH` while a Node 24 comes first on PATH (it breaks the native addon). Live Anthropic tests: `FLEET_LIVE_ANTHROPIC=1 FLEET_LIVE_TOKEN_FILE=~/.config/fleet/accounts/owner.token`.
 - `*/.claude-plugin/types/`: laid by the engine on each load; already gitignored by the engine. Do not edit.
 
 ## Working rules
@@ -28,5 +27,5 @@ Read first, in this order:
 ## Testing
 
 - Mod behaviour: `claude plugin test mod` (`*.test.ts`, imports from `claude-code/testing`).
-- fleetd: Node's test runner with an in-memory SQLite; a fake router (external-subagents ships `test/fake-router.ts`) or a fake ESA engine; a fake `claude` that speaks stream-json and the control protocol; a fake PTY for issue chats.
+- fleetd: Node's test runner with an in-memory SQLite; a fake router (external-subagents ships `test/fake-router.ts`) or a fake ESA engine; the fake `claude` in `fleetd/test/helpers/fake-claude.mjs`, which speaks stream-json and the control protocol (its header lists where it differs from the engine).
 - Engine behaviour that the test kit cannot fake: a short-lived `claude -p` or interactive session with a debug file, as in the spikes.
