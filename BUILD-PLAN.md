@@ -2,7 +2,7 @@
 
 ## For humans
 
-What changed: 2026-11-04 07:12 -06:00: you approved D-P8 (DESIGN.md §15): notices go to a web-app inbox with Web Push, conversations go through a claude.ai connector, and approvals happen only in the web app. That replaces issue chats, so steps 5a and 5b become one step 5 and N-P4, N-P6 and N-P2 no longer need ruling. Your `setup-token` token is in place, so the A-S checks are running. 2026-11-02 09:34 -06:00: step 2's item 10 is built, so a closed pipeline keeps its evidence and every deny and ask records a rule id. The `fleet` user and the router key are done, so of your setup only `setup-token` remains before step 2's Anthropic half. 2026-10-30 10:48 -05:00: step 2 gains one small item that does not wait on you: keep evidence past pipeline close and give policy rules stable ids, because history closed before it lands is lost. 2026-10-28 08:40 -05:00: step 4 is complete; step 2's local half is built and its exit run passes. What is left of step 2 is the Anthropic half, which needs your `setup-token`. Progress and rulings: BUILD-STATUS.md.
+What changed: 2026-11-04 07:12 -06:00: you approved D-P8 (DESIGN.md §15): notices go to a web-app inbox with Web Push, conversations go through a claude.ai connector, and approvals happen only in the web app. That replaces issue chats, so steps 5a and 5b become one step 5 and N-P4, N-P6 and N-P2 no longer need ruling. Your `setup-token` token is in place, and the A-S checks passed (07:22): step 2's Anthropic half can start. Three findings change how it is built (DESIGN.md §11a and §13): the token goes into the sandbox through a pipe, the agent role's tools must pass through the permission step, and an outage reads as `success` unless fleetd checks `is_error`. One check is still running: an approval held for 3 hours, done about 10:15. 2026-11-02 09:34 -06:00: step 2's item 10 is built, so a closed pipeline keeps its evidence and every deny and ask records a rule id. The `fleet` user and the router key are done, so of your setup only `setup-token` remains before step 2's Anthropic half. 2026-10-30 10:48 -05:00: step 2 gains one small item that does not wait on you: keep evidence past pipeline close and give policy rules stable ids, because history closed before it lands is lost. 2026-10-28 08:40 -05:00: step 4 is complete; step 2's local half is built and its exit run passes. What is left of step 2 is the Anthropic half, which needs your `setup-token`. Progress and rulings: BUILD-STATUS.md.
 Human section checked: 2026-11-04 07:12 -06:00
 
 **Read this first**
@@ -11,15 +11,15 @@ Human section checked: 2026-11-04 07:12 -06:00
 - Build in the order below. DESIGN.md §16 says what each step contains, and each step ends runnable and tested before the next one starts.
 - Your setup is done: the `setup-token` token, the router key and the `fleet` user. What remains for you is in the table below.
 - Step 5 (D-P8's inbox, connector and approvals) first needs DESIGN.md's sections rewritten as D-P8 lists, then its spikes and research. The second person's side follows it.
-- The A-S checks (the Anthropic agents' launch, sandbox and proxy) run now; step 2's Anthropic half starts once they pass.
+- The A-S checks (the Anthropic agents' launch, sandbox and proxy) passed on 2026-11-04 (SPIKE.md §14). Step 2's Anthropic half is next.
 
 ### Order
 
 | # | Build | Starts | Waits on |
 |---|---|---|---|
-| 0 | Checks that need no fleet code (list in the agent detail) | those needing nothing from you **done** (2026-10-23; SPIKE.md §8–§11) | your token, the router key, the `fleet` user, depending on the check |
+| 0 | Checks that need no fleet code (list in the agent detail) | those needing nothing from you **done** (2026-10-23; SPIKE.md §8–§11); the A-S checks **done** (2026-11-04, SPIKE.md §14), the held approval running | your token, the router key, the `fleet` user, depending on the check |
 | 1 | fleetd core: config, store, templates and routing rules, policy evaluator, socket with the peer allowlist, router monitors | **built** (2026-10-20); 7c live router check passed 2026-10-25 | nothing |
-| 2 | Agents and git: local jobs through ESA, the Anthropic launcher behind the proxy, git acts, bootstrap, scheduler | local half **built**, exit run passing (2026-10-28), item 10 built (2026-11-02); the Anthropic half next | the A-S checks for the Anthropic half |
+| 2 | Agents and git: local jobs through ESA, the Anthropic launcher behind the proxy, git acts, bootstrap, scheduler | local half **built**, exit run passing (2026-10-28), item 10 built (2026-11-02); A-S checks passed (2026-11-04); the Anthropic half next | nothing |
 | 3 | Real judges, Fable, Haiku and the Anthropic producers | after 2 | nothing new |
 | 4 | Client mod: `/fleet on`, the `fleet_*` tools, attach, digests | **built** (2026-10-23; the push's end-to-end test 2026-10-28) | nothing |
 | 6 | UI: band, pane, `/fleet` commands (approvals at the terminal live here) | after 4 | nothing new |
@@ -51,8 +51,8 @@ Engine checks follow CLAUDE.md's spike rules: a trusted git root, a fresh enviro
 
 | Check | Feeds | Needs |
 |---|---|---|
-| A-S1 to A-S8, plus on the installed version: `priority: "now"`, `interrupt`, a `hook_callback` withheld for hours (§15) | step 2, Anthropic half | the owner's `setup-token` token |
-| A-S4 under D-P6: the API reached through `HTTPS_PROXY`, the wire hook and stream-json unaffected, other hosts the engine tries (a throwaway CONNECT proxy and the forwarder are enough) | step 2, the proxy and the sandbox line | the token |
+| A-S1 to A-S8, plus on the installed version: `priority: "now"`, `interrupt`, a `hook_callback` withheld for hours (§15). **Done 2026-11-04** (SPIKE.md §14) but the held hook (running, `~/.cache/fleet/spike/a-s-2026-11-04/hold-3h/`) and a rate-limited frame (not provoked) | step 2, Anthropic half | the owner's `setup-token` token |
+| A-S4 under D-P6: the API reached through `HTTPS_PROXY`, the wire hook and stream-json unaffected, other hosts the engine tries (a throwaway CONNECT proxy and the forwarder are enough) | step 2, the proxy and the sandbox line | the token; **done 2026-11-04** (SPIKE.md §14 item 4: no host but the API) |
 | `claude setup-token` sign-in completed on another device | the second person's setup | nothing |
 | `$.prompt.submit` during a running turn and over unsent typed text | step 4, digest delivery | nothing |
 | `SO_PEERCRED` through a native addon in Node 22 | step 1, item 6 | nothing (two uids only to test a refusal) |
