@@ -2,8 +2,8 @@
 
 ## For humans
 
-What changed: 2026-11-02 09:34 -06:00. Step 2's item 10 is built: a closed or cancelled pipeline keeps its evidence, and every deny and ask records a rule id. The `fleet` user and the router key are done. Earlier, 2026-10-28 08:40 -05:00: step 2's local half is built and its exit run passes: an assigned card goes through tests, a send-back, a second attempt and the judge to a gate commit on a real repo, with real pi against a scripted router, under a dev fleetd. What is left of step 2 needs you: the Anthropic half (`claude setup-token`) and the `fleet` user. Decisions for you are listed below.
-Human section checked: 2026-11-02 09:34 -06:00
+What changed: 2026-11-04 07:12 -06:00. You approved D-P8 (notifications on the Chat side, replacing issue chats); the token is in place and the A-S checks are running. 2026-11-02 09:34 -06:00. Step 2's item 10 is built: a closed or cancelled pipeline keeps its evidence, and every deny and ask records a rule id. The `fleet` user and the router key are done. Earlier, 2026-10-28 08:40 -05:00: step 2's local half is built and its exit run passes: an assigned card goes through tests, a send-back, a second attempt and the judge to a gate commit on a real repo, with real pi against a scripted router, under a dev fleetd. What is left of step 2 needs you: the Anthropic half (`claude setup-token`) and the `fleet` user. Decisions for you are listed below.
+Human section checked: 2026-11-04 07:12 -06:00
 
 **Read this first**
 
@@ -81,8 +81,7 @@ STEP-2-PLAN.md §3 0f has the detail. Building uses the stopgaps the plan names.
 
 | What | Unblocks |
 |---|---|
-| `claude setup-token` | step 0 A-S checks, step 2 Anthropic half |
-| Issue-chat checks that need the app or your phone (N-S5 to N-S9) | N-P6, N-P5, step 5a |
+| D-P8's phone checks (BUILD-PLAN.md, What you need to do) | step 5 |
 
 <!-- agents: read the whole file. Humans can stop here. -->
 

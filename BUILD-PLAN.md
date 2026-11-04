@@ -2,16 +2,16 @@
 
 ## For humans
 
-What changed: 2026-11-02 09:34 -06:00: step 2's item 10 is built, so a closed pipeline keeps its evidence and every deny and ask records a rule id. The `fleet` user and the router key are done, so of your setup only `setup-token` remains before step 2's Anthropic half. 2026-10-30 10:48 -05:00: step 2 gains one small item that does not wait on you: keep evidence past pipeline close and give policy rules stable ids, because history closed before it lands is lost. 2026-10-28 08:40 -05:00: step 4 is complete; step 2's local half is built and its exit run passes. What is left of step 2 is the Anthropic half, which needs your `setup-token`. Progress and rulings: BUILD-STATUS.md.
-Human section checked: 2026-11-02 09:34 -06:00
+What changed: 2026-11-04 07:12 -06:00: you approved D-P8 (DESIGN.md §15): notices go to a web-app inbox with Web Push, conversations go through a claude.ai connector, and approvals happen only in the web app. That replaces issue chats, so steps 5a and 5b become one step 5 and N-P4, N-P6 and N-P2 no longer need ruling. Your `setup-token` token is in place, so the A-S checks are running. 2026-11-02 09:34 -06:00: step 2's item 10 is built, so a closed pipeline keeps its evidence and every deny and ask records a rule id. The `fleet` user and the router key are done, so of your setup only `setup-token` remains before step 2's Anthropic half. 2026-10-30 10:48 -05:00: step 2 gains one small item that does not wait on you: keep evidence past pipeline close and give policy rules stable ids, because history closed before it lands is lost. 2026-10-28 08:40 -05:00: step 4 is complete; step 2's local half is built and its exit run passes. What is left of step 2 is the Anthropic half, which needs your `setup-token`. Progress and rulings: BUILD-STATUS.md.
+Human section checked: 2026-11-04 07:12 -06:00
 
 **Read this first**
 
-- Everything up to your own first real task can be built now: §16 steps 1–4, 6, 7 and 8 for your side, and the launcher part of step 5. No open ruling blocks any of it.
+- Everything up to your own first real task can be built now: §16 steps 1–4, 6, 7 and 8. No open ruling blocks any of it.
 - Build in the order below. DESIGN.md §16 says what each step contains, and each step ends runnable and tested before the next one starts.
-- You still need to do two things: make a `setup-token` token, and later rule on N-P6 and N-P4 (table below). The router key and the `fleet` user are done.
-- Still blocked: issue-chat lifecycle and approvals, and the second person's side as a whole. They wait for the N-P6 and N-P4 rulings and for checks done with her login and laptop.
-- A set of checks can start today, alongside step 1. Some of them feed the open rulings: N-S7 feeds N-P6, and N-S6 feeds N-P5.
+- Your setup is done: the `setup-token` token, the router key and the `fleet` user. What remains for you is in the table below.
+- Step 5 (D-P8's inbox, connector and approvals) first needs DESIGN.md's sections rewritten as D-P8 lists, then its spikes and research. The second person's side follows it.
+- The A-S checks (the Anthropic agents' launch, sandbox and proxy) run now; step 2's Anthropic half starts once they pass.
 
 ### Order
 
@@ -22,19 +22,18 @@ Human section checked: 2026-11-02 09:34 -06:00
 | 2 | Agents and git: local jobs through ESA, the Anthropic launcher behind the proxy, git acts, bootstrap, scheduler | local half **built**, exit run passing (2026-10-28), item 10 built (2026-11-02); the Anthropic half next | the A-S checks for the Anthropic half |
 | 3 | Real judges, Fable, Haiku and the Anthropic producers | after 2 | nothing new |
 | 4 | Client mod: `/fleet on`, the `fleet_*` tools, attach, digests | **built** (2026-10-23; the push's end-to-end test 2026-10-28) | nothing |
-| 5a | Issue chats, part one: the checks, the launcher, delivery into a chat | after 4 | nothing new |
 | 6 | UI: band, pane, `/fleet` commands (approvals at the terminal live here) | after 4 | nothing new |
 | 7 | The `fleet` user's service, `fleet deploy`, GitHub tokens | after 2 | nothing new |
 | 8 | End to end for you: one spec with two cards on a scratch repo, then a real task | after 7 | nothing new |
-| 5b | Issue chats, part two: lifecycle and caps, approvals in chat, the second person end to end | when ruled | N-P4 and N-P6 (N-P2 for starting new work away from a terminal); N-S1 and N-S2 with the second person |
+| 5 | Notifications and the Chat side (D-P8): the relay Worker, the connector, the web app's inbox and approvals, Web Push; then the second person end to end | after 4 and D-P8's doc edits | D-P8's spikes and research; a Cloudflare account and Google sign-in setup (you) |
 
 ### What you need to do
 
 | What | Needed by |
 |---|---|
-| Run `claude setup-token` on your account | the A-S checks, before step 2's Anthropic half |
-| Rule N-P6 and N-P4, and N-P2 if wanted (`RULINGS-DRAFT-2026-10-19.md`) | step 5b |
-| With the second person: her login on the fleet host, her Windows desktop app | N-S1, N-S2, step 5b |
+| Tap-through checks on your Android phone (D-P8's spikes: a push opening the Claude app) | step 5 |
+| A Cloudflare account, and Google sign-in for the two addresses | step 5 |
+| With the second person: installing the web app and the connector on her account | step 5's end to end |
 
 ### Not in v1, by ruling or by design
 
@@ -60,8 +59,7 @@ Engine checks follow CLAUDE.md's spike rules: a trusted git root, a fresh enviro
 | Bootstrap: fleetd's flags and environment over each tool's repo config; reflinks from the caches across bind mounts on btrfs; node-gyp with `--nodedir=/usr` offline; uv's offline sdist build from a find-links dir | step 2, item 6 | nothing |
 | The owner's push into a group-shared bare clone and `fleet`'s gc after it; `safe.directory` with a trailing `/*`; the unit's limits holding for bubblewrap children | step 2, item 2; step 7 | the `fleet` user |
 | `/status` fields as DESIGN.md §5 reads them, against the live router | step 1, item 7 | the router key |
-| Issue chats the owner can check alone: N-S7 (an ask shown and answered in the app), N-S8, N-S9, `--setting-sources user` with `--tools PushNotification` (registers, pushes, keeps the mod's tools), `--plugin-dir` against an installed copy, N-S5 (token refresh near 755 min, restarts), N-S6 from the owner's phone | N-P6 (N-S7), N-P5 (N-S6), step 5a | nothing; as `fleet` again once it exists (§2b Deploy) |
-| N-S1 and N-S2 | step 5b | the second person's login and laptop |
+| D-P8's spikes (DESIGN.md §15 D-P8, Spikes): a Web Push tap on a `claude.ai` URL opening the Android app; a conversation ID in connector request headers; an artifact read from fleetd's agent line; Chat's sandbox `curl`ing to an upload link. Plus N-S9 as D-P8 rewords it, and its Research items | step 5 | the owner's phone for the first; the token for the third |
 
 ### Step 1: fleetd core
 
@@ -89,6 +87,5 @@ Engine checks follow CLAUDE.md's spike rules: a trusted git root, a fresh enviro
 ### Steps 3 to 8
 
 - **Step 4** also takes the client mod's `git push fleet <base>` on `create_task` and the fast-forward after a `build` merge (§16 step 7's note). Validate with `claude plugin validate mod` and type-check with `tsc -p mod`, per CLAUDE.md.
-- **Step 5a** is the checks above plus §16 step 5's launcher, fresh environment, standing instruction, one chat per pipeline or standalone item, and delivery through the session socket with the mod as fallback. N-P1's launch is already written into §11a; the draft's addition (kill a session that never registers and raise an owner issue) can go in with it once ruled.
+- **Step 5** is D-P8's: first the doc edits it lists under "Edits on ruling", then its spikes and research, then the relay Worker and Durable Object, the connector tools, the web app with approvals and uploads, Web Push, and fleetd's per-channel allowlist. Issue chats (the old 5a and 5b, N-P1, N-P4, N-P6) are retired by that ruling.
 - **Step 7** re-runs, once as `fleet`, what the spikes verified as the owner about sockets, Remote Control and trust (§2b Deploy).
-- **Step 5b** starts when N-P4 and N-P6 are ruled. Gap 1 of the rulings draft means the second person cannot approve her own spec or merge until N-P6 exists, so her end to end cannot come earlier.
