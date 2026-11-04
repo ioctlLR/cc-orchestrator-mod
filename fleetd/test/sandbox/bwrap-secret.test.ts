@@ -227,8 +227,9 @@ function closingBwrap(dir: string): { bin: string; out: string } {
   fs.writeFileSync(bin, `#!${NODE}
 const fs = require('node:fs');
 const argv = process.argv.slice(2);
-fs.closeSync(Number(argv[argv.indexOf('--args') + 1]));
+// The marker first: closing the fd makes the parent's write fail and SIGKILL this process at once.
 fs.writeFileSync(${JSON.stringify(out)}, 'started');
+fs.closeSync(Number(argv[argv.indexOf('--args') + 1]));
 setTimeout(() => {}, 30_000);
 `, { mode: 0o755 });
   return { bin, out };
