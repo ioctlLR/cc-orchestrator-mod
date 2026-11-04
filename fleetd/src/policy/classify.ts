@@ -54,6 +54,15 @@ function mcpOf(tool: string): { server: string; tool: string } | undefined {
 export const GIT_TOOLS: ReadonlySet<string> = new Set(['fleet_git_log', 'fleet_git_diff', 'fleet_git_show', 'fleet_git_status']);
 const CLAUDE_FLEET = new Set(['fleet_handoff', 'fleet_verdict', 'fleet_answer', 'fleet_escalate', ...GIT_TOOLS]);
 const ESA_FLEET = new Set(['fleet_handoff', 'fleet_escalate']);
+/**
+ * G61, G433 (STEP-2-PLAN 4d): the name the policy reads. On 'claude', `mcp__fleet__<x>` with <x> in the closed
+ * claude fleet set is <x>; any other `mcp__fleet__<x>` is null (the gate denies it `fleet.unknown-tool`); every
+ * other name, and every name on 'esa', is returned unchanged. STUB: 4d's test-writer; the implementer replaces it.
+ */
+export function fleetToolName(_tool: string, _backend: Backend): string | null {
+	throw new Error('not implemented');
+}
+
 export function classify(call: ToolCall, backend: Backend): Classified {
 	try {
 		return classifyOrThrow(call, backend);

@@ -23,7 +23,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { classify } from '../../src/policy/classify.ts';
+import { classify, fleetToolName } from '../../src/policy/classify.ts';
 import type { Backend } from '../../src/config/types.ts';
 import { call } from './ctx.ts';
 
@@ -152,6 +152,108 @@ describe('classify: unknown tools and the wrong backend → other', () => {
   for (const [backend, tool] of rows) {
     it(`${backend} ${JSON.stringify(tool)} → other`, () => {
       expectFields(cls(backend, tool, { path: 'x', file_path: 'x', command: 'ls' }), { kind: 'other' });
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------------------
+// 4d (STEP-2-PLAN §3 Item 4 "4d"; STEP-4-PLAN G61 as amended by G433; DESIGN §10): the mod lists the agent role's
+// tools as `mcp__fleet__<name>`. Pinned here:
+//   fleetToolName(tool, backend): string | null
+//     'claude': `mcp__fleet__<x>` → <x> when <x> is one of the closed claude set (fleet_handoff, fleet_ask,
+//               fleet_verdict, fleet_answer, fleet_escalate, fleet_git_{log,diff,show,status}); any other
+//               `mcp__fleet__<x>` → null (the gate denies it `fleet.unknown-tool`). The prefix is removed once,
+//               exactly, case-sensitively; a bare name and any other name come back unchanged.
+//     'esa':    every name unchanged (the prefix means nothing there: an MCP name as today).
+//   classify on 'claude' applies the same mapping: a known prefixed name classifies as its bare name; an unknown
+//   one is 'other' (never 'mcp', so a type's `mcp` list cannot turn it into an ask). On 'esa' it is 'mcp' as today.
+
+const CLAUDE_SET = ['fleet_handoff', 'fleet_ask', 'fleet_verdict', 'fleet_answer', 'fleet_escalate',
+  'fleet_git_log', 'fleet_git_diff', 'fleet_git_show', 'fleet_git_status'];
+
+describe('fleetToolName: claude strips mcp__fleet__ for the closed set', () => {
+  for (const name of CLAUDE_SET) {
+    it(`claude mcp__fleet__${name} → ${name}`, () => assert.equal(fleetToolName(`mcp__fleet__${name}`, 'claude'), name));
+  }
+});
+
+describe('fleetToolName: claude, an mcp__fleet__ name outside the set → null', () => {
+  const rows = [
+    'mcp__fleet__fleet_bogus',
+    'mcp__fleet__fleet_assign',          // the chat's tool, not the agent role's
+    'mcp__fleet__fleet_status',
+    'mcp__fleet__fleet_git_push',
+    'mcp__fleet__ask_parent',            // ESA's ask, not claude's
+    'mcp__fleet__Read',                  // must never become a built-in
+    'mcp__fleet__Bash',
+    'mcp__fleet__',
+    'mcp__fleet__FLEET_VERDICT',
+    'mcp__fleet__fleet_verdict ',
+    'mcp__fleet__mcp__fleet__fleet_verdict',   // stripped once, not repeatedly
+    'mcp__fleet__fleet_verdict__x',
+  ];
+  for (const tool of rows) {
+    it(`claude ${JSON.stringify(tool)} → null`, () => assert.equal(fleetToolName(tool, 'claude'), null));
+  }
+});
+
+describe('fleetToolName: anything else is unchanged', () => {
+  const rows: [Backend, string][] = [
+    ['claude', 'fleet_verdict'],
+    ['claude', 'Read'],
+    ['claude', 'mcp__github__get_issue'],
+    ['claude', 'mcp__Fleet__fleet_verdict'],
+    ['claude', 'mcp__fleetx__fleet_verdict'],
+    ['claude', 'mcp_fleet__fleet_verdict'],
+    ['claude', 'xmcp__fleet__fleet_verdict'],
+    ['claude', ''],
+    ['esa', 'mcp__fleet__fleet_handoff'],
+    ['esa', 'mcp__fleet__fleet_verdict'],
+    ['esa', 'mcp__fleet__fleet_bogus'],
+    ['esa', 'mcp__fleet__read'],
+    ['esa', 'fleet_handoff'],
+    ['esa', 'read'],
+  ];
+  for (const [backend, tool] of rows) {
+    it(`${backend} ${JSON.stringify(tool)} → unchanged`, () => assert.equal(fleetToolName(tool, backend), tool));
+  }
+});
+
+describe('classify: claude mcp__fleet__ names classify as their bare names', () => {
+  const rows: [string, Loose][] = [
+    ['mcp__fleet__fleet_handoff', { kind: 'fleet' }],
+    ['mcp__fleet__fleet_verdict', { kind: 'fleet' }],
+    ['mcp__fleet__fleet_answer', { kind: 'fleet' }],
+    ['mcp__fleet__fleet_escalate', { kind: 'fleet' }],
+    ['mcp__fleet__fleet_ask', { kind: 'ask' }],
+    ['mcp__fleet__fleet_git_log', { kind: 'fleet' }],
+    ['mcp__fleet__fleet_git_diff', { kind: 'fleet' }],
+    ['mcp__fleet__fleet_git_show', { kind: 'fleet' }],
+    ['mcp__fleet__fleet_git_status', { kind: 'fleet' }],
+    // unknown: 'other', never 'mcp' and never the built-in it names
+    ['mcp__fleet__fleet_bogus', { kind: 'other' }],
+    ['mcp__fleet__fleet_assign', { kind: 'other' }],
+    ['mcp__fleet__ask_parent', { kind: 'other' }],
+    ['mcp__fleet__Read', { kind: 'other' }],
+    ['mcp__fleet__Bash', { kind: 'other' }],
+    ['mcp__fleet__', { kind: 'other' }],
+    ['mcp__fleet__mcp__fleet__fleet_verdict', { kind: 'other' }],
+  ];
+  for (const [tool, expected] of rows) {
+    it(`claude ${tool} → ${JSON.stringify(expected)}`, () => {
+      expectFields(cls('claude', tool, { file_path: 'x', path: 'x', command: 'ls' }), expected);
+    });
+  }
+  it('another server is still mcp on claude', () => {
+    expectFields(cls('claude', 'mcp__Fleet__fleet_verdict'), { kind: 'mcp', server: 'Fleet', tool: 'fleet_verdict' });
+  });
+});
+
+describe('classify: esa mcp__fleet__ names are MCP names, as today', () => {
+  const rows = ['fleet_handoff', 'fleet_escalate', 'fleet_verdict', 'fleet_bogus', 'read'];
+  for (const name of rows) {
+    it(`esa mcp__fleet__${name} → mcp fleet/${name}`, () => {
+      expectFields(cls('esa', `mcp__fleet__${name}`, { path: 'x' }), { kind: 'mcp', server: 'fleet', tool: name });
     });
   }
 });
