@@ -41,15 +41,13 @@ export const PROTOCOL_MESSAGE = 'fleetd speaks protocol 2, this client 1: update
 // (404 "no such call") and the parcel tests answer them explicitly. Checked 2026-10-28: 8c's
 // result, guide and gc left LATER_CALLS; 8b's pause, resume and stop followed; fleetd's
 // src/daemon/wire.ts (9b) registers all six beside buildCalls; they come last here, with the
-// default answer `{}`.
+// default answer `{}`. Checked 2026-11-04: 4k's token left LATER_CALLS (now empty); wire.ts registers it.
 export const BUILT_CALLS = [
   'attach', 'detach', 'poll_wakes',
   'status', 'endpoints', 'create_task', 'cancel', 'retry', 'answer', 'approve', 'deny', 'grants', 'revoke', 'unseen',
   'result', 'guide', 'gc', 'pause', 'resume', 'stop',
 ] as const
-export const LATER_CALLS: Readonly<Record<string, number>> = {
-  token: 2,
-}
+export const LATER_CALLS: Readonly<Record<string, number>> = {}
 
 /** fleetd's ff_done outcomes (src/store/wakes.ts FF_OUTCOMES; the sync test checks the copy). */
 export const FF_OUTCOMES = ['ff', 'dirty', 'not-checked-out-moved', 'diverged'] as const
