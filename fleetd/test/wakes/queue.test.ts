@@ -37,6 +37,16 @@
 //  4. ff_requests: the account's pending requests routed here by routeFf (in their project only),
 //     resent each poll until an ff_done reports them; the key is ABSENT when there are none, so a
 //     quiet poll answers exactly { wakes: [] } (test/socket/attach.test.ts pins that).
+//
+// 3j (STEP-3-PLAN §3 3j, §2 3j; G487): the Renderer becomes
+//   export type Renderer = (changes: readonly DigestChange[], key: { account: AccountName; project: ProjectKey | null })
+//     => RenderedDigest | null | 'wait';
+// and the default stays `(cs) => renderDigest(cs)`. Pinned (W1–W3, the describe '3j' below):
+//  W1. The renderer is called with the key it renders: the attachment's account and the changes' project.
+//  W2. 'wait': no wake is cut and the key's cursor does not move, so the same changes (and any newer) come to the
+//      renderer again at the next poll; the key is not held (no wake row), so a later render cuts the wake as usual.
+//  W3. A key that answers 'wait' holds back only itself: other keys in the same poll are rendered and cut.
+// The 3j tests cast their renderer `as never` only so the file type-checks before queue.ts' Renderer changes.
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -239,5 +249,62 @@ describe('fast-forward requests', () => {
     assert.deepEqual(q.poll(theirs, { ff_done: [{ id, outcome: 'dirty' }] }), { wakes: [] });
     assert.equal(new WakeRepo(store).getFf(id)?.done_at, null);
     assert.equal(q.poll(attach('owner', P)).ff_requests?.length, 1);
+  });
+});
+
+describe('3j: the key and the \'wait\' result (G487)', () => {
+  type Key = { account: string; project: string | null };
+  type R3j = (cs: readonly DigestChange[], key: Key) => { text: string; roots: number[]; through: number } | null | 'wait';
+  const queueWith = (f: R3j): WakeQueue => new WakeQueue(store, f as never);
+
+  it('W1: the renderer gets the key it renders', () => {
+    const keys: Key[] = [];
+    const spy = queueWith((cs, k) => { keys.push(k); return null; });
+    const second = running('second', Q);
+    store.tasks.setState(second.task, 'done');
+    spy.poll(attach('second', Q));
+    assert.deepEqual(keys, [{ account: 'second', project: Q }]);
+  });
+
+  it('W2: wait cuts nothing and moves no cursor; the changes come again, with the newer ones, then a wake is cut', () => {
+    let answer: 'wait' | 'render' = 'wait';
+    const seen: number[][] = [];
+    const wq = queueWith((cs) => {
+      seen.push(cs.map((c) => c.event));
+      return answer === 'wait' ? 'wait' : { text: 'prepared', roots: [cs[0]!.root], through: cs.at(-1)!.event };
+    });
+    const { task } = running('owner', P);
+    const other = seedTask(store, seedPipeline(store, { account: 'owner', project: P }), { node: 'review', state: 'running' });
+    const chat = attach('owner', P);
+    const repo = new WakeRepo(store);
+    store.tasks.setState(task, 'done');
+    const before = repo.cursor('owner', P);
+
+    assert.deepEqual(wq.poll(chat), { wakes: [] });
+    assert.equal(repo.cursor('owner', P), before, 'the cursor did not move');
+    assert.deepEqual(repo.unacked('owner'), [], 'no wake row');
+    store.tasks.setState(other, 'failed', 'boom');
+    assert.deepEqual(wq.poll(chat), { wakes: [] });
+    assert.equal(seen.length, 2);
+    assert.deepEqual(seen[1]!.slice(0, seen[0]!.length), seen[0], 'the same changes again');
+    assert.ok(seen[1]!.length > seen[0]!.length, 'with the newer one');
+
+    answer = 'render';
+    const [w] = wq.poll(chat).wakes;
+    assert.equal(w?.text, 'prepared');
+    assert.equal(repo.cursor('owner', P), seen[2]!.at(-1));
+  });
+
+  it('W3: a waiting key holds back only itself', () => {
+    const wq = queueWith((cs, k) => (k.project === P ? 'wait' : { text: `told ${k.project}`, roots: [cs[0]!.root], through: cs.at(-1)!.event }));
+    const p = running('owner', P);
+    const q2 = running('owner', Q);
+    const chat = attach('owner', P);           // P's route, and Q's fallback
+    store.tasks.setState(p.task, 'done');
+    store.tasks.setState(q2.task, 'done');
+    const ws = wq.poll(chat).wakes;
+    assert.equal(ws.length, 1);
+    assert.equal(ws[0]!.text, `told ${Q}`);
+    assert.deepEqual(ws[0]!.roots, [q2.root]);
   });
 });

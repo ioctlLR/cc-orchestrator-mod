@@ -54,6 +54,12 @@
 //   W7 R22: with fleetd's lease force-revoked (ESA's requeue timer pending, revoked_backoff_s 300 by default),
 //      stop() still resolves within 10 s: shutdown does not wait on the pool (the test sets the backoff to 12 s).
 //   W8 src/templates/step1-ports.ts is gone and nothing in src/ names it.
+//   W9 3j (STEP-3-PLAN §3 3j; orchestrator ruling, 3j test review): parts.digester is one Digester
+//      (src/wakes/digester.ts); the socket's poll_wakes renders with its render (BuiltinDeps.wakeRenderer), so a fresh
+//      told change polls as { wakes: [] } (a plain renderer would cut a wake); the daemon ticks it on
+//      clock.setInterval with a period of at most 1 s (below policy.haiku.digest_quiet_ms; review 2), so once the change is quiet a tick makes
+//      one purpose 'digest' Haiku call within that period and the next poll serves its text. WireDeps gains
+//      `haikuCall?: typeof haiku` (tests only), used in place of haiku() by every Haiku caller (the chooser too).
 // Cancel, cleanup on close, G99 and the gate's git tree: wiring-close.test.ts. Not observed (deps are private):
 // Cleanup's streamOpen (G353: GitStreams' open clones) and gitBusy (G313: fleetd's git acts in flight).
 //
@@ -91,6 +97,10 @@ import { TemplateEngine } from '../../src/templates/engine.ts';
 import { sh } from '../helpers/git-repo.ts';
 import { CARD, FACT_SHEET, FLASH } from '../helpers/stack-config.ts';
 import { seedPipeline, seedTask } from '../helpers/store.ts';
+import type { HaikuInput, HaikuResult } from '../../src/anthropic/haiku.ts';
+import { PROTOCOL } from '../../src/socket/protocol.ts';
+import { realClock, type Clock, type TimerHandle } from '../../src/util/clock.ts';
+import { call } from '../helpers/socket-client.ts';
 import { KEY, NOMERGE, closeWorlds, fakeEsaLaunch, part, refs, spy, stub, until, world } from './wiring-rig.ts';
 
 const SRC = path.resolve(import.meta.dirname, '..', '..', 'src');
@@ -379,5 +389,67 @@ describe('fleetd wiring (9b)', () => {
     };
     walk(SRC);
     assert.deepEqual(hits, []);
+  });
+});
+
+// =================================================================================================================
+/** realClock with a settable skew on now() (store timestamps follow it), recording every setInterval period. */
+class SkewClock implements Clock {
+  skew = 0;
+  readonly periods: number[] = [];
+  now(): number { return Date.now() + this.skew; }
+  setTimeout(fn: () => void, ms: number): TimerHandle { return realClock.setTimeout(fn, ms); }
+  setInterval(fn: () => void, ms: number): TimerHandle { this.periods.push(ms); return realClock.setInterval(fn, ms); }
+  clearTimeout(h: TimerHandle): void { realClock.clearTimeout(h); }
+  clearInterval(h: TimerHandle): void { realClock.clearInterval(h); }
+}
+
+describe('W9: Haiku digests wired (3j)', () => {
+  it('one Digester; the poll waits on it; a tick within the quiet period calls Haiku once and the poll serves it', async () => {
+    const clock = new SkewClock();
+    const calls: HaikuInput[] = [];
+    const haikuCall = async (_d: unknown, i: HaikuInput): Promise<HaikuResult> => {
+      calls.push(i);
+      return { ok: true, text: 'HAIKU-DIGEST-TEXT', usage: [] };
+    };
+    const w = await world({ clock, haikuCall: haikuCall as never });
+    await w.d.start();
+    // Imported here, not at the top, so the rest of this file runs before src/wakes/digester.ts exists.
+    const { Digester } = await import('../../src/wakes/digester.ts');
+    assert.ok(part(w, 'digester' as never) instanceof Digester, 'parts.digester');
+    const store = part(w, 'store');
+
+    const a = await call(w.p.socket, 'attach', { session_id: 'wiring-3j', cwd: w.root, account: 'owner', protocol: PROTOCOL });
+    assert.equal(a.status, 200, a.text);
+    const attachment = a.json.data.attachment as string;
+    const root = seedPipeline(store, { account: 'owner', project: KEY });
+    const task = seedTask(store, root, { node: 'implement', state: 'running' });
+    store.tasks.setState(task, 'done');
+
+    const p1 = await call(w.p.socket, 'poll_wakes', { attachment });
+    assert.equal(p1.status, 200, p1.text);
+    assert.deepEqual(p1.json.data.wakes, [], 'the digester\'s render: wait (a plain renderer would cut a wake now)');
+
+    const quietMs = 5_000;   // policy.haiku.digest_quiet_ms's default; the stack config does not set it
+    clock.skew += quietMs;
+    // Poll as the mod does (it keeps the attachment live) until the digest wake comes. The tick period is pinned
+    // at <= 1 s (test review 2), so the wake comes within one period plus the call: bound at 1 s + 2 s.
+    const tickMs = 1_000;
+    const started = Date.now();
+    let wakes: { text: string; roots: number[] }[] = [];
+    while (wakes.length === 0 && Date.now() - started < tickMs + 2_000) {
+      await new Promise((r) => setTimeout(r, 200));
+      const p = await call(w.p.socket, 'poll_wakes', { attachment });
+      assert.equal(p.status, 200, p.text);
+      wakes = p.json.data.wakes;
+    }
+    assert.ok(Date.now() - started < tickMs + 2_000, 'ticked within one period of the quiet time passing');
+    assert.ok(clock.periods.some((ms) => ms <= tickMs), 'the digester ticks every 1 s or less');
+    const digests = calls.filter((c) => c.purpose === 'digest');
+    assert.equal(digests.length, 1, 'one stubbed digest call');
+    assert.equal(digests[0]!.account, 'owner');
+    assert.equal(wakes.length, 1);
+    assert.equal(wakes[0]!.text, 'HAIKU-DIGEST-TEXT', 'the poll serves the prepared text');
+    assert.deepEqual(wakes[0]!.roots, [root]);
   });
 });

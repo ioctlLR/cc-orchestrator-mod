@@ -26,7 +26,8 @@ import { wireFleetd, type Fleetd, type FleetdParts } from '../../src/daemon/wire
 import { ensureGitconfig } from '../../src/git/env.ts';
 import { Scheduler } from '../../src/scheduler/loop.ts';
 import { Store } from '../../src/store/store.ts';
-import { realClock } from '../../src/util/clock.ts';
+import { realClock, type Clock } from '../../src/util/clock.ts';
+import type { haiku } from '../../src/anthropic/haiku.ts';
 import { fleetClone, gitTry } from '../helpers/git-repo.ts';
 import { RouterFake } from '../helpers/router-fake.ts';
 import { EXIT_MERGE, FIX_MODEL, FLASH, IMPLEMENT_MODEL, SCRATCH_FILES, stackConfig } from '../helpers/stack-config.ts';
@@ -53,6 +54,10 @@ export interface WorldOpts {
   /** 4k: write accounts/owner.token (FAKE_TOKEN, 0600), with this mtime (ms) when given. */
   token?: boolean | { mtimeMs: number };
   claudeSpawn?: SpawnFn;
+  /** 3j: the daemon's clock (WireDeps.clock; default realClock). */
+  clock?: Clock;
+  /** 3j: WireDeps.haikuCall (tests only), in place of haiku() for every Haiku caller. */
+  haikuCall?: typeof haiku;
 }
 
 /** <root>/bin/claude → <root>/bin/claude-shim: prints `out`, records "$@" and its environment. */
@@ -131,7 +136,10 @@ export async function world(o: WorldOpts = {}): Promise<W> {
     const store = Store.open(p.db, realClock);
     try { o.seed(store, { p, clone }); } finally { store.close(); }
   }
-  const d = wireFleetd({ args, paths: p, ...(o.claudeSpawn !== undefined ? { claudeSpawn: o.claudeSpawn } : {}) });
+  const d = wireFleetd({
+    args, paths: p, ...(o.claudeSpawn !== undefined ? { claudeSpawn: o.claudeSpawn } : {}),
+    ...(o.clock !== undefined ? { clock: o.clock } : {}), ...(o.haikuCall !== undefined ? { haikuCall: o.haikuCall } : {}),
+  } as Parameters<typeof wireFleetd>[0]);
   const log: string[] = [];
   for (const c of d.components) {
     const start = c.start;

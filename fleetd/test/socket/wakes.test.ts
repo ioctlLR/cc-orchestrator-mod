@@ -23,6 +23,10 @@
 //   account's) or already-acked id is 200, ignored.
 // - The reply: { wakes: { id, kind: 'digest', text, roots }[], ff_requests?: { id, project, target,
 //   head, checkout }[] }, ff_requests absent when empty (G88: `ff` is not a wake kind).
+// - 3j (STEP-3-PLAN §3 3j; orchestrator ruling, 3j test review): BuiltinDeps (src/socket/protocol.ts) gains
+//   `wakeRenderer?: Renderer` (src/wakes/queue.ts' Renderer, with its key and 'wait'); the handler's WakeQueue is
+//   built with it when given, else with the default plain renderer. A poll whose renderer answers 'wait' cuts no wake.
+//   wire.ts passes the Digester's render (test/daemon/wiring.test.ts "3j").
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -132,3 +136,36 @@ describe('poll_wakes (F1)', () => {
     assert.deepEqual(r.json.data, { wakes: [] });
   });
 });
+
+describe('poll_wakes with a wake renderer (3j)', () => {
+  it('the handler renders with deps.wakeRenderer: its key, and \'wait\' cuts no wake', async () => {
+    const { h, chat, task } = await setup();
+    h.store.tasks.setState(task, 'done');
+    const keys: unknown[] = [];
+    let answer: 'wait' | 'text' = 'wait';
+    const wakeRenderer = (cs: readonly { root: number; event: number }[], k: unknown) => {
+      keys.push(k);
+      return answer === 'wait' ? 'wait' as const : { text: 'from the renderer', roots: [cs[0]!.root], through: cs.at(-1)!.event };
+    };
+    const spec = pollWakesCall({ store: h.store, config: staticSourceOf(h), clock: h.clock, fleetUid: 0, dev: false, wakeRenderer } as never);
+    const attachment = h.store.attachments.get(chat)!;
+    const handle = (body: Record<string, unknown> = {}) => (spec.handler as (r: unknown, c: unknown) => unknown)(body, { attachment });
+    assert.deepEqual(await handle(), { wakes: [] }, 'wait: no wake');
+    assert.deepEqual(new WakeRepo(h.store).unacked('owner'), [], 'no wake row');
+    assert.deepEqual(keys, [{ account: 'owner', project: P }]);
+    answer = 'text';
+    const r = await handle() as { wakes: { text: string }[] };
+    assert.equal(r.wakes[0]?.text, 'from the renderer');
+  });
+
+  it('control: without wakeRenderer the same poll cuts the plain wake', async () => {
+    const { h, chat, task } = await setup();
+    h.store.tasks.setState(task, 'done');
+    const spec = pollWakesCall({ store: h.store, config: staticSourceOf(h), clock: h.clock, fleetUid: 0, dev: false } as never);
+    const r = await (spec.handler as (r: unknown, c: unknown) => unknown)({}, { attachment: h.store.attachments.get(chat)! }) as { wakes: { text: string }[] };
+    assert.equal(r.wakes.length, 1);
+    assert.match(r.wakes[0]!.text, /done/);
+  });
+});
+
+const staticSourceOf = (h: Harness) => ({ current: () => h.cfg });
