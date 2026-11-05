@@ -105,6 +105,10 @@ describe('3l L2: the spec run to the spawn (FLEET_LIVE_ANTHROPIC=1)', { skip: SK
     const noEscalation = (): void => {
       const e = q(W, 'SELECT e.id, e.rung, e.trigger FROM escalations e JOIN tasks t ON t.id = e.task WHERE t.root = ?', spec);
       assert.deepEqual(e, [], `an escalation on the spec: ${JSON.stringify(tasksOf(W, spec))}`);
+      // A config fault (backend.ts #configFault: e.g. a tool_result with no hook_callback) kills the attempt and
+      // raises a standalone anthropic-line issue; fail at once rather than wait out the poll.
+      const line = q(W, "SELECT id, title FROM issues WHERE kind = 'anthropic-line'");
+      assert.deepEqual(line, [], `an anthropic-line issue: ${JSON.stringify(tasksOf(W, spec))}`);
     };
 
     // draft → approve
