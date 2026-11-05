@@ -174,8 +174,7 @@ export class FakePorts implements Ports {
   }
 
   deliverDelta(spec: TaskRow, from: TaskRow): Promise<CardDelta> {
-    // 'deliverDelta' joins Ports with 3h; until then the name is cast so the fake type-checks.
-    this.#record('deliverDelta' as PortMethod, [spec, from]);
+    this.#record('deliverDelta', [spec, from]);
     const v = this.#artifacts.get(key(from.id, 'delta'));
     if (v === undefined) return Promise.reject(new Error(`delta.json missing for task ${from.id}`));
     return Promise.resolve(structuredClone(v) as CardDelta);

@@ -128,7 +128,7 @@ export function planRungEvent(v: View, c: NodeCtx, ev: RungEvent): Plan {
       requireState(c.task, 'running', 'verdict');
       if (rec.kind !== 'escalation') throw new Error(`verdict on question rung ${c.task.id}: a question is answered (fleet_answer) or escalated`);
       if (ev.decision === 'accept') return resolveAccept(v, c.task, rec, rung, ev.rollback_to, notesText(ev.notes));
-      if (ev.decision === 'send-back') return resolveSendBack(v, c.task, rec, rung, ev.target, ev.rollback_to);
+      if (ev.decision === 'send-back') return resolveSendBack(v, c.task, rec, rung, ev.target, ev.rollback_to, notesText(ev.notes));
       if (ev.decision === 'escalate') return [...closeRung(c.task, 'escalated'), { op: 'climb', record: rec, to: nextRung(rung, { user_only: ev.user_only }) }];
       throw new Error(`verdict ${ev.decision} on rung ${c.task.id} is routed by delta.ts`);
     }
@@ -168,11 +168,14 @@ function resolveAccept(v: View, node: TaskRow, rec: LadderRecord, rung: Rung, ro
 }
 
 /** Send-back from a rung: the target node (of the escalated task's template) supersedes the task. */
-function resolveSendBack(v: View, node: TaskRow, rec: LadderRecord, rung: Rung, target: string | undefined, rollback: string | undefined): Plan {
+function resolveSendBack(v: View, node: TaskRow, rec: LadderRecord, rung: Rung, target: string | undefined, rollback: string | undefined,
+  notes: string): Plan {
   const esc = escalationRow(v, rec);
   const e = v.task(esc.task);
+  const trigger = esc.trigger as { kind?: string; op?: Op } | null;
+  if (trigger?.kind === 'effect' && trigger.op?.op === 'deliver-delta') return deltaSendBack(v, node, rec, rung, e, trigger.op, target, notes);
   // Ruling (3d review): a failed effect's escalation, or one on a pipeline root, has no node to send back to.
-  if ((esc.trigger as { kind?: string } | null)?.kind === 'effect' || e.id === e.root) {
+  if (trigger?.kind === 'effect' || e.id === e.root) {
     throw new Error(`send-back from rung ${node.id}: escalation ${esc.id} is a failed effect on task ${e.id}; `
       + 'accept (re-issue the effect) or escalate instead');
   }
@@ -185,7 +188,21 @@ function resolveSendBack(v: View, node: TaskRow, rec: LadderRecord, rung: Rung, 
   if (!TERMINAL.has(e.state)) {
     ops.push({ op: 'state', task: e.id, to: 'cancelled', reason: `superseded by ${target} (§4 States)` });
   }
-  return [...ops, ...withRollback(v, e, rollback, [{ op: 'append', after: node.id, node: target }])];
+  return [...ops, ...withRollback(v, e, rollback, [{ op: 'append', after: node.id, node: target, fields: { notes: { send_back: notes, from: node.id } } }])];
+}
+
+/**
+ * 3h (ruling): a refused delta sent back re-runs its decompose (the task holding it) in the same revision round, the
+ * round back at phase 'cards' and the rung's notes on the new instance; the escalation is resolved.
+ */
+function deltaSendBack(v: View, node: TaskRow, rec: LadderRecord, rung: Rung, e: TaskRow, op: Extract<Op, { op: 'deliver-delta' }>,
+  target: string | undefined, notes: string): Plan {
+  if (target !== e.node) throw new Error(`send-back from rung ${node.id} to ${String(target)}: a refused delta goes back to ${e.node}`);
+  const specNotes = v.task(op.spec).notes as { revision?: Record<string, unknown> } | null;
+  return [...closeRung(node, `${rung} sent back to ${target}`),
+    { op: 'resolve', record: rec, resolution: { decision: 'send-back', by: rung, target } },
+    { op: 'patch-notes', task: op.spec, patch: { revision: { ...specNotes?.revision, phase: 'cards' } } },
+    { op: 'append', after: node.id, node: target, fields: { notes: { send_back: notes, from: node.id } } }];
 }
 
 /**

@@ -68,7 +68,7 @@ export type EngineEvent =
   | { kind: 'script'; task: TaskId; ok: boolean; report?: string; conflict?: { groups: CitationGroup[] } }
   | { kind: 'user-check'; task: TaskId; decision: 'accept' | 'send-back'; notes?: string; by: AccountName }
   | { kind: 'external'; task: TaskId; status: 'success' | 'failure' }
-  | { kind: 'delta'; root: TaskId; delta: CardDelta }
+  | { kind: 'delta'; root: TaskId; delta: CardDelta; from?: TaskId /* the writer, whose card files are copied (3h) */ }
   | { kind: 'cancel'; task: TaskId } | { kind: 'retry'; task: TaskId };
 
 /** §4 Revisions: the card writer's delta. `added[].deps` are existing card roots, `after` earlier added items. */
@@ -91,6 +91,9 @@ export interface EngineDeps {
    *  (the daemon wires it to PolicyGate.attemptEnded). */
   onAttemptEnded?: (attempt: number) => void;
 }
+
+/** An async effect's follow-up decided inside its own transaction; a throw there fails the effect. */
+type FollowUp = (v: View) => Plan;
 
 /** One transaction's working set: its config snapshot, effect rows (ids, queue order), ended attempt rows and steering answers. */
 interface Tx { cfg: FleetConfig; fx: number[]; ended: number[]; allowAsync: boolean; choices: Map<string, string> }
@@ -447,22 +450,39 @@ export class TemplateEngine {
       this.#issueSync(rec);
       return;
     }
-    let plan: Plan;
+    let next: Plan | FollowUp;
     try {
-      plan = await (this.#call(rec) as Promise<Plan>);
+      next = await (this.#call(rec) as Promise<Plan | FollowUp>);
     } catch (err) {
       this.#effectFailed(rec, err);
       const error = errorText(err);
-      await this.#run((t) => {
-        this.#store.effects.settle(rec.id, 'failed', error);
-        this.#effectEscalation(t, rec.op, error);
-      });
+      await this.#run((t) => this.#failEffect(t, rec, error));
       return;
     }
     await this.#run((t) => {
+      let plan: Plan;
+      if (typeof next === 'function') {
+        // 3h: a follow-up decided in its own transaction (planDelta); a refusal there is the effect's failure.
+        try {
+          plan = next(this.#view(t.cfg));
+        } catch (err) {
+          this.#effectFailed(rec, err);
+          this.#failEffect(t, rec, errorText(err));
+          return;
+        }
+      } else plan = next;
       this.#store.effects.settle(rec.id, 'done');
       this.#apply(t, plan);
     });
+  }
+
+  /** A failed async effect settled with its escalation; a repeat refusal of the same delta goes straight to the user (3h). */
+  #failEffect(t: Tx, rec: EffectRow, error: string): void {
+    const op = rec.op;
+    const repeat = op.op === 'deliver-delta' && this.#store.effects.byTask(op.task).some((e) => e.id !== rec.id
+      && e.state === 'failed' && e.op.op === 'deliver-delta' && e.op.from === op.from && e.op.spec === op.spec);
+    this.#store.effects.settle(rec.id, 'failed', error);
+    this.#effectEscalation(t, op, error, repeat ? 'user' : undefined);
   }
 
   /** A counted sync effect: the port call, then its settle ('failed' with the error when it threw). Never throws. */
@@ -519,7 +539,7 @@ export class TemplateEngine {
   }
 
   /** The port call, with the row id as `key` and the task row re-read by id; an async effect returns its follow-up plan. */
-  #call(rec: EffectRow): Promise<Plan> | undefined {
+  #call(rec: EffectRow): Promise<Plan | FollowUp> | undefined {
     const op = rec.op;
     const key = rec.id;
     switch (op.op) {
@@ -541,6 +561,9 @@ export class TemplateEngine {
         const then = op.then;
         return this.#ports.snapshotAndReset(op.root, op.to, key).then((): Plan => then);
       }
+      case 'deliver-delta':
+        return this.#ports.deliverDelta(this.#task(op.spec), this.#task(op.from), key, { maxCards: this.#config().policy.max_cards })
+          .then((delta): FollowUp => (v) => planDelta(v, { kind: 'delta', root: op.spec, delta, from: op.from }));
     }
   }
 
@@ -625,7 +648,9 @@ export class TemplateEngine {
       }
       case 'create-node': {
         const id = this.#createNode(op.root, nodeDef(this.#pipeline(op.root).def, op.node), op.deps, CREATED_BY_FLEETD, { fields: op.fields });
-        for (const w of op.write ?? []) this.#applyOp(tx, { op: 'write-artifact', task: id, name: w.name, value: w.value });
+        for (const w of op.write ?? []) {
+          this.#applyOp(tx, { op: 'write-artifact', task: id, name: w.name, value: w.value, ...(w.from !== undefined ? { from: w.from } : {}) });
+        }
         this.#steer(tx, id);
         return;
       }

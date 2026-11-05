@@ -36,7 +36,10 @@ export function deltaRefusal(delta: CardDelta, cards: PipelineRow[]): string | n
   for (const { root } of delta.revised) { const why = changeable('revised', root); if (why) return why; }
   for (const r of delta.kept) if (!byRoot.has(r)) return `kept ${r} is not a card pipeline of the spec`;
   for (const [i, a] of delta.added.entries()) {
-    for (const d of a.deps ?? []) if (!byRoot.has(d)) return `added card ${i}: dep ${d} is not a card pipeline of the spec`;
+    for (const d of a.deps ?? []) {
+      if (!byRoot.has(d)) return `added card ${i}: dep ${d} is not a card pipeline of the spec`;
+      if (byRoot.get(d)?.state === 'cancelled') return `added card ${i}: dep ${d} is cancelled`;
+    }
     for (const j of a.after ?? []) {
       if (!Number.isInteger(j) || j < 0 || j >= i) return `added card ${i}: after ${j} is not an earlier added card`;
     }
@@ -58,7 +61,8 @@ export function planDelta(v: View, ev: Extract<EngineEvent, { kind: 'delta' }>):
   const ops: Op[] = [{ op: 'patch-notes', task: spec, patch: { revision: { ...rev, phase: 'spent' } } }];
   for (const r of ev.delta.cancelled) ops.push({ op: 'cancel-pipeline', root: r });
   if (ev.delta.added.length > 0) ops.push(...spawnAdded(v, spec, ev.delta.added));
-  for (const { root, card } of ev.delta.revised) ops.push(...planRestart(v, root, card, rev.carry_snapshot));
+  // 3h (G476): a revised card's files are copied from the delta's writer into the card root's own dir.
+  for (const { root, card } of ev.delta.revised) ops.push(...planRestart(v, root, card, rev.carry_snapshot, ev.from));
   return ops;
 }
 
@@ -107,11 +111,11 @@ function spawnAdded(v: View, spec: TaskId, added: CardDelta['added']): Op[] {
  * and only then the rounds reset, the revised card written as the card input, and a fresh
  * restart node created; facts is not re-run. The next implement takes the reviser's carry_snapshot.
  */
-export function planRestart(v: View, root: TaskId, card: CitationGroup[], carry: boolean | undefined): Op[] {
+export function planRestart(v: View, root: TaskId, card: CitationGroup[], carry: boolean | undefined, from?: TaskId): Op[] {
   const def = v.def(root);
   const then: Plan = [
     { op: 'reset-rounds', root },
-    { op: 'write-artifact', task: root, name: def.input, value: card },
+    { op: 'write-artifact', task: root, name: def.input, value: card, ...(from !== undefined ? { from } : {}) },
     ...(carry !== undefined ? [{ op: 'patch-notes', task: root, patch: { [CARRY_KEY]: { node: implementNode(def), value: carry } } } as Op] : []),
     { op: 'create-node', root, node: restartNode(def), deps: [] },
   ];
@@ -151,19 +155,20 @@ export function planRevision(v: View, c: NodeCtx, ev: Verdict): Plan {
   const notes = typeof ev.notes === 'string' ? { kind: 'clarification' as const, text: ev.notes } : ev.notes;
   const head: Op[] = [...closeRung(c.task, `spec-revision: ${notes.kind}`),
     { op: 'resolve', record: rec, resolution: { decision: 'spec-revision', by: esc.rung, notes, revised: ev.revised } }];
-  if (notes.kind === 'clarification') return [...head, ...clarification(v, spec, e, notes.text, ev)];
-  return [...head, ...scopeChange(v, spec, e, ev)];
+  // G594: the reviser's `revised` file is copied from the rung's own artifact dir into the task that holds it.
+  if (notes.kind === 'clarification') return [...head, ...clarification(v, spec, e, notes.text, ev, c.task.id)];
+  return [...head, ...scopeChange(v, spec, e, ev, c.task.id)];
 }
 
-function clarification(v: View, spec: TaskId, e: TaskRow, text: string, ev: Verdict): Op[] {
+function clarification(v: View, spec: TaskId, e: TaskRow, text: string, ev: Verdict, rung: TaskId): Op[] {
   const prior = asRecord(v.task(spec).notes).clarifications;
   const ops: Op[] = [{ op: 'patch-notes', task: spec, patch: { clarifications: [...(Array.isArray(prior) ? prior : []), { text, task: e.id }] } }];
   if (ev.revised === undefined) return [...ops, ...retry(e, 'clarification recorded')];
   if (e.root === spec) throw new Error(`clarification with a revised card for task ${e.id}, which is not in a card pipeline`);
-  return [...ops, ...planRestart(v, e.root, ev.revised, ev.carry_snapshot)];
+  return [...ops, ...planRestart(v, e.root, ev.revised, ev.carry_snapshot, rung)];
 }
 
-function scopeChange(v: View, spec: TaskId, e: TaskRow, ev: Verdict): Op[] {
+function scopeChange(v: View, spec: TaskId, e: TaskRow, ev: Verdict, rung: TaskId): Op[] {
   const def = v.def(spec);
   const approve = def.nodes.find((n) => n.function === 'check' && n.by === 'user' && n.approval !== 'merge');
   if (approve === undefined) throw new Error(`scope change on ${spec}: template ${def.name} has no approval to re-run`);
@@ -179,7 +184,7 @@ function scopeChange(v: View, spec: TaskId, e: TaskRow, ev: Verdict): Op[] {
     ...first,
     ...cardPipelines(v, spec).filter((p) => p.state === 'open').map((p): Op => ({ op: 'set-reapproval', root: p.root, on: true })),
     { op: 'create-node', root: spec, node: approve.id, deps: [],
-      ...(carriesSpec ? { fields: { out_artifacts: [specName] }, write: [{ name: specName, value: ev.revised }] } : {}) },
+      ...(carriesSpec ? { fields: { out_artifacts: [specName] }, write: [{ name: specName, value: ev.revised, from: rung }] } : {}) },
     { op: 'patch-notes', task: spec, patch: { revision: rev } },
   ];
 }

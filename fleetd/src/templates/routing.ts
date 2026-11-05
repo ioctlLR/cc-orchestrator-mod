@@ -184,7 +184,12 @@ function complete(c: TemplateNodeCtx, reason?: string, v?: View): Op[] {
   const spawned = v.nodes(c.pipeline.root).some((t) => t.node === next.id && v.spawned(t.id).length > 0);
   const round = (phase: RevisionRecord['phase']): Op =>
     ({ op: 'patch-notes', task: c.pipeline.root, patch: { revision: { ...revision(v, c.pipeline.root), phase } } });
-  return spawned ? [done, round('delta')] : [done, round('spent'), walk];
+  if (!spawned) return [done, round('spent'), walk];
+  // 3h (G483): the latest done holder of the spawn's list (the revision round's decompose) delivers its delta.json.
+  const over = next.spawn?.over;
+  const from = v.nodes(c.pipeline.root).filter((t) => t.state === 'done' && over !== undefined && t.out_artifacts.includes(over)).at(-1);
+  if (from === undefined) throw new Error(`revision round of ${c.pipeline.root}: no done node holds ${String(over)} to deliver a delta`);
+  return [done, round('delta'), { op: 'deliver-delta', task: from.id, spec: c.pipeline.root, from: from.id }];
 }
 
 /** §4 Revisions: the re-approval's accept lifts the pause on the spec's cards; decompose follows. */

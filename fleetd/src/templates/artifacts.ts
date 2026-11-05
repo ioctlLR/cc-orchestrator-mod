@@ -3,9 +3,26 @@
 
 import type { TemplateDef } from '../config/types.ts';
 import type { TaskId } from '../domain.ts';
+import type { PipelineRow } from '../store/pipelines.ts';
 import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
 import type { SpawnItem } from './ports.ts';
+import { cardSpawn } from './walk.ts';
+
+/**
+ * 3h (G593): when the spec at `root` is in a revision round awaiting its cards (notes.revision.phase 'cards') and its
+ * card spawn has already made cards, the list its spawn is over and the spec's card pipelines (never a QA pipeline);
+ * undefined otherwise (a first decompose writes cards.json).
+ */
+export function revisionCards(store: Store, root: TaskId): { over: string; cards: PipelineRow[] } | undefined {
+  const notes = store.tasks.get(root)?.notes as { revision?: { phase?: unknown } } | null | undefined;
+  if (typeof notes !== 'object' || notes === null || notes.revision?.phase !== 'cards') return undefined;
+  const def = store.pipelines.get(root)?.template_def as TemplateDef | undefined;
+  const spawn = def === undefined ? undefined : cardSpawn(def);
+  if (spawn?.spawn === undefined) return undefined;
+  const cards = store.tasks.byRoot(root).filter((t) => t.node === spawn.id).flatMap((t) => store.pipelines.byParentTask(t.id));
+  return cards.length > 0 ? { over: spawn.spawn.over, cards } : undefined;
+}
 
 /** The latest (highest seq) `done` node task of the pipeline whose out_artifacts declare `name`. */
 export function latestDoneDeclaring(store: Store, root: TaskId, name: string): TaskRow | undefined {

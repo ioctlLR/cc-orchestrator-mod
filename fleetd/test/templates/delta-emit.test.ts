@@ -93,6 +93,10 @@
 //       delta.ts clarification()'s `revised === undefined` branch stays: a user's fleet_answer on a revision has no gate.
 //
 // G595 (accepted, in 3h): check-cards' view of delta.json in a round is pinned in first-turn.test.ts (RV4).
+// Review try 1 (rulings): D-G4 in a round a cards.json beside delta.json is denied ("remove cards.json; this round's
+//   output is delta.json"), so check-cards and deliver-delta see one output; DE6 deliverDelta takes the engine's
+//   policy.max_cards (a 25-card delta under max_cards 30 delivers); DE4 adds an added card depending on a card an
+//   earlier delta cancelled (deltaRefusal); RS1 a rung's generic send-back carries its notes to the target.
 // Note for 3l: the scripted backend's verdict schema (scripted.ts) needs `revised`.
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
@@ -455,6 +459,10 @@ describe('DE4: a refused delta escalates delta-invalid at the judge rung and cha
       layDelta(r.dir, r);
       w.store.pipelines.close(r.c3, 'closed');
     }, names: (_w, r) => String(r.c3) },
+    { what: 'an added card depending on a card an earlier delta cancelled (deltaRefusal)', make: (w, r) => {
+      layDelta(r.dir, r, (d) => { d.cancelled = []; d.kept = [r.c1]; (d.added as { deps: TaskId[] }[])[0]!.deps = [r.c3]; });
+      w.store.pipelines.close(r.c3, 'cancelled');
+    }, names: (_w, r) => String(r.c3) },
     { what: 'an added card\'s file swapped for a symlink out', make: (w, r) => {
       layDelta(r.dir, r);
       const out = path.join(w.base, 'outside.txt');
@@ -565,6 +573,30 @@ describe('DE5: the way out of a refused delta (ruling)', () => {
     assert.equal(open.length, 1, 'one open escalation for the repeat');
     assert.equal(open[0]!.rung, 'user', 'the repeat skips the judge');
     assert.equal(phase(w, r.spec), 'delta');
+  });
+});
+
+describe('DE6: deliverDelta takes the engine\'s policy.max_cards (review ruling)', () => {
+  it('a 25-card delta under max_cards 30 delivers', async () => {
+    const w = world();
+    w.cfg.policy.max_cards = 30;
+    const r = await toRound(w);
+    layDelta(r.dir, r, (d) => { d.added = Array.from({ length: 25 }, (_, i) => ({ card: [{ header: `Added ${i}`, citations: [{ path: path.join(r.dir, 'added-0.md') }] }, CODE] })); });
+    await accept(w, r);
+    assert.deepEqual(invalid(w, r.dec), [], 'not refused');
+    assert.equal(phase(w, r.spec), 'spent');
+    assert.equal(kids(w, r.spec).length, 3 + 25);
+  });
+});
+
+describe('RS1: a rung\'s send-back carries its notes to the target (review nit)', () => {
+  it('the appended facts task holds the rung\'s notes', async () => {
+    const w = world();
+    const cs = await threeCards(w);
+    const r = await rungOn(w, cs.c1);
+    await w.engine.handle(verdict(r.rung, 'send-back', { target: 'facts', notes: 'RS1-NOTES: cite the parser' }));
+    const facts = latest(w.store, cs.c1, 'facts');
+    assert.ok(JSON.stringify(facts.notes).includes('RS1-NOTES'), JSON.stringify(facts.notes));
   });
 });
 
@@ -721,6 +753,7 @@ describe('D-G1, D-G2: the decompose handoff in a revision round checks delta.jso
     fs.writeFileSync(path.join(ref.art, 'delta.json'), JSON.stringify({ kept: [ref.card, other.card], revised: [], cancelled: [], added: [] }));
     await gDenied(ref, done(ref, 'delta.json'), 'gate.out-artifact', new RegExp(`\\b${other.card}\\b`));
     fs.writeFileSync(path.join(ref.art, 'delta.json'), JSON.stringify({ kept: [ref.card], revised: [], cancelled: [], added: [] }));
+    fs.rmSync(path.join(ref.art, 'cards.json'));   // D-G4
     await gAllowed(ref, done(ref, 'delta.json'));
   });
 
@@ -735,6 +768,14 @@ describe('D-G1, D-G2: the decompose handoff in a revision round checks delta.jso
     fs.rmSync(real);
     fs.writeFileSync(real, `${fs.readFileSync(out, 'utf8')}${' '.repeat(ARTIFACT_MAX_BYTES)}`);
     await gDenied(ref, done(ref, 'cards.json'), 'gate.out-artifact', /delta\.json/);
+  });
+
+  it('D-G4 (review ruling): a valid delta.json with a cards.json beside it → denied: remove cards.json', async () => {
+    const ref = seedDecompose({ phase: 'cards', spawned: true });
+    layBoth(ref.art, ref.card);
+    await gDenied(ref, done(ref, 'delta.json'), 'gate.out-artifact', /remove cards\.json[\s\S]*delta\.json/);
+    fs.rmSync(path.join(ref.art, 'cards.json'));
+    await gAllowed(ref, done(ref, 'delta.json'));
   });
 
   it('D-G2 (G593): phase cards with no card spawned yet → cards.json checked as today', async () => {

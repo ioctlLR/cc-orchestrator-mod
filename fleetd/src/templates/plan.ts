@@ -66,7 +66,7 @@ export type Op =
   | { op: 'append'; after: TaskId; node: string; fields?: AppendFields }
   /** A template node instance with the given deps (a re-approval, a restart's tests); `write`
    *  stores artifacts on it (a re-approval carries the revised spec, §4 Revisions). */
-  | { op: 'create-node'; root: TaskId; node: string; deps: TaskId[]; fields?: AppendFields; write?: { name: string; value: unknown }[] }
+  | { op: 'create-node'; root: TaskId; node: string; deps: TaskId[]; fields?: AppendFields; write?: { name: string; value: unknown; from?: TaskId }[] }
   /** One child pipeline per item under the spawn task, in list order (G5, §4 Templates). */
   | { op: 'spawn'; task: TaskId; template: string; items: SpawnOpItem[] }
   /** Close an open pipeline: root running → done ('closed') or → cancelled. */
@@ -92,16 +92,19 @@ export type Op =
   /** Async: ports.commitGate(task); follow-up [set-last-gate on its root, ...then]. */
   | { op: 'commit-gate'; task: TaskId; then: Plan }
   /** Async: ports.snapshotAndReset(root, to); follow-up `then`. `task` carries a failure's escalation. */
-  | { op: 'snapshot-reset'; task: TaskId; root: TaskId; to: 'last_gate' | string; then: Plan };
+  | { op: 'snapshot-reset'; task: TaskId; root: TaskId; to: 'last_gate' | string; then: Plan }
+  /** Async (3h, G483): ports.deliverDelta(spec, from) reads and checks `from`'s delta.json; follow-up planDelta's plan.
+   *  `task` (= from, the decompose holding the delta) carries a refusal's escalation. */
+  | { op: 'deliver-delta'; task: TaskId; spec: TaskId; from: TaskId };
 
 export type Plan = Op[];
 
 export const EFFECT_OPS = ['raise-issue', 'poll-external', 'stop', 'write-artifact', 'deliver-answer', 'cleanup', 'commit-gate',
-  'snapshot-reset'] as const;
+  'snapshot-reset', 'deliver-delta'] as const;
 export type EffectOp = Extract<Op, { op: typeof EFFECT_OPS[number] }>;
 /** Effects that resolve later and carry a follow-up plan: only handle() and execute() may issue them.
  *  Their failure escalates at fleetd (ruling 3). */
-export const ASYNC_EFFECT_OPS: ReadonlySet<EffectOp['op']> = new Set<EffectOp['op']>(['commit-gate', 'snapshot-reset']);
+export const ASYNC_EFFECT_OPS: ReadonlySet<EffectOp['op']> = new Set<EffectOp['op']>(['commit-gate', 'snapshot-reset', 'deliver-delta']);
 
 export function isEffectOp(op: Op): op is EffectOp {
   return (EFFECT_OPS as readonly string[]).includes(op.op);

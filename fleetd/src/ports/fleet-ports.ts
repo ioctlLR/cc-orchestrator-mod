@@ -24,7 +24,7 @@ export type GitPort = Pick<Ports, 'commitGate' | 'snapshotAndReset' | 'ownsRef'>
 export type WorkersPort = Pick<Ports, 'stopTask' | 'deliverAnswer'>;
 export type ExternalPort = Pick<Ports, 'pollExternal'>;
 export type IssuesPort = Pick<Ports, 'raiseIssue'>;
-export type ArtifactsPort = Pick<Ports, 'readArtifact' | 'writeArtifact' | 'copyRefusal'>;
+export type ArtifactsPort = Pick<Ports, 'readArtifact' | 'writeArtifact' | 'copyRefusal'> & { deliverDelta?: Ports['deliverDelta'] };
 export type ChooserPort = Pick<Ports, 'chooseType'>;
 export type CleanupPort = Pick<Ports, 'cleanup'>;
 
@@ -165,6 +165,12 @@ export class FleetPorts implements Ports {
 
   copyRefusal(...args: Parameters<NonNullable<Ports['copyRefusal']>>): string | undefined {
     return this.#sub.artifacts.copyRefusal?.(...args);
+  }
+
+  /** 3h: the artifacts sub-port's (DiskArtifacts by default); refused when it has none. */
+  deliverDelta(...args: Parameters<Ports['deliverDelta']>): ReturnType<Ports['deliverDelta']> {
+    const a = this.#sub.artifacts;
+    return a.deliverDelta !== undefined ? a.deliverDelta(...args) : Promise.reject(new Error('deliverDelta: no artifacts port delivers a delta'));
   }
 
   cleanup(...args: Parameters<Ports['cleanup']>): ReturnType<Ports['cleanup']> {

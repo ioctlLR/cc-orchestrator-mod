@@ -108,6 +108,9 @@
 //       cards.json: delta.json is cited whole and delivered, and each revised and added card's artifact-dir files
 //       (revised-<root>.md, added-0.md) are delivered into the judge's exchange dir too (G509's analogue); nothing
 //       undelivered. Built with deps.gate set (as production does) and no role.
+//   RV4 also (review try 1, rulings): a cards.json beside delta.json is ignored (the delta is delivered, not the cards);
+//       a delta failing checkDelta (a citation with `rev`) has only delta.json cited, no card file, and fleetd's note.
+//   RV5 a rung over a refused delta (effect trigger carrying deliver-delta) names decompose as its send-back target.
 //
 // Open: send-back notes (`notes: { review, from }`) and a judge's revised card citations are not part of
 // the first turn yet (5c/6c decide where they go); earlier handoffs as one-off exchange files (F7); the task
@@ -800,14 +803,18 @@ describe('3h RV1–RV3: decompose in a revision round sees the existing cards (G
 });
 
 describe('3h RV4 (G595): check-cards in a round sees delta.json and its card files', () => {
-  it('delta.json cited whole and delivered; revised-<root>.md and added-0.md delivered; nothing undelivered', async () => {
+  async function rv4(o: { cardsJson?: boolean; rev?: boolean } = {}) {
     const { f, spec, cards, dec } = revisionFixture({ phase: 'cards', spawned: true });
     const art = artifactDir(f.p, dec);
     fs.mkdirSync(art, { recursive: true });
     const texts = { revised: '# Card 1 revised\nRV4-REVISED\n', added: '# Added card\nRV4-ADDED\n' };
     fs.writeFileSync(path.join(art, `revised-${cards[1]}.md`), texts.revised);
     fs.writeFileSync(path.join(art, 'added-0.md'), texts.added);
-    const touches = { header: 'Touches', citations: [{ path: 'src/a.ts', lines: [[1, 2]], rev: 'rev-1' }] };
+    const touches = { header: 'Touches', citations: [{ path: 'src/a.ts', lines: [[1, 2]], ...(o.rev ? { rev: 'rev-1' } : {}) }] };
+    if (o.cardsJson) {
+      fs.writeFileSync(path.join(art, 'card-9.md'), 'RV4-CARDS-JSON\n');
+      fs.writeFileSync(path.join(art, 'cards.json'), JSON.stringify([{ input: [{ header: 'Card 9', citations: [{ path: path.join(art, 'card-9.md') }] }] }]));
+    }
     const deltaText = JSON.stringify({
       kept: [cards[0]], cancelled: [],
       revised: [{ root: cards[1], card: [{ header: 'Card 1 revised', citations: [{ path: path.join(art, `revised-${cards[1]}.md`) }] }, touches] }],
@@ -825,9 +832,40 @@ describe('3h RV4 (G595): check-cards in a round sees delta.json and its card fil
     const t = await buildWith(f, check, attempt, exch, {});
     assert.deepEqual(t.undelivered, []);
     const delivered = t.groups.flatMap((g) => g.citations).filter((c) => inDir(c.path, exch)).map((c) => fs.readFileSync(c.path, 'utf8'));
+    return { t, delivered, deltaText, texts };
+  }
+
+  it('delta.json cited whole and delivered; revised-<root>.md and added-0.md delivered; nothing undelivered', async () => {
+    const { t, delivered, deltaText, texts } = await rv4();
     assert.ok(delivered.includes(deltaText), 'delta.json cited and delivered whole');
     assert.ok(delivered.includes(texts.revised), `the revised card's file delivered:\n${t.text}`);
     assert.ok(delivered.includes(texts.added), 'the added card\'s file delivered');
     for (const x of ['RV4-REVISED', 'RV4-ADDED']) assert.ok(!t.text.includes(x), 'F2: no content inline');
+  });
+
+  it('a cards.json beside delta.json: the delta is delivered, not the cards', async () => {
+    const { delivered, deltaText, texts } = await rv4({ cardsJson: true });
+    assert.ok(delivered.includes(deltaText) && delivered.includes(texts.added));
+    assert.ok(!delivered.some((x) => x.includes('RV4-CARDS-JSON') || x.includes('"input"')), 'cards.json and its card not delivered');
+  });
+
+  it('a delta failing checkDelta: only delta.json cited, no card file, fleetd\'s note', async () => {
+    const { t, delivered, deltaText, texts } = await rv4({ rev: true });
+    assert.ok(delivered.includes(deltaText));
+    assert.ok(!delivered.includes(texts.revised) && !delivered.includes(texts.added), 'no card file');
+    assert.ok(outsideFences(t.text).some((l) => /card files are not delivered/.test(l)), t.text);
+  });
+});
+
+describe('3h RV5: a rung over a refused delta names its send-back target', () => {
+  it('the role line names the escalated task\'s node; a plain escalation does not', async () => {
+    const op = { op: 'deliver-delta', task: 0, spec: 0, from: 0 };
+    const { f, rung, attempt, exch } = rungFixture('escalation', { trigger: { kind: 'effect', effect: 'deliver-delta', error: 'refused', op } });
+    const node = f.store.tasks.get(f.task)!.node;
+    const out = outsideFences((await buildWith(f, rung, attempt, exch, { role: { type: JUDGE } })).text);
+    assert.ok(out.some((l) => l.includes(`send-back (target ${node})`)), out.join('\n'));
+    const plain = rungFixture('escalation');
+    const out2 = outsideFences((await buildWith(plain.f, plain.rung, plain.attempt, plain.exch, { role: { type: JUDGE } })).text);
+    assert.ok(out2.some((l) => l.includes('send-back (with the target node)')), out2.join('\n'));
   });
 });

@@ -1,9 +1,11 @@
 // Sub-item 3c: the cards[] validator (STEP-3-PLAN §2 3c, §3 3c; DESIGN §4 Templates "Nodes declare named artifacts",
 // §6 Prose and guards; G471, G475, G508). The rules are pinned in test/templates/cards.test.ts's header (C1–C8); the
-// gate runs it at a card writer's done handoff (policy/gate.ts, rule gate.out-artifact). 3h adds checkDelta here.
+// gate runs it at a card writer's done handoff (policy/gate.ts, rule gate.out-artifact). 3h adds checkDelta here
+// (test/templates/delta-emit.test.ts CD1–CD3): delta.json's cards under the same rules.
 
 import { isAbsolute, normalize } from 'node:path';
 import type { CitationGroup } from '../domain.ts';
+import type { CardDelta } from './engine.ts';
 
 export interface CardItem { input: CitationGroup[]; deps?: number[] }
 export type CardsCheck = { ok: true; items: CardItem[] } | { ok: false; reason: string };
@@ -112,4 +114,85 @@ export function checkCards(value: unknown, validate: GroupsValidate, o: { artifa
     r = { ok: false, reason: 'the card list could not be read as a list of { input, deps? } items' };
   }
   return r.ok ? r : { ok: false, reason: cut(r.reason) };
+}
+
+const DELTA_KEYS = ['kept', 'revised', 'cancelled', 'added'];
+const REVISED_KEYS = new Set(['root', 'card']);
+const ADDED_KEYS = new Set(['card', 'deps', 'after']);
+const isRoot = (x: unknown): x is number => Number.isSafeInteger(x) && (x as number) > 0;
+
+/** A revised or added card: the mod's citation schema, G475's first group, then the validator. */
+function cardError(card: unknown, validate: GroupsValidate, artifactDir: string): string | undefined {
+  const shape = shapeError(card);
+  if (shape !== undefined) return shape.replace('its input', 'its card');
+  const groups = card as CitationGroup[];
+  const first = firstGroupError(groups[0]!, artifactDir);
+  if (first !== undefined) return first;
+  const v = validate(groups);
+  return v.ok ? undefined : v.reason;
+}
+
+function deltaError(value: unknown, validate: GroupsValidate, o: { artifactDir: string; maxCards: number }): string | undefined {
+  if (value === undefined) return 'the delta is missing or unreadable';
+  if (!isObj(value)) return 'the delta is not a JSON object { kept, revised, cancelled, added }';
+  for (const k of DELTA_KEYS) if (!Array.isArray(value[k])) return `the delta needs a list ${k} (empty when nothing is ${k})`;
+  const extra = unknownKey(value, new Set(DELTA_KEYS));
+  if (extra !== undefined) return `the delta has an unknown key "${short(extra)}" (it holds kept, revised, cancelled, added)`;
+  const kept = value.kept as unknown[];
+  const revised = value.revised as unknown[];
+  const cancelled = value.cancelled as unknown[];
+  const added = value.added as unknown[];
+  const named = new Set<number>();
+  const name = (root: unknown, what: string): string | undefined => {
+    if (!isRoot(root)) return `${what}: a card is named by its pipeline root, a positive integer`;
+    if (named.has(root)) return `${what}: card ${root} is named twice across kept, revised and cancelled`;
+    named.add(root);
+    return undefined;
+  };
+  for (const r of kept) { const why = name(r, 'kept'); if (why) return why; }
+  for (const [i, raw] of revised.entries()) {
+    const at = `revised ${i}`;
+    if (!isObj(raw) || !Object.hasOwn(raw, 'root') || !Object.hasOwn(raw, 'card')) return `${at}: must be an object { root, card }`;
+    const k = unknownKey(raw, REVISED_KEYS);
+    if (k !== undefined) return `${at}: has an unknown key "${short(k)}" (it holds root and card)`;
+    const why = name(raw.root, at) ?? cardError(raw.card, validate, o.artifactDir);
+    if (why !== undefined) return why.startsWith(at) ? why : `${at}: ${why}`;
+  }
+  for (const r of cancelled) { const why = name(r, 'cancelled'); if (why) return why; }
+  for (const [i, raw] of added.entries()) {
+    const at = `added ${i}`;
+    if (!isObj(raw) || !Object.hasOwn(raw, 'card')) return `${at}: must be an object { card, deps?, after? }`;
+    const k = unknownKey(raw, ADDED_KEYS);
+    if (k !== undefined) return `${at}: has an unknown key "${short(k)}" (it holds card, deps and after)`;
+    if (raw.deps !== undefined && !(Array.isArray(raw.deps) && raw.deps.every(isRoot))) return `${at}: deps must be a list of existing card roots`;
+    const gone = (raw.deps as number[] | undefined)?.find((d) => cancelled.includes(d));
+    if (gone !== undefined) return `${at}: depends on card ${gone}, which this delta cancels`;
+    if (raw.after !== undefined && !(Array.isArray(raw.after) && raw.after.every((j) => Number.isInteger(j) && (j as number) >= 0 && (j as number) < i))) {
+      return `${at}: after must be a list of indices of earlier added cards (0-based)`;
+    }
+    const why = cardError(raw.card, validate, o.artifactDir);
+    if (why !== undefined) return `${at}: ${why}`;
+  }
+  const n = revised.length + added.length;
+  if (!(n <= o.maxCards)) {   // G592; a missing or NaN cap refuses
+    return `the delta revises and adds ${n} cards, over the cap of ${o.maxCards}: the spec needs splitting; escalate rather than write more cards`;
+  }
+  return undefined;
+}
+
+/**
+ * 3h: the parsed delta.json (undefined when absent) checked as a CardDelta: exactly { kept, revised, cancelled, added },
+ * roots positive integers named once across kept, revised and cancelled (G591), each revised and added card under
+ * checkCards' rules (the mod's schema, G475's first group in o.artifactDir, the validator), added deps existing roots
+ * the delta does not cancel, `after` earlier added indices, at most o.maxCards revised plus added (G592). Never throws.
+ */
+export function checkDelta(value: unknown, validate: GroupsValidate, o: { artifactDir: string; maxCards: number }):
+  { ok: true; delta: CardDelta } | { ok: false; reason: string } {
+  let why: string | undefined;
+  try {
+    why = deltaError(value, validate, o);
+  } catch {
+    why = 'the delta could not be read as { kept, revised, cancelled, added }';
+  }
+  return why === undefined ? { ok: true, delta: value as CardDelta } : { ok: false, reason: cut(why) };
 }

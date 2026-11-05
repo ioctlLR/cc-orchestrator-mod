@@ -13,6 +13,7 @@
 
 import type { AccountName, TaskId } from '../domain.ts';
 import type { TaskRow } from '../store/tasks.ts';
+import type { CardDelta } from './engine.ts';
 
 /** Exactly one of `root` and `standalone_key` (a key of its own, e.g. `unit-test-config:<project>`): the store upserts by either. */
 export interface IssueSpec { account: AccountName; kind: string; root?: TaskId; standalone_key?: string; title: string; text: string }
@@ -44,6 +45,9 @@ export interface Ports {
   /** §4 Cleanup (G46, G240): a closed or cancelled pipeline's leftovers removed; fire and forget, idempotent
    *  (startup cleanup re-runs what a crash left). */
   cleanup(root: TaskId, key?: number): void;
+  /** An effect (3h, G483): `from`'s delta.json for the spec's revision round, read and checked (checkDelta, and the
+   *  card files' copy check, `o.maxCards` the engine's policy.max_cards) before anything changes; rejects with the reason. */
+  deliverDelta(spec: TaskRow, from: TaskRow, key: number | undefined, o: { maxCards: number }): Promise<CardDelta>;
 }
 
 /** One item of a list artifact (`cards[]`, `qa-runs[]`); `deps` are 0-based indices of earlier items of the same list. */

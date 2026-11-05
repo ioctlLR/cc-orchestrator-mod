@@ -8,14 +8,18 @@ import type { Rung } from '../domain.ts';
 import { QUESTION_NODE } from '../templates/ladder.ts';
 import type { TaskRow } from '../store/tasks.ts';
 
-/** A declared list output (`cards[]`) travels as `<name>.json` in the artifact dir (G475). */
-function outputLine(out: string): string {
+/** A declared list output (`cards[]`) travels as `<name>.json` in the artifact dir (G475); in a revision round, the one
+ *  named by `delta` as delta.json (3h). */
+function outputLine(out: string, delta?: string): string {
+  if (out === delta) {
+    return `Output "${out.slice(0, -2)}": this is a revision round, so a delta over the existing cards (kept, revised, cancelled, added), written as delta.json in your artifact dir and cited whole by your fleet_handoff.`;
+  }
   return out.endsWith('[]')
     ? `Output "${out.slice(0, -2)}": a list, written as ${out.slice(0, -2)}.json in your artifact dir and cited whole by your fleet_handoff.`
     : `Output "${out}": the citation groups of your fleet_handoff (a file you write for it goes in your artifact dir, cited whole).`;
 }
 
-export function roleLines(i: { task: TaskRow; node?: NodeDef; type: AgentType; rung?: Rung }): string[] {
+export function roleLines(i: { task: TaskRow; node?: NodeDef; type: AgentType; rung?: Rung; delta?: string; sendBackTo?: string }): string[] {
   const { task, node, type, rung } = i;
   const who = `(agent type ${type.name}) of pipeline ${task.root}`;
   if (rung !== undefined) {
@@ -24,7 +28,7 @@ export function roleLines(i: { task: TaskRow; node?: NodeDef; type: AgentType; r
         'End with fleet_answer to answer it, or fleet_escalate to pass it up the ladder.'];
     }
     return [`Role: you are the ${rung} rung of the escalation ladder ${who}, deciding an escalation.`,
-      'End with fleet_verdict: accept, send-back (with the target node) or escalate to the next rung.',
+      `End with fleet_verdict: accept, send-back ${i.sendBackTo !== undefined ? `(target ${i.sendBackTo})` : '(with the target node)'} or escalate to the next rung.`,
       ...(rung === 'judge' ? ['With escalate, set user_only to skip Fable and go straight to the person.'] : [])];
   }
   if (node?.function === 'check') {
@@ -33,7 +37,7 @@ export function roleLines(i: { task: TaskRow; node?: NodeDef; type: AgentType; r
       `End with fleet_verdict: accept, send-back${targets.length > 0 ? ` (target one of: ${targets.join(', ')})` : ' (no target allowed here)'} or escalate.`];
   }
   if (node !== undefined) {
-    return [`Role: you are the ${node.function} node ${node.id} ${who}.`, ...(node.out ?? []).map(outputLine), 'End with fleet_handoff.'];
+    return [`Role: you are the ${node.function} node ${node.id} ${who}.`, ...(node.out ?? []).map((o) => outputLine(o, i.delta)), 'End with fleet_handoff.'];
   }
   return [`Role: you are node ${task.node} ${who}.`, task.fn === 'check' ? 'End with fleet_verdict.' : 'End with fleet_handoff.'];
 }

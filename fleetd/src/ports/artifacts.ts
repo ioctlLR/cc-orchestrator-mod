@@ -20,6 +20,8 @@ import type { Paths } from '../daemon/paths.ts';
 import type { ArtifactRepo } from '../store/artifacts.ts';
 import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
+import { checkDelta } from '../templates/cards.ts';
+import type { CardDelta } from '../templates/engine.ts';
 import { atomicWrite } from '../util/atomic-write.ts';
 import { log } from '../util/log.ts';
 import type { ArtifactsPort } from './fleet-ports.ts';
@@ -108,6 +110,24 @@ export class DiskArtifacts implements ArtifactsPort {
     } catch (e) {
       return e instanceof Error ? e.message : String(e);
     }
+  }
+
+  /**
+   * 3h (G483): `from`'s delta.json, read without following links, checked (checkDelta's shape, G475 first groups in
+   * from's dir, the cap; the worktree half of the validator ran at the handoff) and every revised and added card's
+   * files put through copyRefusal, all before anything changes. Rejects with the reason; deltaRefusal is planDelta's.
+   */
+  async deliverDelta(_spec: TaskRow, from: TaskRow, _key: number | undefined, o: { maxCards: number }): Promise<CardDelta> {
+    const file = artifactFile(this.paths, from.id, 'delta');
+    const read = readJsonFile(file);
+    if (!read.ok) throw new Error(`delta.json of task ${from.id} is ${read.why}`);
+    const c = checkDelta(read.value, () => ({ ok: true }), { artifactDir: artifactDir(this.paths, from.id), maxCards: o.maxCards });
+    if (!c.ok) throw new Error(`delta.json of task ${from.id}: ${c.reason}`);
+    for (const card of [...c.delta.revised.map((r) => r.card), ...c.delta.added.map((a) => a.card)]) {
+      const why = this.copyRefusal(from, card);
+      if (why !== undefined) throw new Error(`delta.json of task ${from.id}: a card's file cannot be copied: ${why}`);
+    }
+    return c.delta;
   }
 
   /**

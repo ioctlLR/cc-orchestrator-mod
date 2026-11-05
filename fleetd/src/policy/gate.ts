@@ -33,18 +33,24 @@
 // 3c (G471, G475, G527; test/policy/gate-out-artifact.test.ts): after a done fleet_handoff's citations pass, its task's
 // declared outputs are checked in the writer's artifact dir (#outArtifacts), a failure denied gate.out-artifact.
 //
+// 3h (test/templates/delta-emit.test.ts D-G1–D-G3, R-G1): in a revision round the decompose's list output is delta.json,
+// checked with checkDelta and deltaRefusal; a spec-revision's `revised` (G484, amended) must cite a file of the reviser's
+// own artifact dir, required on a scope change and checked when present on a clarification.
+//
 // The streak lives in memory per attempts row; whoever ends an attempt calls attemptEnded(attempt)
 // to drop it. The gate starts no timers (sweep is driven by the daemon) and never writes tasks.state.
 
 import { lstatSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
 import type { FleetConfig } from '../config/types.ts';
 import type { AccountName, AttemptFailure, CitationGroup, TaskId } from '../domain.ts';
 import type { AskRow, AskScope } from '../store/asks.ts';
 import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
 import { ARTIFACT_NAME, readJsonFile } from '../ports/artifacts.ts';
-import { checkCards, REASON_MAX } from '../templates/cards.ts';
+import { revisionCards } from '../templates/artifacts.ts';
+import { checkCards, checkDelta, REASON_MAX } from '../templates/cards.ts';
+import { deltaRefusal } from '../templates/delta.ts';
 import { ESCALATION_NODE } from '../templates/ladder.ts';
 import type { Clock } from '../util/clock.ts';
 import { log } from '../util/log.ts';
@@ -304,10 +310,13 @@ export class PolicyGate {
       if (typeof n !== 'object' || n === null || (n.kind !== 'scope-change' && n.kind !== 'clarification')) {
         return { allow: false, rule: 'gate.revision-notes', reason: REVISION_NOTES };
       }
+      const why = revisedError(call.input.revised, n.kind, ref.ctx.task.artifactDir);
+      if (why !== undefined) return { allow: false, rule: 'gate.citations', reason: why };
     }
     const groups = (call.input.citations ?? []) as CitationGroup[];
+    const revised = call.tool === 'fleet_verdict' && Array.isArray(call.input.revised) ? call.input.revised as CitationGroup[] : [];
     // No citation groups: nothing to look up, so no tree is written for the call.
-    const empty = Array.isArray(groups) && groups.length === 0;
+    const empty = Array.isArray(groups) && groups.length === 0 && revised.length === 0;
     const tree = empty ? NO_GROUPS_TREE : await this.#deps.tree(ref, call);
     // Aborted while the tree was written: the call is withdrawn, not decided.
     if (!empty && signal.aborted) return 'aborted';
@@ -318,6 +327,12 @@ export class PolicyGate {
       required: task.out_artifacts.length > 0,
     });
     if (!r.ok) return { allow: false, rule: 'gate.citations', reason: r.reason };
+    if (revised.length > 0) {
+      const rv = this.#deps.citations.validate(revised, {
+        tree, artifactDir: ref.ctx.task.artifactDir, headerWords: this.#deps.config().policy.citation_header_words, required: true,
+      });
+      if (!rv.ok) return { allow: false, rule: 'gate.citations', reason: `revised: ${rv.reason}` };
+    }
     if (call.tool === 'fleet_handoff' && call.input.outcome === 'done') {
       const why = this.#outArtifacts(ref, task, tree);
       if (why !== undefined) {
@@ -347,14 +362,34 @@ export class PolicyGate {
       // A Claude type is refused this write at the call (evaluate.ts readOnlyWrite); this catches a file planted another way.
       return `remove ${name}.json from your artifact dir; non-list outputs such as ${name} travel as handoff citations`;
     }
+    const round = revisionCards(this.#deps.store, task.root);
     for (const name of task.out_artifacts) {
       if (!name.endsWith('[]')) continue;
-      const file = `${name.slice(0, -2)}.json`;
-      const read = readJsonFile(join(dir, file));
-      if (!read.ok) return `${name}: ${file} in your artifact dir is ${read.why}; write it there as a JSON list, then hand off again`;
       const validate = (g: CitationGroup[]) => this.#deps.citations.validate(g, {
         tree, artifactDir: dir, headerWords: policy.citation_header_words, required: true,
       });
+      if (round !== undefined && name === round.over) {
+        const read = readJsonFile(join(dir, 'delta.json'));
+        if (!read.ok) {
+          return `${name}: delta.json in your artifact dir is ${read.why}; in this revision round write the delta there as { kept, revised, cancelled, added }, then hand off again`;
+        }
+        const c = checkDelta(read.value, validate, { artifactDir: dir, maxCards: policy.max_cards });
+        if (!c.ok) return `${name}: delta.json is not a valid delta: ${c.reason}. Fix delta.json, then hand off again`;
+        const why = deltaRefusal(c.delta, round.cards);
+        if (why !== null) return `${name}: delta.json is refused: ${why}. Fix delta.json, then hand off again`;
+        // check-cards and deliver-delta must see the same output: a list file beside the delta is refused.
+        const list = `${name.slice(0, -2)}.json`;
+        try {
+          lstatSync(join(dir, list));
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          return `${name}: ${list} in your artifact dir cannot be checked`;
+        }
+        return `remove ${list} from your artifact dir; this revision round's output is delta.json`;
+      }
+      const file = `${name.slice(0, -2)}.json`;
+      const read = readJsonFile(join(dir, file));
+      if (!read.ok) return `${name}: ${file} in your artifact dir is ${read.why}; write it there as a JSON list, then hand off again`;
       const c = checkCards(read.value, validate, { artifactDir: dir, maxCards: policy.max_cards });
       if (!c.ok) return `${name}: ${file} is not a valid card list: ${c.reason}. Fix ${file}, then hand off again`;
     }
@@ -500,4 +535,19 @@ export class PolicyGate {
       log('error', 'policy gate: engine event failed', { ev, err });
     }
   }
+}
+
+/**
+ * G484 (amended): a spec-revision's `revised` cites at least one file of the reviser's own artifact dir (the revised
+ * spec or card it wrote); required on a scope change, checked when present on a clarification. The reason, if any.
+ */
+function revisedError(revised: unknown, kind: string, artifactDir: string): string | undefined {
+  if (revised === undefined && kind === 'clarification') return undefined;
+  const own = Array.isArray(revised) && revised.some((g: unknown) => Array.isArray((g as { citations?: unknown } | null)?.citations)
+    && (g as { citations: unknown[] }).citations.some((c) => {
+      const p = (c as { path?: unknown } | null)?.path;
+      return typeof p === 'string' && isAbsolute(p) && normalize(p).startsWith(`${artifactDir}/`);
+    }));
+  return own ? undefined
+    : `revised must cite the revised ${kind === 'scope-change' ? 'spec' : 'card'} you wrote in your artifact dir (${artifactDir}), whole, by absolute path`;
 }
