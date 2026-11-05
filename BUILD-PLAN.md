@@ -23,7 +23,7 @@ Human section checked: 2026-11-04 13:26 -06:00
 | 3 | Real judges, Fable, Haiku and the Anthropic producers | after 2 | nothing new |
 | 4 | Client mod: `/fleet on`, the `fleet_*` tools, attach, digests | **built** (2026-10-23; the push's end-to-end test 2026-10-28) | nothing |
 | 6 | UI: band, pane, `/fleet` commands (approvals at the terminal live here) | after 4 | nothing new |
-| 7 | The `fleet` user's service, `fleet deploy`, GitHub tokens | after 2 | nothing new |
+| 7 | The `fleet` user's service, `fleet deploy`, GitHub tokens | **code built** 2026-11-05 (7a–7h, each test- and implementation-reviewed; the deploy integration stages this repo, installs it and starts the installed fleetd) | your checklist O7 as `fleet` (STEP-7-PLAN.md §3, exact commands) |
 | 8 | End to end for you: one spec with two cards on a scratch repo, then a real task | after 7 | nothing new |
 | 5 | Notifications and the Chat side (D-P8): the Worker and its uplink, the connector, the web app's inbox and approvals, Web Push; then the second person end to end | after 4 | D-P8's spikes and research; a Cloudflare account and Google sign-in setup (you) |
 
