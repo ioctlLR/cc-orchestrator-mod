@@ -95,7 +95,7 @@ import type { Store } from '../../src/store/store.ts';
 import type { EffectOp } from '../../src/templates/plan.ts';
 import { TemplateEngine } from '../../src/templates/engine.ts';
 import { sh } from '../helpers/git-repo.ts';
-import { CARD, FACT_SHEET, FLASH } from '../helpers/stack-config.ts';
+import { CARD, FACT_SHEET, FLASH, STACK_CONFIG } from '../helpers/stack-config.ts';
 import { seedPipeline, seedTask } from '../helpers/store.ts';
 import type { HaikuInput, HaikuResult } from '../../src/anthropic/haiku.ts';
 import { PROTOCOL } from '../../src/socket/protocol.ts';
@@ -448,6 +448,7 @@ describe('W9: Haiku digests wired (3j)', () => {
     const digests = calls.filter((c) => c.purpose === 'digest');
     assert.equal(digests.length, 1, 'one stubbed digest call');
     assert.equal(digests[0]!.account, 'owner');
+    assert.ok(digests[0]!.system.startsWith(fs.readFileSync(path.join(STACK_CONFIG, 'prompts', 'haiku.md'), 'utf8').trim()), 'the haiku prompt heads the call');
     assert.equal(wakes.length, 1);
     assert.equal(wakes[0]!.text, 'HAIKU-DIGEST-TEXT', 'the poll serves the prepared text');
     assert.deepEqual(wakes[0]!.roots, [root]);
