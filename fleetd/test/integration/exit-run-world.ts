@@ -271,16 +271,20 @@ export function assertGateCommit(w: ExitWorld, cardRoot: number, commit: string,
   assert.equal(git(w.clone, 'log', '-1', '--format=%ae', commit), 'fleetd@localhost', 'authored by fleetd (G43)');
 }
 
+/** A fresh attachment: the tests never poll, so w.attachment lapses after attachment_expiry_polls × poll_interval_ms
+ * (15 s by default), shorter than a real-engine run. The mod likewise attaches again on a 410. */
+export async function attachAgain(w: ExitWorld): Promise<string> {
+  const d = ok(await call(w.dirs.socket, 'attach', { session_id: `exit-run-${Date.now()}`, cwd: w.checkout, account: 'owner', protocol: PROTOCOL }), 'attach');
+  return d.attachment as string;
+}
+
 /** cancel the card through the socket, then every leftover of both pipelines is removed (§4 Cleanup, G46). */
 export async function cancelAndAssertClean(w: ExitWorld, cardRoot: number, specRoot: number, jobDirs: string[]): Promise<void> {
   const worktrees = [...tasksOf(w, cardRoot), ...tasksOf(w, specRoot)].map((t) => t.worktree)
     .concat(q<{ worktree: string | null }>(w, 'SELECT worktree FROM tasks WHERE id IN (?, ?)', cardRoot, specRoot).map((t) => t.worktree))
     .filter((x): x is string => x !== null);
   assert.ok(worktrees.length > 0, 'a worktree was recorded');
-  // The test never polls, so its attachment lapses after attachment_expiry_polls × poll_interval_ms (15 s by default),
-  // shorter than a real-engine run: attach again, as the mod does on a 410.
-  const re = ok(await call(w.dirs.socket, 'attach', { session_id: `exit-run-${Date.now()}`, cwd: w.checkout, account: 'owner', protocol: PROTOCOL }), 'attach');
-  ok(await call(w.dirs.socket, 'cancel', { attachment: re.attachment as string, task: cardRoot }), 'cancel');
+  ok(await call(w.dirs.socket, 'cancel', { attachment: await attachAgain(w), task: cardRoot }), 'cancel');
   const pats = [`refs/heads/fleet/${cardRoot}`, `refs/fleet/${cardRoot}/`, `refs/heads/fleet/spec/${specRoot}`, `refs/fleet/${specRoot}/`];
   await pollUntil(w.proc, 'cleanup after the cancel', () => {
     const left = [...refsOf(w.clone, ...pats), ...worktrees.filter((d) => fs.existsSync(d)), ...jobDirs.filter((d) => fs.existsSync(d))];

@@ -42,7 +42,7 @@ import { call } from '../helpers/socket-client.ts';
 import { removeTree } from '../helpers/tmp.ts';
 import { redactingFailures } from '../integration/claude-world.ts';
 import {
-  assertNoToken, attemptsOfNode, callsOf, isTool, liveAnthropicSkip, liveClaudeBin, liveRouter, NO_FABLE, printUsage, q,
+  assertNoToken, attachAgain, attemptsOfNode, callsOf, isTool, liveAnthropicSkip, liveClaudeBin, liveRouter, NO_FABLE, printUsage, q,
   ranOnEngine, startExitWorld, stopWorld, tasksOf, type ExitWorld,
 } from '../integration/exit-run-world.ts';
 
@@ -72,8 +72,16 @@ function ok(r: { status: number; json: any; text: string }, what: string): any {
   assert.equal(r.json?.ok, true, `${what}: ${r.text}`);
   return r.json.data;
 }
-const artifact = (w: ExitWorld, task: number, name: string): unknown =>
-  JSON.parse(fs.readFileSync(path.join(w.dirs.state, 'tasks', String(task), 'artifacts', `${name}.json`), 'utf8'));
+// fleetd's rule (first-turn.ts): the artifact file, else the holder's handoff citations (spec-writer.md: the spec is
+// the handoff citing spec.md).
+const artifact = (w: ExitWorld, task: number, name: string): unknown => {
+  const f = path.join(w.dirs.state, 'tasks', String(task), 'artifacts', `${name}.json`);
+  if (fs.existsSync(f)) return JSON.parse(fs.readFileSync(f, 'utf8'));
+  const h = q<{ h: string | null }>(w, 'SELECT handoff AS h FROM tasks WHERE id = ?', task)[0]?.h;
+  const cs = (h ? JSON.parse(h) as { citations?: unknown } : undefined)?.citations;
+  assert.ok(Array.isArray(cs), `task ${task}: no ${name}.json and no handoff citations: ${h}`);
+  return cs;
+};
 const paths = (groups: unknown): string[] => (groups as { citations: { path: string }[] }[]).flatMap((g) => g.citations.map((c) => c.path));
 const onOpus = (w: ExitWorld, root: number, node: string): void => {
   const a = attemptsOfNode(w, root, node);
@@ -109,7 +117,7 @@ describe('3l L2: the spec run to the spawn (FLEET_LIVE_ANTHROPIC=1)', { skip: SK
     onOpus(W, spec, 'draft');
     const draftArt = path.join(W.dirs.state, 'tasks', String(draft.id), 'artifacts') + path.sep;
     assert.ok(paths(artifact(W, draft.id, 'spec')).some((p) => p.startsWith(draftArt) && fs.existsSync(p)), 'G474: the spec cites a file of the writer\'s artifact dir');
-    ok(await call(W.dirs.socket, 'approve', { check: approve.id }), 'approve');
+    ok(await call(W.dirs.socket, 'approve', { attachment: await attachAgain(W), check: approve.id }), 'approve');
 
     // decompose → check-cards → the spawn
     const kids = await pollUntil(W.proc, 'the card pipelines', () => {
@@ -117,7 +125,7 @@ describe('3l L2: the spec run to the spawn (FLEET_LIVE_ANTHROPIC=1)', { skip: SK
       const k = q<{ root: number }>(W, 'SELECT p.root FROM pipelines p JOIN tasks t ON t.id = p.parent_task WHERE t.root = ?', spec);
       return k.length > 0 ? k.map((x) => x.root) : undefined;
     }, 20 * 60_000);
-    ok(await call(W.dirs.socket, 'cancel', { attachment: W.attachment, task: spec }), 'cancel');
+    ok(await call(W.dirs.socket, 'cancel', { attachment: await attachAgain(W), task: spec }), 'cancel');
 
     const decompose = node('decompose').at(-1)!;
     assert.equal(decompose.state, 'done');
