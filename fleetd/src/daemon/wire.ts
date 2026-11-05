@@ -51,6 +51,7 @@ import { LeasePool } from '../esa/leases.ts';
 import { stopAttempt, workersPort } from '../esa/replace.ts';
 import { ensureExchangeDir } from '../exchange/dirs.ts';
 import { buildFirstTurn } from '../exchange/first-turn.ts';
+import { gitDiffNames } from '../exchange/gate-inputs.ts';
 import { GitCommits } from '../git/commits.ts';
 import { gitEnv } from '../git/env.ts';
 import { git } from '../git/run.ts';
@@ -479,7 +480,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
         download: async (dl) => { throw new Error(`fleetd's own downloads are not wired yet (G423): ${dl.url}`); },
         failRoot: (f) => failRoot(f),
       });
-      const testRun = new TestRun({ paths: p, store, config, worktrees, runner, issues });
+      const testRun = new TestRun({ paths: p, store, config, worktrees, runner, issues, artifacts });
       const integrate = new Integrate({ paths: p, store, config, worktrees, runner, bootstrap, artifacts, issues });
       const land = new Land({ paths: p, store, config, worktrees, runner, artifacts, issues });
       merge = new Merge({
@@ -557,6 +558,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
     const ft = await buildFirstTurn({
       paths: p, store, engine, artifacts, citations: createCitationValidator(),
       current: (revs, cited) => treeAtCall({ store, snapshots, worktrees }, t.id, { revs, paths: cited }),
+      gate: { config, diffNames: (root, from, to) => gitDiffNames(worktrees.envFor(root), from, to) },   // 3g
     }, {
       task: t.id, attempt: i.attemptId, worktree: rec.worktree, exchangeDir: exch,
       ...(i.handoff !== undefined ? { handoff: { summary: i.handoff, citations: [] } } : {}),

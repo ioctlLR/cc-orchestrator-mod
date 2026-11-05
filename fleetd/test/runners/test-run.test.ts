@@ -80,7 +80,7 @@ function rig(fx: Fx, o: { output?: string; result?: Partial<RunResult>; reject?:
       return { ok: true, code: 0, report, trackedChanges: [], ...o.result };
     },
   };
-  const deps: TestRunDeps = { paths: fx.p, store: fx.store, config: o.config ?? (() => fx.cfg), worktrees: fx.wt, runner, issues: fx.issues };
+  const deps: TestRunDeps = { paths: fx.p, store: fx.store, config: o.config ?? (() => fx.cfg), worktrees: fx.wt, runner, issues: fx.issues, artifacts: fx.artifacts };
   return { tr: new TestRun(deps), specs };
 }
 
@@ -175,7 +175,7 @@ describe('pre-judge: nothing committed, nothing moved; no unit_test (T5, T6)', {
     const index = wtGit(c.rec, ['ls-files', '-s']);
     const real = new ScriptRunner({ paths: fx.p, worktrees: fx.wt, home: fx.home, bwrap: fx.bwrap });
     const n0 = fleetGit(g, fx).length;
-    const tr = new TestRun({ paths: fx.p, store: fx.store, config: () => fx.cfg, worktrees: fx.wt, runner: real, issues: fx.issues });
+    const tr = new TestRun({ paths: fx.p, store: fx.store, config: () => fx.cfg, worktrees: fx.wt, runner: real, issues: fx.issues, artifacts: fx.artifacts });
     const ev = await tr.run(c.task);
     assert.equal(ev.ok, false, JSON.stringify(ev));
     assert.match(assertReportUnder(fx, c.task.id, ev.report), /FAIL: a file says RED/);
@@ -193,7 +193,7 @@ describe('pre-judge: nothing committed, nothing moved; no unit_test (T5, T6)', {
     const c = await card(fx);
     edit(c.rec.worktree, { 'conf.txt': 'one\ntwo\nthree, fixed\n' });
     const real = new ScriptRunner({ paths: fx.p, worktrees: fx.wt, home: fx.home, bwrap: fx.bwrap });
-    const ev = await new TestRun({ paths: fx.p, store: fx.store, config: () => fx.cfg, worktrees: fx.wt, runner: real, issues: fx.issues }).run(c.task);
+    const ev = await new TestRun({ paths: fx.p, store: fx.store, config: () => fx.cfg, worktrees: fx.wt, runner: real, issues: fx.issues, artifacts: fx.artifacts }).run(c.task);
     assert.equal(ev.ok, true, JSON.stringify(ev));
   });
 

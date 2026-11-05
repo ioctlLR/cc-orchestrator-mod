@@ -11,7 +11,8 @@
 // - One 6a run on the script line (no network) in the card worktree: `/bin/sh -c <unit_test>`, report task
 //   the pre-judge task, root the card root, no lockfile excused. It runs over the worker's uncommitted
 //   edits and commits, moves and resets nothing.
-// - Green → { script, ok: true, report } (6a's log). Red (a non-zero exit, or 6a's tracked-change failure)
+// - Green → { script, ok: true, report }: 6a's log copied into the artifact dir and written as the task's
+//   `test-report` artifact, one group citing it whole (G480; test-run-green.test.ts). Red (a non-zero exit, or 6a's tracked-change failure)
 //   → { script, ok: false, report } where the report is a new file in the task's artifact dir (one-off.ts),
 //   the only place 7a's delivery copies from to the fixer: a header naming the command and why it is red
 //   (each changed tracked path, which the run's own output does not mention), then the run's output.
@@ -44,6 +45,8 @@ export interface TestRunDeps {
   worktrees: Pick<Worktrees, 'ensureCard' | 'envFor'>;
   runner: Pick<ScriptRunner, 'run'>;
   issues: Pick<Ports, 'raiseIssue'>;
+  /** G480: a green report becomes the task's `test-report` artifact, judge-card's input. */
+  artifacts: Pick<Ports, 'writeArtifact'>;
 }
 
 /** The report name of a unit-test run (6a's reports/ and the artifact-dir copy). */
@@ -108,7 +111,12 @@ export class TestRun {
     const r = await this.#d.runner.run({
       task, root, name: UNIT_TEST_REPORT, line: 'script', cwd: rec.worktree, command: ['/bin/sh', '-c', u.cmd],
     });
-    if (r.ok) return { kind: 'script', task: task.id, ok: true, report: r.report };
+    if (r.ok) {
+      // G480: copied into the artifact dir (7a delivers only from there) and cited whole as judge-card's `test-report`.
+      const report = writeOneOff(this.#d.paths, task.id, UNIT_TEST_REPORT, 'log', `pre-judge of card ${root} (task ${task.id}): merge.json unit_test \`${u.cmd}\` is green\n\n--- the run's output ---\n\n`, r.report);
+      this.#d.artifacts.writeArtifact(task, 'test-report', [{ header: 'The pre-judge unit test run, green', citations: [{ path: report }] }]);
+      return { kind: 'script', task: task.id, ok: true, report };
+    }
     const report = writeOneOff(this.#d.paths, task.id, UNIT_TEST_REPORT, 'log', redHeader(`pre-judge of card ${root} (task ${task.id})`, u.cmd, r), r.report);
     log('info', 'test-run: red', { task: task.id, root, report });
     return { kind: 'script', task: task.id, ok: false, report };

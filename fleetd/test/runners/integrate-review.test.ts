@@ -241,7 +241,7 @@ describe('integrate review 1: markers left, the winner diff, no unit_test (R4–
     const o = await integ.run(a.task);
     assert.equal(o.kind, 'failed');
     assert.equal(integrateEvent(a.task, o), null);
-    const tr = new TestRun({ paths: fx.p, store: fx.store, config: () => cfg, worktrees: fx.wt, runner: { run: async () => { throw new Error('ran'); } }, issues: fx.issues });
+    const tr = new TestRun({ paths: fx.p, store: fx.store, config: () => cfg, worktrees: fx.wt, runner: { run: async () => { throw new Error('ran'); } }, issues: fx.issues, artifacts: fx.artifacts });
     const ev = await tr.run(a.task);
     assert.equal(ev.kind, 'failed');
     assert.equal(testRunEvent(ev), null);
