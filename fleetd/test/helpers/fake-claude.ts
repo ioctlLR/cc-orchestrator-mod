@@ -50,6 +50,7 @@ export type Step =
   | { end: 'max_turns' }
   | { crash: { code?: number; signal?: NodeJS.Signals; stderr?: string } }                       // no result
   | { invalid: { tool: string; input?: Record<string, unknown>; id?: string; missing?: string }; usage?: Usage }   // the engine's input-validation refusal: no hook
+  | { unknown: { tool: string; id?: string }; usage?: Usage }   // the engine's unknown-tool refusal (3l L2): no hook
   | { sleepMs: number }
   | { stderr: string }
   | { raw: string }                                               // a raw stdout line (malformed)

@@ -636,6 +636,8 @@ export class ClaudeBackend implements AgentBackend {
         run.log('warn', 'claude: a malformed stream line', { attempt: run.spec.attemptId, line: f.line });
         return;
       case 'refusal':
+        // An unknown-tool refusal counts only for a name not on the line, so no real tool's output can pass for one.
+        if (f.reason === 'unknown-tool' && run.tools.has(f.tool)) return;
         run.refused.add(f.callId);
         capSet(run.refused);
         return;
@@ -680,9 +682,9 @@ export class ClaudeBackend implements AgentBackend {
         this.#configFault(run, 'a tool_result arrived with no hook_callback seen for its call', { callId: id, tool: e.tool, isError: e.isError });
         return;
       }
-      // The engine refused the call on its own input schema before any hook (measured on 2.1.318): the call never
-      // ran, so the hook was not lost. Logged and recorded as an `engine` row; the attempt goes on.
-      run.log('info', 'claude: the engine refused a call\'s input before the hook', { attempt: run.spec.attemptId, tool: e.tool });
+      // The engine refused the call itself before any hook (measured on 2.1.318: its input schema, or a tool name not
+      // on the line): the call never ran, so the hook was not lost. Logged and recorded as an `engine` row; the attempt goes on.
+      run.log('info', 'claude: the engine refused a call before the hook', { attempt: run.spec.attemptId, tool: e.tool, callId: id });
     }
     run.refused.delete(id);
     run.writes.delete(id);

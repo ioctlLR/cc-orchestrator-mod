@@ -252,7 +252,11 @@ export type StreamFact =
   /** added (4h review): an `is_error` tool_result whose content carries the engine's own
    *  `<tool_use_error>InputValidationError` (measured on 2.1.318: the engine refuses a call whose input fails the tool's
    *  schema before any PreToolUse hook). Comes just before that result's `event`. */
-  | { kind: 'refusal'; callId: string; reason: 'input-validation' };
+  | { kind: 'refusal'; callId: string; reason: 'input-validation' }
+  /** added (3l L2): the engine's own `<tool_use_error>Error: No such tool available: <tool>.` for a tool name not on
+   *  the line (measured on 2.1.318: Opus called an unknown tool; the debug log says `Unknown tool`, no hook fires, and
+   *  neither the call nor its result reaches the transcript). `tool` is the name the text gives. */
+  | { kind: 'refusal'; callId: string; reason: 'unknown-tool'; tool: string };
 
 export interface StreamReaderOptions {
   attemptId: number;

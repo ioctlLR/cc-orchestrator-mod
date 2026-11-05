@@ -821,6 +821,12 @@ describe('4h additions: costCumulative and refusal', () => {
     content: [{ type: 'tool_result', tool_use_id: id, content, ...(isError ? { is_error: true } : {}) }] } });
   const MARK = '<tool_use_error>InputValidationError: Read failed due to the following issue:\nThe required parameter `file_path` is missing</tool_use_error>';
 
+  it('3l L2: the engine\'s unknown-tool refusal is a refusal fact naming the tool; not without is_error', () => {
+    const UNKNOWN = '<tool_use_error>Error: No such tool available: unknown_tool. unknown_tool is not a tool you can call.</tool_use_error>';
+    const fs = feed(frames(call('u1'), res('u1', UNKNOWN, true), call('u2'), res('u2', [{ type: 'text', text: UNKNOWN }], false)));
+    assert.deepEqual(ofKind(fs, 'refusal').map((f) => ({ callId: f.callId, reason: f.reason, tool: 'tool' in f ? f.tool : undefined })), [{ callId: 'u1', reason: 'unknown-tool', tool: 'unknown_tool' }]);
+  });
+
   it('an is_error result starting with the marker (string or text block) gets a refusal fact just before its event', () => {
     const fs = feed(frames(call('t1'), res('t1', MARK, true), call('t2'), res('t2', [{ type: 'text', text: MARK }], true)));
     const refusals = ofKind(fs, 'refusal');

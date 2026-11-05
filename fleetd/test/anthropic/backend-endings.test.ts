@@ -386,6 +386,34 @@ describe('N10–N11 the launch checks (G432)', () => {
 //     resolves the stop (with G445's handoff) and the backend sends no engine event itself; a fault while a trip's
 //     stop is pending ends the launch as outage (no attempt used, down config), the only ending: the owner's ruling,
 //     2026-11-04 14:23 (the cause is fleetd's line, not the worker's behaviour).
+describe('N12b the engine\'s unknown-tool refusal (3l L2) is no lost hook only for a name not on the line', () => {
+  it('a name not on the line: an engine row, no down, the attempt goes on to its verdict', async () => {
+    r = rig();
+    const l = await launchAt(r, 'judge-tests', [scenario({ turns: [{ steps: [
+      { unknown: { tool: 'unknown_tool', id: 'toolu_unknown' } }, VERDICT,
+    ] }] })]);
+    await waitFor(() => ended(l.handle), 'the attempt to end');
+    assert.deepEqual(r.downs, [], 'no account down');
+    assert.deepEqual(outcomes(r).map((e) => e.kind), ['verdict']);
+    const rows = r.h.store.attempts.toolCalls(l.spec.attemptId).filter((x) => x.call_id === 'toolu_unknown');
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.verdict, 'engine');
+    assert.equal(rows[0]!.is_error, true);
+    tokenSweep(r);
+  });
+
+  it('a name on the line (Read): the lost-hook guard still trips (down config, no verdict)', async () => {
+    r = rig();
+    const l = await launchAt(r, 'judge-tests', [scenario({ turns: [{ steps: [
+      { unknown: { tool: 'Read', id: 'toolu_spoof' } }, VERDICT,
+    ] }] })]);
+    await waitFor(() => ended(l.handle), 'the attempt to end');
+    assert.deepEqual(r.downs.map((d) => d.why.kind), ['config']);
+    assert.ok(!outcomes(r).some((e) => e.kind === 'verdict'), 'no verdict');
+    tokenSweep(r);
+  });
+});
+
 describe('N12 the engine\'s input-validation refusal is no lost hook', () => {
   it('before an outcome: an engine row, no down, the attempt goes on to its verdict', async () => {
     r = rig();

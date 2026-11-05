@@ -47,12 +47,19 @@ const INPUT_VALIDATION = '<tool_use_error>InputValidationError';
 /** How much of a tool_result's text is searched for it. */
 const REFUSAL_SCAN = 4096;
 
-/** Whether a tool_result's content (a string, or text blocks) starts its text with the input-validation marker. */
-function refusedInput(content: unknown): boolean {
+/** The engine's own refusal of a tool name not on the line (measured on 2.1.318, 3l L2; no hook fires). */
+const UNKNOWN_TOOL = /^<tool_use_error>Error: No such tool available: ([\w-]+)\./;
+
+/** The engine's own refusal a tool_result's content (a string, or text blocks) starts its text with, if any. */
+function refusalOf(content: unknown): { reason: 'input-validation' } | { reason: 'unknown-tool'; tool: string } | undefined {
   const first = typeof content === 'string' ? content
     : Array.isArray(content) ? content.find((b): b is { type: 'text'; text: string } =>
       isObj(b) && b.type === 'text' && typeof b.text === 'string')?.text : undefined;
-  return typeof first === 'string' && first.slice(0, REFUSAL_SCAN).trimStart().startsWith(INPUT_VALIDATION);
+  if (typeof first !== 'string') return undefined;
+  const head = first.slice(0, REFUSAL_SCAN).trimStart();
+  if (head.startsWith(INPUT_VALIDATION)) return { reason: 'input-validation' };
+  const m = UNKNOWN_TOOL.exec(head);
+  return m ? { reason: 'unknown-tool', tool: m[1]! } : undefined;
 }
 
 /** The last-resort fact when even building a malformed fact failed: carries no input text. */
@@ -358,7 +365,8 @@ export class StreamReader {
       const call = this.#calls.get(callId);
       const e: Rec = { type: 'result', callId, tool: call?.tool ?? '', isError: r.is_error === true };
       if (call) e.durationMs = this.#now - call.at;
-      if (r.is_error === true && refusedInput(r.content)) out.push({ kind: 'refusal', callId, reason: 'input-validation' });
+      const refusal = r.is_error === true ? refusalOf(r.content) : undefined;
+      if (refusal !== undefined) out.push({ kind: 'refusal', callId, ...refusal });
       out.push(this.#ev(e));
     }
   }

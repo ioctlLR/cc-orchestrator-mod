@@ -36,6 +36,8 @@
 //     carry this turn's usage in model_usage_since_last_result where the engine's carry `{}`;
 //   - `lingerAfterEof` keeps the process alive after stdin EOF (until a signal), for G435's SIGTERM-after-EOF branch;
 //   - a `now` turn during a text step waits for the whole turn (only the running-tool case was measured);
+//   - an `unknown` step is the engine's own refusal of a tool name not on the line (3l L2): the same shape as
+//     `invalid`, its text `<tool_use_error>Error: No such tool available: <tool>. …`.
 //   - an `invalid` step is the engine's own input-validation refusal (measured on 2.1.318 by the 4h review: a Read
 //     with `{}` gets an is_error tool_result `<tool_use_error>InputValidationError: …</tool_use_error>` and no
 //     PreToolUse fires); the message text after the marker is a stand-in.
@@ -549,6 +551,17 @@ async function runStep(step, tools, signal) {
     assistant([block], step.usage);
     const text = `<tool_use_error>InputValidationError: ${v.tool} failed due to the following issue:\nThe required parameter \`${v.missing ?? 'file_path'}\` is missing</tool_use_error>`;
     userFrame([{ type: 'tool_result', content: text, is_error: true, tool_use_id: block.id }], { tool_use_result: `InputValidationError: ${v.tool}` });
+    return;
+  }
+  if (step.unknown !== undefined) {
+    // 3l L2 (measured on 2.1.318): a tool name not on the line is refused by the engine itself: no hook_callback,
+    // an is_error tool_result naming it
+    countRequest();
+    const v = step.unknown;
+    const block = { type: 'tool_use', id: v.id ?? `toolu_fake_${String(++toolSeq).padStart(4, '0')}`, name: v.tool, input: {}, caller: { type: 'direct' } };
+    assistant([block], step.usage);
+    const text = `<tool_use_error>Error: No such tool available: ${v.tool}. ${v.tool} is not a tool you can call.</tool_use_error>`;
+    userFrame([{ type: 'tool_result', content: text, is_error: true, tool_use_id: block.id }]);
     return;
   }
   if (step.rateLimit !== undefined) {
