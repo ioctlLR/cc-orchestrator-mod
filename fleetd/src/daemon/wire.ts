@@ -533,6 +533,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
     }, {
       task: t.id, attempt: i.attemptId, worktree: rec.worktree, exchangeDir: exch,
       ...(i.handoff !== undefined ? { handoff: { summary: i.handoff, citations: [] } } : {}),
+      ...(i.type.model !== undefined ? { role: { type: i.type } } : {}),   // 3f: Claude types only
     });
     return {
       task: t, attemptId: i.attemptId, attemptN: i.attemptN, type: i.type, account: i.account,
