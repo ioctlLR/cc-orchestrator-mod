@@ -1,11 +1,25 @@
 // Sub-item 2b, review round 2: no link followed and no file content in an error message; the template
 // validator keeps last-good on a reload; the watcher's max wait and a config dir that does not exist yet.
+// 7g (STEP-7-PLAN §3 7g, §6 G544; FLEET-USER-2026-10-19 "Hardening worth doing under any option", first
+// bullet; DESIGN §6 "the sandbox's $HOME is a tmpfs of only the declared toolchain dirs"; review-7g rulings
+// G567 and G568): an agent type's home_binds path is refused at load when it would expose a secret, with the
+// reason naming the place. After the existing normalization (a leading ~/ dropped, empty and . segments
+// ignored, .. refused), refused: .ssh .gnupg .config .claude .pi .aws .kube .docker run logins projects
+// .cache/fleet .local/share/fleet .claude.json .local/share/keyrings .vault-token .yarnrc.yml .gitconfig,
+// each with its descendants and its ancestors (.local, .cache, .local/share); exactly .cargo and exactly
+// .local/share/uv (uv's credentials store; .local/share/uv/python loads); any path whose last segment is
+// credentials, credentials.toml, .npmrc, .netrc, .git-credentials or .pypirc, whatever writable says. G567:
+// with writable: true, also the toolchain places .local/bin, .local/lib, .cargo/bin, .rustup and
+// .local/share/uv/python, each with its descendants and its ancestors; read-only they load. Every config.example agent type and every fixture still loads.
+// The one list lives in src/config/home-places.ts (homePlaceRefusal(rel, { writable })), which homeBindPath,
+// tools.ts's toolBinds, the EsaBackend's launch check and bwrap.ts's validate all import.
 
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadConfig, loadSnapshot } from '../../src/config/load.ts';
+import { parseFile } from '../../src/config/schemas.ts';
 import { watchConfig } from '../../src/config/watch.ts';
 import type { ConfigError, FleetConfig } from '../../src/config/types.ts';
 import { FakeClock } from '../helpers/clock.ts';
@@ -320,5 +334,128 @@ describe('watchConfig: a config dir that does not exist yet', () => {
     await waitFor(() => changes.length >= 2, 'a second change event');
     assert.deepEqual(changes[1]!.files, ['agents/haiku.json']);
     assert.equal(changes[1]!.cfg.agents.get('haiku')!.effort, 'low');
+  });
+});
+
+// ---- 7g: home_binds that would expose a secret (G544) ----
+
+describe('home_binds: credential places are refused at load, naming the place (G544)', () => {
+  const implementer = (): any => basicJson('agents/implementer.json');
+  const parseBinds = (binds: unknown[]): ReturnType<typeof parseFile> =>
+    parseFile('agents', JSON.stringify({ ...implementer(), home_binds: binds }));
+
+  // [path as written, the place the reason must name]
+  const REFUSED: [string, string][] = [
+    ...['.ssh', '.gnupg', '.config', '.claude', '.pi', '.aws', '.kube', '.docker', 'run', 'logins', 'projects',
+      '.cache/fleet', '.local/share/fleet'].flatMap((pl): [string, string][] => [[pl, pl], [`~/${pl}`, pl]]),
+    // descendants
+    ['.ssh/id_ed25519', '.ssh'], ['~/.ssh/config', '.ssh'], ['.config/gh', '.config'], ['~/.config/gh/hosts.yml', '.config'],
+    ['.config/fleet', '.config'], ['.claude/.credentials.json', '.claude'], ['.aws/config', '.aws'], ['.kube/config', '.kube'],
+    ['.docker/config.json', '.docker'], ['.gnupg/private-keys-v1.d', '.gnupg'], ['.pi/agent', '.pi'], ['run/fleetd.sock', 'run'],
+    ['logins/owner', 'logins'], ['projects/local', 'projects'], ['.cache/fleet/pkg', '.cache/fleet'],
+    ['.local/share/fleet/current', '.local/share/fleet'],
+    // ancestors of a place
+    ['.local', '.local'], ['~/.local', '.local'], ['.cache', '.cache'], ['.local/share', '.local/share'],
+    // exactly .cargo
+    ['.cargo', '.cargo'], ['~/.cargo', '.cargo'],
+    // a credentials file anywhere, by its last segment
+    ['.cargo/credentials.toml', 'credentials.toml'], ['~/.cargo/credentials', 'credentials'], ['.npmrc', '.npmrc'],
+    ['~/.npmrc', '.npmrc'], ['tools/.npmrc', '.npmrc'], ['.netrc', '.netrc'], ['foo/bar/.netrc', '.netrc'],
+    ['.git-credentials', '.git-credentials'], ['.pypirc', '.pypirc'], ['x/credentials', 'credentials'],
+    // normalization does not evade it
+    ['~/./.ssh', '.ssh'], ['.ssh/', '.ssh'], ['~/.ssh//', '.ssh'], ['./.ssh', '.ssh'], ['.ssh/.', '.ssh'],
+    ['.local/./share/fleet', '.local/share/fleet'], ['.//.config', '.config'], ['~//.config', '.config'], ['.cargo/', '.cargo'], ['~/.cargo/.', '.cargo'],
+    ['.npmrc/', '.npmrc'],
+    // G568
+    ['.local/share/uv', '.local/share/uv'], ['~/.local/share/uv/', '.local/share/uv'], ['.claude.json', '.claude.json'],
+    ['~/.claude.json', '.claude.json'], ['.local/share/keyrings', '.local/share/keyrings'],
+    ['.local/share/keyrings/login.keyring', '.local/share/keyrings'], ['.vault-token', '.vault-token'],
+    ['~/.vault-token', '.vault-token'], ['.yarnrc.yml', '.yarnrc.yml'], ['~/.yarnrc.yml', '.yarnrc.yml'],
+    ['.gitconfig', '.gitconfig'], ['~/.gitconfig', '.gitconfig'],
+  ];
+
+  for (const [p, place] of REFUSED) {
+    it(`refuses ${JSON.stringify(p)}, naming ${place}`, () => {
+      for (const writable of [undefined, false, true]) {
+        const r = parseBinds([{ path: p, ...(writable === undefined ? {} : { writable }) }]);
+        assert.equal(r.ok, false, `${p} writable=${writable} loaded`);
+        if (!r.ok) assert.ok(r.message.includes(place), `the reason names ${place}: ${r.message}`);
+      }
+    });
+  }
+
+  // G567: writable over a toolchain place, [path, place]; each loads read-only (control, in the same test).
+  const WRITABLE_REFUSED: [string, string][] = [
+    ['.local/bin', '.local/bin'], ['~/.local/bin', '.local/bin'], ['.local/lib', '.local/lib'],
+    ['.local/lib/node_modules', '.local/lib'], ['~/.local/lib/node_modules/npm', '.local/lib'], ['.cargo/bin', '.cargo/bin'],
+    ['~/.cargo/bin', '.cargo/bin'], ['.rustup', '.rustup'], ['~/.rustup', '.rustup'],
+    ['.local/share/uv/python', '.local/share/uv/python'], ['~/.local/share/uv/python/', '.local/share/uv/python'],
+    ['~/.rustup/toolchains', '.rustup'], ['~/.cargo/bin/x', '.cargo/bin'],
+    ['~/.local/share/uv/python/cpython-3.12', '.local/share/uv/python'], ['.local/bin/sub', '.local/bin'],
+  ];
+  for (const [p, place] of WRITABLE_REFUSED) {
+    it(`refuses ${JSON.stringify(p)} writable, naming ${place}; loads it read-only (G567)`, () => {
+      const r = parseBinds([{ path: p, writable: true }]);
+      assert.equal(r.ok, false, `${p} writable loaded`);
+      if (!r.ok) assert.ok(r.message.includes(place), `the reason names ${place}: ${r.message}`);
+      for (const ro of [{ path: p }, { path: p, writable: false }]) {
+        const c = parseBinds([ro]);
+        assert.equal(c.ok, true, c.ok ? '' : c.message);
+      }
+    });
+  }
+
+  it('writable stays allowed where nothing refuses it (G567 control)', () => {
+    for (const p of ['.cache/uv', '~/.cache/pip', '.npm', 'go/pkg']) {
+      const r = parseBinds([{ path: p, writable: true }]);
+      assert.equal(r.ok, true, `${p}: ${r.ok ? '' : r.message}`);
+    }
+  });
+
+  it('one refused bind among good ones refuses the file', () => {
+    const r = parseBinds([{ path: '.cache/uv' }, { path: '~/.cargo/bin' }, { path: '~/.ssh' }]);
+    assert.equal(r.ok, false);
+  });
+
+  // Each beside a refused one: a prefix, a sibling, or under .cargo but not .cargo itself.
+  const LOADS = ['~/.cargo/bin', '.cargo/bin', '.cargo/registry', '~/.rustup', '.rustup/toolchains', '.cache/uv', '.cache/pip',
+    '.local/bin', '.local/lib/node_modules/npm', '.local/share/uv/python', '.local/share/uv/tools', '.local/state', '.npm', 'my.npmrc',
+    '.npmrc.d/x', 'credentials.d', '.sshx', '.ssh-old', '.configs', '.cachefleet', '.local/share/fleetish', 'runs', 'project',
+    '.cargo-home', 'go/bin', '.claude.json.bak', '.gitconfig.d/x', '.local/share/keyrings-old', '.yarnrc', '.vault'];
+  for (const p of LOADS) {
+    it(`loads ${JSON.stringify(p)}`, () => {
+      const r = parseBinds([{ path: p }, { path: p.replace(/^~\//, ''), writable: false }]);
+      assert.equal(r.ok, true, r.ok ? '' : r.message);
+    });
+  }
+
+  it('at load: the type is absent, one schema error on its file names the place, nothing else breaks', () => {
+    const dir = copyBasic(tmpDir(), { agents: { implementer: { ...implementer(), home_binds: [{ path: '~/.config/gh' }] } } });
+    const cfg = loadConfig(dir, loadDeps());
+    const errs = errorsFor(cfg, 'agents/implementer.json');
+    assert.equal(errs.length, 1, JSON.stringify(cfg.errors));
+    assert.equal(errs[0]!.kind, 'schema');
+    assert.ok(errs[0]!.message.includes('.config'), errs[0]!.message);
+    assert.equal(cfg.agents.has('implementer'), false);
+    assert.equal(cfg.agents.size, 7);
+    // control: the same tree with a good bind loads the type
+    const good = copyBasic(tmpDir(), { agents: { implementer: { ...implementer(), home_binds: [{ path: '~/.cargo/bin' }] } } });
+    assert.equal(loadConfig(good, loadDeps()).agents.has('implementer'), true);
+  });
+
+  it('every config.example agent type and every fixture agent type still loads', () => {
+    const repo = join(import.meta.dirname, '..', '..', '..');
+    const dirs = [join(repo, 'config.example', 'agents'),
+      ...['config/basic', 'config/stack', 'policy'].map((d) => join(import.meta.dirname, '..', 'fixtures', d, 'agents'))];
+    let withBinds = 0;
+    for (const d of dirs) {
+      for (const f of readdirSync(d).filter((n) => n.endsWith('.json'))) {
+        const text = readFileSync(join(d, f), 'utf8');
+        if (JSON.parse(text).home_binds !== undefined) withBinds++;
+        const r = parseFile('agents', text);
+        assert.equal(r.ok, true, `${d}/${f}: ${r.ok ? '' : r.message}`);
+      }
+    }
+    assert.ok(withBinds >= 4, `control: the fixtures exercise home_binds (${withBinds})`);
   });
 });

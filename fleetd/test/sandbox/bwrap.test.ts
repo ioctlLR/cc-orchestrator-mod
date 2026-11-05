@@ -72,14 +72,16 @@ const NODE = '/usr/bin/node';
 function tree() {
   const root = fs.realpathSync(fs.mkdtempSync('/tmp/fleetd-bwrap-'));
   after(() => removeTree(root));
-  const rel = ['home/.cargo', 'home/.cache/uv', 'home/.config/fleet', 'wt/node_modules', 'wt/secret', 'proj/out', 'both', 'cfg/inner', 'run/egress'];
+  // 7g: no G544 place among the fixture's home binds (.cargo and .config would now be refused); .tools/fleet
+  // stands in for a masked dir inside a home bind.
+  const rel = ['home/.cargo/bin', 'home/.cache/uv', 'home/.tools/fleet', 'wt/node_modules', 'wt/secret', 'proj/out', 'both', 'cfg/inner', 'run/egress'];
   for (const r of rel) fs.mkdirSync(path.join(root, r), { recursive: true });
   fs.writeFileSync(path.join(root, 'wt/secret/token'), 'x');
   fs.writeFileSync(path.join(root, 'afile'), 'x');
   const p = (r: string) => path.join(root, r);
   return { root, home: p('home'), wt: p('wt'), nm: p('wt/node_modules'), secret: p('wt/secret'), proj: p('proj'),
     out: p('proj/out'), both: p('both'), cfg: p('cfg'), inner: p('cfg/inner'), run: p('run'), egress: p('run/egress'),
-    cargo: p('home/.cargo'), uv: p('home/.cache/uv'), hcfg: p('home/.config'), fleetcfg: p('home/.config/fleet'),
+    cargo: p('home/.cargo/bin'), uv: p('home/.cache/uv'), hcfg: p('home/.tools'), fleetcfg: p('home/.tools/fleet'),
     afile: p('afile'), missing: p('missing') };
 }
 
@@ -385,5 +387,33 @@ describe('netLine', () => {
     assert.ok(a.indexOf(node) < a.indexOf('--chdir'), 'bound among the mounts');
     const b = netLine({ ...spec(t), proxySocket: sock, port: 41001, node: NODE });
     assert.ok(!hasTriple(b, '--ro-bind', NODE, NODE), 'a node outside home needs no bind');
+  });
+});
+
+describe('7g, G566 defence in depth: a home bind that resolves to a G544 place', () => {
+  // The one list is src/config/home-places.ts's homePlaceRefusal (test/daemon/tools.test.ts header); validate()
+  // checks each home bind's realpath against it, as it already checks "strictly under home".
+  it('~/.cargo/bin a link to ~/.cargo beside credentials.toml: scriptLine throws naming .cargo', () => {
+    const t = tree();
+    const cargo = path.join(t.root, 'h2', '.cargo');
+    fs.mkdirSync(cargo, { recursive: true });
+    fs.writeFileSync(path.join(cargo, 'credentials.toml'), 'token = "cio_SECRET"\n');
+    fs.symlinkSync('.', path.join(cargo, 'bin'));
+    const home = path.join(t.root, 'h2');
+    const s = spec(t, { home, env: { PATH: '/usr/bin:/bin' }, homeBinds: [{ path: path.join(cargo, 'bin'), rw: false }] });
+    assert.throws(() => scriptLine(s), (e: Error) => /\.cargo(?!\/bin)/.test(e.message) && !e.message.includes('SECRET'));
+    // control: the same with a real dir is bound
+    const t2 = tree();
+    const real = path.join(t2.root, 'h2', '.cargo', 'bin');
+    fs.mkdirSync(real, { recursive: true });
+    const a = scriptLine(spec(t2, { home: path.join(t2.root, 'h2'), homeBinds: [{ path: real, rw: false }] }));
+    assert.ok(hasTriple(a, '--ro-bind', real, real));
+  });
+
+  it('a home bind straight at a G544 place throws too (~/.ssh)', () => {
+    const t = tree();
+    const ssh = path.join(t.home, '.ssh');
+    fs.mkdirSync(ssh);
+    assert.throws(() => scriptLine(spec(t, { homeBinds: [{ path: ssh, rw: false }] })), (e: Error) => e.message.includes('.ssh'));
   });
 });

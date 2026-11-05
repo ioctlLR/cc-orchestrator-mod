@@ -211,8 +211,10 @@ export interface Rig {
   dirs: { worktree: string; artifacts: string; exchange: string; gitDir: string };
 }
 
-/** `treeHash`: the backend's 7b dep (default treeHashStub's fresh hash per call, test/helpers/tree-hash.ts). */
-export function rig(o: { treeHash?: TreeHashFn } = {}): Rig {
+/** `treeHash`: the backend's 7b dep (default treeHashStub's fresh hash per call, test/helpers/tree-hash.ts).
+ * `home`: the backend's 7g dep (G566 ruling: the sandbox's $HOME its launch check resolves home_binds against;
+ * absent, the backend's own default, os.homedir()). */
+export function rig(o: { treeHash?: TreeHashFn; home?: string } = {}): Rig {
   const h = setup();
   const root = fs.realpathSync(tmpDir('fleetd-esa-backend-'));
   const dirs = {
@@ -244,6 +246,7 @@ export function rig(o: { treeHash?: TreeHashFn } = {}): Rig {
     monitor: monitor as unknown as RouterMonitor, config: () => h.cfg, paths: p, clock: h.clock,
     emit: (e: WorkerEvent) => { worker.push(structuredClone(e)); },
     ...(o.treeHash !== undefined ? { treeHash: o.treeHash } : treeHashStub()),
+    ...(o.home !== undefined ? { home: o.home } : {}),
   });
   return { h, esa, pool, gate, monitor, backend, p, worker, handled, dirs };
 }

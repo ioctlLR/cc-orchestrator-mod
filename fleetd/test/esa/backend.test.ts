@@ -71,6 +71,16 @@
 //      spilled → spilled (path, lines).
 //   E5 Events and snapshots of a job this backend did not launch are ignored (no row, no WorkerEvent).
 //
+// 7g, G566 (review-7g ruling): an agent type's home_binds reach the sandbox through delegate-spec.ts → ESA, whose
+// check is lexical while its bwrap follows links. EsaBackend gains a `home` dep (EsaBackendDeps.home?: string,
+// default os.homedir(), realpathed as #home is today) and, in launch() before esa.delegate, resolves each
+// home_bind (<home>/<path without ~/>) and checks its realpath against the one list in src/config/home-places.ts
+// (homePlaceRefusal(rel, { writable })). A refused bind rejects launch() with no delegate (zero calls), not as
+// an outage (no EsaLaunchError class 'router' or 'auth', so the loop fails the attempt 'harness', loop.ts L2),
+// the reason naming the bind and the place, and leaves nothing live. A bind whose path does not exist is checked
+// lexically. HB1 below. HB2: G567 at launch, by realpath: a writable bind whose realpath is at, under or above a
+// toolchain place (.local/bin, .local/lib, .cargo/bin, .rustup, .local/share/uv/python) is refused the same way.
+//
 // Left open: ctx.namedPaths (7a), home, diagnosticsPrefixes, realpath; what `session` is for a replacement job (5a);
 // the `lease` WorkerEvent (ESA emits no `lease` JobEvent for a caller's shared lease, dist/job.js onLeaseEvent, so
 // the pool, not the job, is its source: 8b); whether policy_check, summarized, spill_overflow emit anything (5b);
@@ -93,7 +103,10 @@ import type { AttemptHandle } from '../../src/backends/types.ts';
 import type { CitationGroup } from '../../src/domain.ts';
 import { buildDelegate, jobDirFor } from '../../src/esa/delegate-spec.ts';
 import { resultTools } from '../../src/esa/result-tools.ts';
-import { BASIC_CONFIG } from '../helpers/config-tree.ts';
+import { BASIC_CONFIG, basicJson } from '../helpers/config-tree.ts';
+import { parseFile } from '../../src/config/schemas.ts';
+import { EsaLaunchError } from '../../src/esa/backend.ts';
+import { tmpDir } from '../helpers/tmp.ts';
 import { FILE, MODEL, launchTests, plain, rig, settle, testsSpec } from './backend-rig.ts';
 import { ruleIds } from '../policy/ctx.ts';
 
@@ -523,5 +536,76 @@ describe("the backend's own denies carry rule ids (10a)", () => {
     const esa = ruleIds().filter((id) => id.startsWith('esa.')).sort();
     assert.deepEqual(esa, ['esa.citations', 'esa.internal', 'esa.stale', 'esa.withdrawn']);
     assert.deepEqual(esa.filter((id) => !fired.has(id)), []);
+  });
+});
+
+describe('home_binds resolved at launch (7g, G566)', () => {
+  function fakeHome(cargoBin: 'link' | 'dir'): string {
+    const home = path.join(fs.realpathSync(tmpDir('fleetd-esa-home-')), 'home');
+    fs.mkdirSync(path.join(home, '.cargo'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.cargo', 'credentials.toml'), 'token = "cio_SECRET"\n', { mode: 0o600 });
+    if (cargoBin === 'link') fs.symlinkSync('.', path.join(home, '.cargo', 'bin'));
+    else fs.mkdirSync(path.join(home, '.cargo', 'bin'));
+    return home;
+  }
+  const BINDS = [{ path: '~/.cargo/bin' }];
+
+  it('HB1: ~/.cargo/bin a link to ~/.cargo: launch rejects before any delegate, not an outage, naming .cargo', async () => {
+    const tw = { ...basicJson('agents/test-writer.json'), home_binds: BINDS };
+    assert.equal(parseFile('agents', JSON.stringify(tw)).ok, true, 'control: the type passes the load-time check');
+    const home = fakeHome('link');
+    assert.ok(fs.existsSync(path.join(home, '.cargo', 'bin', 'credentials.toml')), 'control: the bind would show the secret');
+    const r = rig({ home });
+    const { spec } = await testsSpec(r);
+    let err: unknown;
+    try {
+      await r.backend.launch({ ...spec, type: { ...spec.type, home_binds: BINDS } });
+    } catch (e) {
+      err = e;
+    }
+    assert.ok(err instanceof Error, 'launch rejected');
+    assert.equal(r.esa.delegated.length, 0, 'esa.delegate was never called');
+    assert.ok(!(err instanceof EsaLaunchError && (err.class === 'router' || err.class === 'auth')), 'not an outage');
+    assert.match(err.message, /\.cargo(?!\/bin)/, `names the place: ${err.message}`);
+    assert.ok(err.message.includes('.cargo/bin'), `names the bind: ${err.message}`);
+    assert.ok(!err.message.includes('SECRET'));
+    assert.deepEqual(r.backend.live(), []);
+  });
+
+  it('HB1 control: a real ~/.cargo/bin dir delegates, home_binds as declared', async () => {
+    const r = rig({ home: fakeHome('dir') });
+    const l = await launchTests(r, { type: { ...r.h.cfg.agents.get('test-writer')!, home_binds: BINDS } });
+    assert.deepEqual(l.delegated.spec.home_binds, ['~/.cargo/bin']);
+  });
+
+  it('HB2 (G567): a writable .cache/uv that links to ~/.local/bin rejects before any delegate, naming .local/bin', async () => {
+    const binds = [{ path: '.cache/uv', writable: true }];
+    const tw = { ...basicJson('agents/test-writer.json'), home_binds: binds };
+    assert.equal(parseFile('agents', JSON.stringify(tw)).ok, true, 'control: the type passes the load-time check');
+    const home = path.join(fs.realpathSync(tmpDir('fleetd-esa-home-')), 'home');
+    fs.mkdirSync(path.join(home, '.local', 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(home, '.cache'), { recursive: true });
+    fs.symlinkSync('../.local/bin', path.join(home, '.cache', 'uv'));
+    const r = rig({ home });
+    const { spec } = await testsSpec(r);
+    let err: unknown;
+    try {
+      await r.backend.launch({ ...spec, type: { ...spec.type, home_binds: binds } });
+    } catch (e) {
+      err = e;
+    }
+    assert.ok(err instanceof Error, 'launch rejected');
+    assert.equal(r.esa.delegated.length, 0, 'esa.delegate was never called');
+    assert.ok(!(err instanceof EsaLaunchError && (err.class === 'router' || err.class === 'auth')), 'not an outage');
+    assert.ok(err.message.includes('.local/bin'), `names the place: ${err.message}`);
+    assert.deepEqual(r.backend.live(), []);
+  });
+
+  it('HB2 control: a real writable .cache/uv dir delegates', async () => {
+    const home = path.join(fs.realpathSync(tmpDir('fleetd-esa-home-')), 'home');
+    fs.mkdirSync(path.join(home, '.cache', 'uv'), { recursive: true });
+    const r = rig({ home });
+    const l = await launchTests(r, { type: { ...r.h.cfg.agents.get('test-writer')!, home_binds: [{ path: '.cache/uv', writable: true }] } });
+    assert.deepEqual(l.delegated.spec.home_binds, [{ path: '.cache/uv', rw: true }]);
   });
 });
