@@ -25,7 +25,7 @@ Human section checked: 2026-11-04 13:26 -06:00
 | 6 | UI: band, pane, `/fleet` commands (approvals at the terminal live here) | after 4 | nothing new |
 | 7 | The `fleet` user's service, `fleet deploy`, GitHub tokens | after 2 | nothing new |
 | 8 | End to end for you: one spec with two cards on a scratch repo, then a real task | after 7 | nothing new |
-| 5 | Notifications and the Chat side (D-P8): the relay Worker, the connector, the web app's inbox and approvals, Web Push; then the second person end to end | after 4 | D-P8's spikes and research; a Cloudflare account and Google sign-in setup (you) |
+| 5 | Notifications and the Chat side (D-P8): the Worker and its uplink, the connector, the web app's inbox and approvals, Web Push; then the second person end to end | after 4 | D-P8's spikes and research; a Cloudflare account and Google sign-in setup (you) |
 
 ### What you need to do
 
@@ -87,5 +87,5 @@ Engine checks follow CLAUDE.md's spike rules: a trusted git root, a fresh enviro
 ### Steps 3 to 8
 
 - **Step 4** also takes the client mod's `git push fleet <base>` on `create_task` and the fast-forward after a `build` merge (§16 step 7's note). Validate with `claude plugin validate mod` and type-check with `tsc -p mod`, per CLAUDE.md.
-- **Step 5** is D-P8's (folded into DESIGN.md 2026-11-05: §9, §10, §11 channel 4, §16 step 5): first its spikes and research, then the relay Worker and Durable Object, the connector tools, the web app with approvals and uploads, Web Push, and fleetd's per-channel allowlist. Issue chats (the old 5a and 5b, N-P1, N-P4, N-P6) are retired by that ruling.
+- **Step 5** is D-P8's (folded into DESIGN.md 2026-11-05: §9, §10, §11 channel 4, §16 step 5): first its spikes and research, then the Worker, its Durable Object and the uplink, the connector tools, the web app with approvals and uploads, Web Push, and fleetd's per-channel allowlist. Issue chats (the old 5a and 5b, N-P1, N-P4, N-P6) are retired by that ruling.
 - **Step 7** re-runs, once as `fleet`, what the spikes verified as the owner about sockets, Remote Control and trust (§2b Deploy).
