@@ -3,10 +3,6 @@
   "wait_class": "patient",
   "engineer": true,
   "unix_user": "afward",
-  "config_dir": "~/logins/owner",
-  "neutral_cwd": "~/neutral/owner",
-  "chat_model": "sonnet",
-  "issue_chats": { "max_open": 4, "idle_s": 3600 },
   "anthropic": {
     "rate": { "rpm": 50, "tpm": 400000 },
     "budget": {

@@ -9,10 +9,7 @@ export interface AccountConfig {
 	wait_class: WaitClass;
 	engineer?: true;
 	unix_user?: string;
-	config_dir: string;
-	neutral_cwd: string;
-	chat_model?: string;
-	issue_chats: { max_open: number; idle_s: number };
+	google_sub?: string;   /* the OAuth subject of the person's Google sign-in (DESIGN §12, D-P8) */
 	anthropic: {
 		rate: { rpm?: number; tpm?: number };
 		budget: { windows: { span_s: number; weighted_tokens: number }[]; usd_per_day?: number };

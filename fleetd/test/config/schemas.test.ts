@@ -122,21 +122,31 @@ describe('accounts (§12, §3 Accounts)', () => {
     assert.equal(b.wait_class, 'urgent');
   });
 
-  it('unix_user, engineer, chat_model and usd_per_day are optional', () => {
+  it('unix_user, engineer, google_sub and usd_per_day are optional', () => {
     assert.equal('unix_user' in second, false);
     assert.equal('engineer' in second, false);
     const b = accepts(AccountSchema, second);
     assert.equal(b.unix_user, undefined);
     assert.equal(b.engineer, undefined);
+    assert.equal(b.google_sub, undefined);
   });
 
-  for (const key of ['names', 'wait_class', 'config_dir', 'neutral_cwd', 'issue_chats', 'anthropic']) {
+  it('google_sub, when present, is a non-empty string (D-P8)', () => {
+    accepts(AccountSchema, variant(owner, (v) => (v.google_sub = '104857600000000000001')));
+    rejects(AccountSchema, variant(owner, (v) => (v.google_sub = '')));
+    rejects(AccountSchema, variant(owner, (v) => (v.google_sub = 1)));
+  });
+
+  for (const key of ['config_dir', 'neutral_cwd', 'chat_model', 'issue_chats']) {
+    it(`rejects the retired issue-chat key ${key}, naming it (D-P8)`, () =>
+      rejectsFile('accounts', variant(owner, (v) => (v[key] = key === 'issue_chats' ? { max_open: 4, idle_s: 3600 } : 'x')), new RegExp(key)));
+  }
+
+  for (const key of ['names', 'wait_class', 'anthropic']) {
     it(`rejects a missing ${key}`, () => rejects(AccountSchema, variant(owner, (v) => delete v[key])));
   }
 
   it('rejects missing nested required fields', () => {
-    rejects(AccountSchema, variant(owner, (v) => delete v.issue_chats.max_open));
-    rejects(AccountSchema, variant(owner, (v) => delete v.issue_chats.idle_s));
     rejects(AccountSchema, variant(owner, (v) => delete v.anthropic.rate));
     rejects(AccountSchema, variant(owner, (v) => delete v.anthropic.budget.windows));
     rejects(AccountSchema, variant(owner, (v) => delete v.anthropic.budget.windows[0].span_s));
@@ -174,9 +184,7 @@ describe('accounts (§12, §3 Accounts)', () => {
     rejects(AccountSchema, variant(owner, (v) => (v.engineer = 'yes')));
   });
 
-  it('counts are non-negative integers, max_open positive', () => {
-    rejects(AccountSchema, variant(owner, (v) => (v.issue_chats.max_open = 0)));
-    rejects(AccountSchema, variant(owner, (v) => (v.issue_chats.idle_s = -1)));
+  it('counts are non-negative integers', () => {
     rejects(AccountSchema, variant(owner, (v) => (v.anthropic.pacing.base_ms = -1)));
     rejects(AccountSchema, variant(owner, (v) => (v.anthropic.budget.windows[0].weighted_tokens = 1.5)));
   });
@@ -187,7 +195,6 @@ describe('accounts (§12, §3 Accounts)', () => {
 
   it('rejects an unknown nested key', () => {
     rejects(AccountSchema, variant(owner, (v) => (v.anthropic.pacing.extra = 1)));
-    rejects(AccountSchema, variant(owner, (v) => (v.issue_chats.max = 1)));
   });
 
   it('rejects a name key: the file stem is the name', () => {

@@ -21,10 +21,7 @@ export const AccountSchema = z.strictObject({
 	wait_class: z.enum(['patient', 'urgent']),
 	engineer: z.literal(true).optional(),
 	unix_user: nonEmpty.optional(),
-	config_dir: nonEmpty,
-	neutral_cwd: nonEmpty,
-	chat_model: nonEmpty.optional(),
-	issue_chats: z.strictObject({ max_open: posInt, idle_s: nonNegInt }),
+	google_sub: nonEmpty.optional(),
 	anthropic: z.strictObject({
 		rate: z.strictObject({ rpm: nonNegInt.optional(), tpm: nonNegInt.optional() }),
 		budget: z.strictObject({
