@@ -193,6 +193,24 @@ Driver: `scripts/as-spike/drive.mjs`, the control-protocol host for one `claude 
 
 `test/live/producer-write.live.test.ts`, one real Haiku `judge-tests` attempt through ClaudeBackend with Write added to the type, `--permission-mode dontAsk`, fleetd's wire hook allowing the call. The engine wrote `<artifactDir>/probe.txt`, outside the worktree cwd: no `--add-dir` is needed on the launch line (DESIGN §11a unchanged). Each call reached the gate before its tool_result. The second half, whether the engine serialises two calls issued in one message, was inconclusive: Haiku issued the Writes and `fleet_verdict` one after another, not in one message. 3c's freeze handles both orders.
 
+## 16. Step 3's live runs, 3l (2026-11-05 14:30–16:00 -06:00, Claude Code 2.1.318)
+
+STEP-3-PLAN's "3l run plan", run in order on the owner's token. Preflight: fleetd 6020 pass / 0 fail (4 skipped), integration 56/0.
+
+| # | Test | Result | Tries | Cost (meter / cost lines) |
+|---|---|---|---|---|
+| 0 | `anthropic.live.test.ts` (step 2's Haiku checks + 3l L4) | pass | 2 | $0.0004 (L4) |
+| 1 | `exit-run-anthropic.live.test.ts` (step 2's exit run on realConfig) | pass | 1 | not printed (two Haiku calls) |
+| 2 | `exit-run-opus.live.test.ts` (L1, the step's exit) | **pass** | 3 | $0.1206 on the passing try (Opus 20 in / 2,920 out / 87,202 cache read / 5,587 cache write; Haiku digest 420 out) |
+| 3 | `spec-run.live.test.ts` (L2) | **fails: config fault at check-cards** | 4 | $0.21 on try 3 (draft 0.063, decompose 0.142, check-cards 0) |
+| 4 | `fable-rung.live.test.ts` (L3) | not yet run | — | — |
+
+Total for the session to here, failed tries included: about $1.5–1.8 API-equivalent.
+
+- **L1:** facts and judge-tests on Opus with config.example's prompts, the test writer on FakeRouter; one judge verdict, accept, no send-back. The gate commit carries only `test/sub.test.mjs` (G174/G194: no untracked files). G574: the judge made one `fleet_git_diff` `{"from":"refs/fleet/8/base"}`, `is_error` 0.
+- **Harness fixes, no prompt or fleetd change** (f3f242e, f572938, a88df16, bfbb2f6): (a) step 2's evidence check now expects 3a's `<seq>.prompt.md.gz` beside the transcript; (b) L1 and L2 read the fact sheet and the spec from the producer's handoff citations when no `<name>.json` artifact exists, as the prompts and `first-turn.ts` define them; (c) the tests never poll, so their attachment expires after `attachment_expiry_polls` × `poll_interval_ms` (3 × 5 s): `approve` and `cancel` now attach again first (`attachAgain`); (d) L2 fails at once on an `anthropic-line` issue instead of waiting out its 20-minute poll.
+- **L2's fault.** Draft (spec writer), approve and decompose (card writer: `cards.json` and two card files) pass. check-cards (judge type, Opus) made 8 tool calls: 6 Reads allowed, 2 Globs denied `read.outside` (`tasks/4/artifacts`, the card writer's artifact dir, and `tasks/5/exchange`, the parent of the judge's own exchange dir). All 8 have their `tool_calls` result filled, which `backend.ts #toolResult` does only after the lost-hook guard passes. The guard then fired on a **ninth tool_result** whose call id fleetd had seen neither in a `hook_callback` nor as a `tool_use` (`claude: a tool_result arrived with no hook_callback seen for its call; killing the process`); the transcript ends at the API request after the Glob denials, so that result is not in it. Reproduced on two tries. Hypothesis, unconfirmed: a result the engine synthesizes itself, e.g. for a tool_use cut off mid-stream. The stream frames live only in memory (`run.frames`), so the cause is not yet known. Token-free evidence (transcript, a store backup, the prompt) was kept in that session's scratchpad only.
+
 ## Design changes that follow
 
 See DESIGN.md §2, §6, §11, §11a, §13; for §6 of this file, DESIGN.md §4 (stop sequence), §5 (hold), §6 and §11a (no `--bare`, wire hook), §7 (no autocompact). For §7, DESIGN.md §9 (issue chats), §11a (their launch) and §13. For §8, DESIGN.md §13. For §9 to §12, DESIGN.md §13; the §4 Bootstrap changes §11 implies are proposed in BUILD-STATUS (G142–G146), not yet applied. For §13, DESIGN.md §13 and BUILD-STATUS G148. For §14, DESIGN.md §11a, §13 and §15 (A-P4, D-P8).
