@@ -33,6 +33,8 @@ export interface StatusRes {
   endpoint: VisibleHealth;
   /** Allowlisted peers only. */
   config_errors?: ConfigError[];
+  /** G500, only with deps.anthropicState: each Anthropic account (sorted), `down` absent while launches may go. */
+  anthropic?: { account: AccountName; down?: { kind: string; reason: string; until?: number } }[];
 }
 
 export function statusCall(deps: HandlerDeps): CallSpec<Req, StatusRes> {
@@ -58,6 +60,13 @@ export function statusCall(deps: HandlerDeps): CallSpec<Req, StatusRes> {
         queued: counts.queued,
         asks_pending: deps.store.asks.pending(account).length,
         endpoint: visibleHealth(view.health, allowlisted),
+        ...(deps.anthropicState === undefined ? {} : { anthropic: [...deps.config().accounts].filter(([, a]) => a.anthropic != null)
+          .map(([name]) => name).sort().map((a) => {
+            const s = deps.anthropicState!(a);
+            const until = s?.until;   // Infinity (no clear time) is dropped, never serialised
+            // G524: every account's chat sees every Anthropic down; reasons are fleetd-written and hold no secret (3b review).
+            return { account: a, ...(s === undefined ? {} : { down: { kind: s.kind, reason: s.reason, ...(until !== undefined && Number.isFinite(until) ? { until } : {}) } }) };
+          }) }),
         ...(allowlisted ? { config_errors: deps.config().errors.map((e) => ({ file: e.file, kind: e.kind, message: e.message })) } : {}),
       };
     },

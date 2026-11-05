@@ -37,6 +37,7 @@
 // close() waits for the tick in flight and the hold, release and stop calls it started, never for a script act: an act
 // that settles after close delivers nothing, and the next start() runs it again (G386).
 
+import { engineerOf } from '../config/engineer.ts';
 import { ClaudeLaunchError, mcpRefusal, type AnthropicDown } from '../anthropic/backend.ts';
 import { scriptedListsNode } from '../backends/scripted.ts';
 import type { AgentBackend, AttemptHandle, LaunchSpec } from '../backends/types.ts';
@@ -376,6 +377,7 @@ export class Scheduler {
     await Promise.all(d.launch.map((id) => this.#launchLocal(id, cfg)));
     this.#raiseWaits(d.waitMessages, cfg);
     for (const row of store.endpoints.openSwaps(LOCAL)) this.#fillSwap(row, now);
+    this.#resolveMcpIssues(cfg);
     await this.#launchAnthropic(work.anthropic);
     this.#startActs(work.acts);
   }
@@ -663,6 +665,22 @@ export class Scheduler {
     }
   }
 
+  /** G499: an open `anthropic-mcp:<type>` issue whose type no longer declares `mcp` (or is gone) resolves. */
+  #resolveMcpIssues(cfg: FleetConfig): void {
+    try {
+      const engineer = engineerOf(cfg);
+      if (engineer === undefined) return;
+      for (const i of this.#d.store.issues.open(engineer)) {
+        const key = i.standalone_key ?? '';
+        if (!key.startsWith('anthropic-mcp:')) continue;
+        const mcp = cfg.agents.get(key.slice('anthropic-mcp:'.length))?.mcp;
+        if (!Array.isArray(mcp) || mcp.length === 0) this.#d.store.issues.resolve(i.id);
+      }
+    } catch (err) {
+      log('error', 'scheduler: resolving anthropic-mcp issues failed', { err: errText(err) });
+    }
+  }
+
   #capCleared(account: AccountName): void {
     const engineer = engineerOf(this.#d.config());
     if (engineer === undefined) return;
@@ -938,12 +956,6 @@ export class Scheduler {
 }
 
 const capKey = (account: AccountName): string => `anthropic-cap:${account}`;
-
-/** The engineer account (who gets the hard-cap issue), if one is configured. */
-function engineerOf(cfg: FleetConfig): AccountName | undefined {
-  for (const [name, a] of cfg.accounts) if (a.engineer === true) return name;
-  return undefined;
-}
 
 function accountsOf(cfg: FleetConfig): Record<AccountName, WaitClass> {
   const out: Record<AccountName, WaitClass> = {};

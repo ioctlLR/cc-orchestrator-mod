@@ -2,6 +2,8 @@
 // LATER_CALLS. SocketServer's `calls`. The rules the handlers share are in common.ts; each
 // handler's rules are pinned in its describe block of test/socket/handlers.test.ts.
 
+import type { DownState } from '../../anthropic/down.ts';
+import type { AccountName } from '../../domain.ts';
 import type { FleetConfig } from '../../config/types.ts';
 import type { PolicyGate } from '../../policy/gate.ts';
 import type { RouterMonitor } from '../../router/monitor.ts';
@@ -32,6 +34,8 @@ export interface HandlerDeps {
   config: () => FleetConfig;
   /** --dev (G9: status shows it). */
   dev: boolean;
+  /** G500: an Anthropic account's down state; without it status has no `anthropic` key. */
+  anthropicState?: (account: AccountName) => DownState | undefined;
 }
 
 export function buildCalls(deps: HandlerDeps): CallSpec<any, any>[] {

@@ -35,7 +35,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Engine } from 'external-subagents/core';
 import { ClaudeBackend, type AnthropicDown, type SpawnFn } from '../anthropic/backend.ts';
-import { AnthropicDowns, startTokenExpiryChecks } from '../anthropic/down.ts';
+import { AnthropicDowns, startTokenExpiryChecks, type DownState } from '../anthropic/down.ts';
 import { haiku, type HaikuDeps } from '../anthropic/haiku.ts';
 import { tokenStatus } from '../anthropic/token.ts';
 import { AnthropicMeter } from '../anthropic/usage.ts';
@@ -237,6 +237,10 @@ export function wireFleetd(d: WireDeps): Fleetd {
   const anthropicDown = (account: string): string | undefined => {
     if (claudeVersion !== undefined && !claudeVersion.ok) return `Anthropic launches are refused: ${claudeVersion.reason}`;
     return downs.reason(account);
+  };
+  const anthropicState = (account: string): DownState | undefined => {
+    if (claudeVersion !== undefined && !claudeVersion.ok) return { kind: 'config', reason: anthropicDown(account) ?? '', since: clock.now() };
+    return downs.state(account);
   };
   const reportDown = (account: string, why: AnthropicDown): void => { downs.report(account, why); };
   /** A token file present but refused by 4f's file checks (link, type, owner, mode): its reason, else undefined. */
@@ -590,7 +594,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
         state: () => scheduler?.state() ?? 'running',
       };
       const calls = [
-        ...buildCalls({ engine: kicking, gate: gateCalls, monitor, keyStatus: () => readRouterKey(p.routerKey), store, config, dev: args.dev }),
+        ...buildCalls({ engine: kicking, gate: gateCalls, monitor, keyStatus: () => readRouterKey(p.routerKey), store, config, dev: args.dev, anthropicState }),
         projectAddCall({ paths: p, configDir: p.configDir, config }),
         ...parcelCalls(parcelDeps), parcelImportCall(parcelDeps),
         resultCall({ store, config, paths: p }), guideCall({ store, config }), gcCall({ store, config, cleanup }),

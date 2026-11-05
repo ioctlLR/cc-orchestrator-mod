@@ -21,6 +21,7 @@
 //    exactly-one-of bodies are checked by exactlyOne().
 // 7. A user check (G15), shared by approve { check } and deny { check }: assertPendingUserCheck.
 
+import { engineerOf } from '../../config/engineer.ts';
 import { z } from 'zod';
 
 import type { AccountName, TaskId } from '../../domain.ts';
@@ -106,11 +107,7 @@ export function peerAccount(ctx: HandlerCtx): AccountName {
 // ---------------------------------------------------------------------------------------------
 // Pipelines
 
-/** The engineer's account name (engineer: true in config), if any. */
-export function engineerOf(cfg: FleetConfig): AccountName | undefined {
-  for (const a of cfg.accounts.values()) if (a.engineer) return a.name;
-  return undefined;
-}
+export { engineerOf } from '../../config/engineer.ts';
 
 /** The task and the pipeline it belongs to (a root's is its own); 404 when either is unknown. */
 export function taskAndPipeline(store: Store, id: TaskId): { task: TaskRow; pipeline: PipelineRow } {

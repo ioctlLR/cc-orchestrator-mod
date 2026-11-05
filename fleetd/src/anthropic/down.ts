@@ -9,6 +9,7 @@
 // A restart forgets every state (a new AnthropicDowns).
 
 import type { FleetConfig } from '../config/types.ts';
+import { engineerOf } from '../config/engineer.ts';
 import type { Paths } from '../daemon/paths.ts';
 import type { AccountName } from '../domain.ts';
 import type { IssueSpec } from '../templates/ports.ts';
@@ -53,12 +54,6 @@ interface Held extends DownState {
   setAt?: number | undefined;
 }
 
-/** The engineer account (who gets these issues), if one is configured. */
-function engineerOf(cfg: FleetConfig): AccountName | undefined {
-  for (const [name, a] of cfg.accounts) if (a.engineer === true) return name;
-  return undefined;
-}
-
 const iso = (ms: number): string => new Date(ms).toISOString();
 
 export class AnthropicDowns {
@@ -77,6 +72,9 @@ export class AnthropicDowns {
     const name = `Anthropic account ${account}`;
     switch (why.kind) {
       case 'api': {
+        // G498: one step per probe round; a report while the round's wait runs does not step.
+        const h = this.#held.get(account);
+        if (h?.kind === 'api' && h.until !== undefined && now < h.until) return;
         const n = (this.#apiDowns.get(account) ?? 0) + 1;
         this.#apiDowns.set(account, n);
         const until = now + apiBackoffMs(n);
