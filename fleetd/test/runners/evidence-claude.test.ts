@@ -15,16 +15,15 @@
 //      tasks/<task>/evidence/claude/<n>/<seq>/<slug>/<uuid>.jsonl.gz, byte-identical once gunzipped; two attempts and
 //      a second session of the first are kept apart by <n>/<seq>; one manifest item per transcript, `bytes` its size.
 //   V2 nothing else of a config dir or of <workers>/<task>/<n>/ reaches evidence: a canary in .claude.json, the
-//      backup, policy limits, remote settings, the plugin store and the prompt file appears in no evidence byte and
-//      in no captured item's path.
+//      backup, policy limits, remote settings, the plugin store, a stray file at the <n> level and a link named like
+//      a prompt file appears in no evidence byte and in no captured item's path.
 //   V3 a Haiku call's dir (<workers>/haiku/<id>/, G441) is no task's: nothing of it is captured.
-//
-// Gap found here (4l, 2026-11-04): evidence.ts walks <workers>/<task>/<n>/ expecting only session dirs, but buildLine
-// writes `<seq>.prompt.md` beside each (G441), so every Claude session adds a manifest item
-// `{ source: …/<seq>.prompt.md, skipped: true, reason: "not a directory" }`. Nothing is captured from it and nothing
-// leaks, but the manifest reports a skip that is the normal layout. Proposed: evidence.ts passes over a regular file
-// named /^\d+\.prompt\.md$/ at that level silently (or captures it as claude/<n>/<seq>.prompt.md.gz, if the harness
-// review wants the prompt). This file pins today's behaviour (the three skipped items) so the fix changes it on purpose.
+//   V4 3a, G470 Gap B (STEP-3-PLAN §3 3a bullet 2; §6 G502; DESIGN §4 Cleanup "Evidence"): each session's prompt
+//      file, a regular file <workers>/<task>/<n>/<seq>.prompt.md (G441), is captured beside its session as
+//      tasks/<task>/evidence/claude/<n>/<seq>.prompt.md.gz, gzip as the transcripts, byte-identical once gunzipped,
+//      one manifest item { source, path, bytes } each, and never a skipped item. Only that name: another regular
+//      file at that level is not captured (its item, if any, is a skip), and a symlink named <seq>.prompt.md is not
+//      followed (evidence.ts's link rule). This flips 4l's pin of "not a directory" skips.
 //
 // No git: captureEvidence with `clone` undefined records the root's diff as a skipped item (pinned in cleanup.test.ts).
 
@@ -42,6 +41,7 @@ import { memoryStore, seedPipeline, seedTask } from '../helpers/store.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 
 const CANARY = 'CANARY-config-dir-must-not-reach-evidence';
+const PROMPT = 'PROMPT-the-agent-was-told-this';
 const slugOf = (cwd: string): string => cwd.replace(/[^A-Za-z0-9]/g, '-');
 
 interface Item { source: string; path?: string; bytes: number; truncated?: boolean; skipped?: boolean; reason?: string }
@@ -68,7 +68,7 @@ function walk(dir: string, rel = ''): string[] {
 function session(workers: string, task: TaskId, n: number, seq: number, o: { cwd: string; uuid: string; lines: string[] }): string {
   const base = path.join(workers, String(task), String(n));
   const cfg = path.join(base, String(seq));
-  put(path.join(base, `${seq}.prompt.md`), `You are the judge. ${CANARY}\n`);
+  put(path.join(base, `${seq}.prompt.md`), `You are the judge. ${PROMPT} ${n}/${seq}\n`);
   put(path.join(cfg, '.claude.json'), JSON.stringify({ firstStartTime: '2026-11-04T13:19:00.000Z', userID: CANARY, projects: { [o.cwd]: {} } }));
   put(path.join(cfg, 'backups', '.claude.json.backup.1793798354470'), JSON.stringify({ userID: CANARY }));
   put(path.join(cfg, 'policy-limits.json'), JSON.stringify({ restrictions: {}, note: CANARY }));
@@ -85,7 +85,7 @@ const line = (type: string, sessionId: string, text: string): string =>
   JSON.stringify({ type, sessionId, message: { role: type, content: [{ type: 'text', text }] }, uuid: `${sessionId}-${type}`, timestamp: '2026-11-04T13:19:01.000Z' });
 
 describe('captureEvidence over the real Claude config-dir layout (G431)', () => {
-  it('V1–V3: transcripts only, kept apart by attempt and session', async () => {
+  it('V1–V4: transcripts and prompt files only, kept apart by attempt and session', async () => {
     const root = fs.realpathSync(tmpDir('fleetd-ev-claude-'));
     const p = paths({ stateDir: path.join(root, 'state'), configDir: path.join(root, 'config'), socket: path.join(root, 'run', 'fleetd.sock') });
     const store = memoryStore();
@@ -109,6 +109,11 @@ describe('captureEvidence over the real Claude config-dir layout (G431)', () => 
     const haikuCfg = path.join(p.workers, 'haiku', 'call-1', 'config');
     put(path.join(haikuCfg, 'projects', slugOf('/x/cwd'), 'h.jsonl'), `${line('user', 'h', CANARY)}\n`);
     put(path.join(haikuCfg, '.claude.json'), CANARY);
+    // V2 controls at the prompt files' level: a stray file, and a link named like a prompt file to a canary outside.
+    const stray = put(path.join(p.workers, String(judge), String(n1), 'notes.md'), CANARY);
+    const outside = put(path.join(root, 'outside.md'), CANARY);
+    const link = path.join(p.workers, String(judge), String(n2), '2.prompt.md');
+    fs.symlinkSync(outside, link);
 
     const cfg = { projects: new Map() } as unknown as FleetConfig;
     await captureEvidence({ paths: p, store, config: () => cfg }, card, undefined);
@@ -119,25 +124,23 @@ describe('captureEvidence over the real Claude config-dir layout (G431)', () => 
       [t1, path.join('claude', String(n1), '1', slug, `${u1}.jsonl.gz`)],
       [t2, path.join('claude', String(n1), '2', slug, `${u2}.jsonl.gz`)],
       [t3, path.join('claude', String(n2), '1', slug, `${u3}.jsonl.gz`)],
+      [path.join(p.workers, String(judge), String(n1), '1.prompt.md'), path.join('claude', String(n1), '1.prompt.md.gz')],
+      [path.join(p.workers, String(judge), String(n1), '2.prompt.md'), path.join('claude', String(n1), '2.prompt.md.gz')],
+      [path.join(p.workers, String(judge), String(n2), '1.prompt.md'), path.join('claude', String(n2), '1.prompt.md.gz')],
     ] as const;
-    assert.deepEqual(walk(ev), [...want.map(([, rel]) => rel), 'manifest.json'].sort(), 'V1: the transcripts and the manifest, nothing else');
+    assert.deepEqual(walk(ev), [...want.map(([, rel]) => rel), 'manifest.json'].sort(), 'V1/V4: the transcripts, the prompt files and the manifest, nothing else');
     for (const [src, rel] of want) {
-      assert.deepEqual(zlib.gunzipSync(fs.readFileSync(path.join(ev, rel))), fs.readFileSync(src), `V1: ${rel} is its source`);
+      assert.deepEqual(zlib.gunzipSync(fs.readFileSync(path.join(ev, rel))), fs.readFileSync(src), `V1/V4: ${rel} is its source`);
     }
     const items = (JSON.parse(fs.readFileSync(path.join(ev, 'manifest.json'), 'utf8')) as { items: Item[] }).items;
     for (const [src, rel] of want) {
-      assert.deepEqual(items.find((i) => i.source === src), { source: src, path: rel, bytes: fs.statSync(src).size }, `V1: ${rel}'s item`);
+      assert.deepEqual(items.find((i) => i.source === src), { source: src, path: rel, bytes: fs.statSync(src).size }, `V1/V4: ${rel}'s item`);
     }
     const captured = items.filter((i) => i.skipped !== true && i.path !== undefined);
-    // GAP (found by 4l, see the header): G441's prompt files sit beside the session dirs, and evidence.ts's walk
-    // records each as a skipped item "not a directory". Pinned as it is so a fix flips this on purpose.
-    const skipped = items.filter((i) => i.skipped === true);
-    assert.deepEqual(skipped.map((i) => [path.relative(p.workers, i.source), i.reason]).sort(), [
-      [path.join(String(judge), String(n1), '1.prompt.md'), 'not a directory'],
-      [path.join(String(judge), String(n1), '2.prompt.md'), 'not a directory'],
-      [path.join(String(judge), String(n2), '1.prompt.md'), 'not a directory'],
-    ], 'the only skipped items are the prompt files (the known gap)');
-    assert.deepEqual(captured.map((i) => i.source).sort(), want.map(([src]) => src).sort(), 'V1/V2: exactly the transcripts were captured');
+    assert.deepEqual(captured.map((i) => i.source).sort(), want.map(([src]) => src).sort(), 'V1/V2/V4: exactly the transcripts and prompt files were captured');
+    const skipped = items.filter((i) => i.skipped === true).map((i) => i.source).sort();
+    assert.ok(skipped.every((src) => src === stray || src === link), `V4: no prompt file is a skip; only the controls may be: ${JSON.stringify(skipped)}`);
+    assert.ok(skipped.includes(link), 'V2: the link is recorded, not followed');
 
     // V2: no canary in any evidence byte
     for (const f of walk(ev)) {

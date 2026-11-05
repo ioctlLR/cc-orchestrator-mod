@@ -35,14 +35,32 @@
 //   B4 G460's follow-up: a canStart refusal with no `until` (a server window at the cap with no resetsAt) raises
 //      the engineer's issue standalone_key `anthropic-cap:<account>` once, not at every tick; a refusal with an
 //      `until` raises none (it clears by itself); the issue is resolved once canStart says ok again.
+//   B6 3a, G470 Gap A (STEP-3-PLAN §3 3a bullet 1; §6 G501; G54): under --dev, a task whose type has
+//      <paths.configDir>/scripted/<type name>.json listing its node (an own key of the top-level object, the file's
+//      format as src/backends/scripted.ts reads it) goes to ScriptedBackend before every token-path check: no
+//      claude.launch, canStart not asked, the account's down state not consulted; the attempts row is still
+//      { endpoint 'anthropic', model: the type's }. The file is read at the launch decision (not cached at start).
+//      (a) a file that does not list the node, or no file, leaves B1 as it was (a token → ClaudeBackend), per
+//          type and per node, so one tick can script `facts` and run the judge on a token (G501's case);
+//      (b) without --dev the file is ignored (the loop holds no ScriptedBackend then);
+//      (c) not while stopped (B1's rule for the scripted path, unchanged).
+//      (d) G511 (ruled by the orchestrator 2026-11-05): a file that is present (anything but ENOENT: unreadable,
+//          a directory, or not valid JSON) counts as listing every node, so the task goes
+//          to ScriptedBackend, whose launch rejects naming the file (attempt-failed 'harness'); a typo never
+//          silently spends tokens on a real model.
+//      This replaces B1(a)'s "under --dev a token wins over ScriptedBackend", which still holds when no file lists
+//      the node (its test is kept, and has no file).
 //
 // Proposed here (gaps): the issue key in B4 and the engineer as its recipient; B2's kind 'auth' for a refused file.
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 
 import { ClaudeLaunchError, mcpRefusal } from '../../src/anthropic/backend.ts';
 import * as loopModule from '../../src/scheduler/loop.ts';
+import { tmpDir } from '../helpers/tmp.ts';
 import { JUDGE_ONLY, closeRigs, direct, model, IMPLEMENT, pipelineOf, runningRow, setup, task, tick, typeOf, type Rig } from './loop-rig.ts';
 
 afterEach(closeRigs);
@@ -310,5 +328,113 @@ describe('B5: a type declaring MCP servers (G457, 4k implementation review)', ()
     assert.equal(issues.length, 1, 'one issue on the engineer');
     const events = r.store.db.prepare('SELECT COUNT(*) AS n FROM issue_events WHERE issue = ?').get(issues[0]!.id) as { n: number };
     assert.equal(Number(events.n), 1, 'raised once, not once per tick');
+  });
+});
+
+describe('B6: under --dev a scripted file wins over a token (3a, G470 Gap A, G501)', () => {
+  /** Points the rig's config dir at a fresh temp dir and writes scripted/<type>.json there (raw text if a string). */
+  function script(r: Rig, files: Record<string, Record<string, unknown> | string>): void {
+    const dir = tmpDir('fleetd-3a-config-');
+    r.paths.configDir = dir;   // the Scheduler holds this same object
+    fs.mkdirSync(path.join(dir, 'scripted'));
+    for (const [type, doc] of Object.entries(files)) {
+      fs.writeFileSync(path.join(dir, 'scripted', `${type}.json`), typeof doc === 'string' ? doc : JSON.stringify(doc));
+    }
+  }
+  const answer = [{ handoff: { outcome: 'done', summary: 'scripted facts' } }];
+
+  it('a file listing the node: ScriptedBackend, though the account has a token; no canStart, down not consulted', async () => {
+    const r = setup({ dev: true, scripted: true, claude: { tokens: ['owner'] } });
+    r.downs.set('owner', 'Anthropic account owner is down: unreachable');   // would hold a token launch (B1)
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    script(r, { 'fact-gatherer': { [task(r, fg).node]: answer } });
+    await tick(r);
+    assert.deepEqual(r.scripted!.specs.map((s) => s.task.id), [fg]);
+    assert.equal(r.claude!.specs.length, 0, 'no Claude launch');
+    assert.deepEqual(r.meter.calls, [], 'canStart not asked');
+    const a = runningRow(r, fg);
+    assert.deepEqual([a.endpoint, a.model], ['anthropic', 'opus']);
+  });
+
+  it('(a) per type and node: facts scripted, the judge on its token, in one tick (G501)', async () => {
+    const r = setup({ dev: true, scripted: true, claude: { tokens: ['owner'] } });
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    const judge = pipelineOf(r, JUDGE_ONLY.name);
+    script(r, { 'fact-gatherer': { [task(r, fg).node]: answer } });   // no judge.json
+    await tick(r);
+    assert.deepEqual(r.scripted!.specs.map((s) => s.task.id), [fg]);
+    assert.deepEqual(r.claude!.specs.map((s) => s.task.id), [judge]);
+    assert.deepEqual(r.meter.calls, ['owner'], 'canStart for the Claude launch only');
+  });
+
+  it('(a) a file for the type that does not list the node: the token path', async () => {
+    const r = setup({ dev: true, scripted: true, claude: { tokens: ['owner'] } });
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    script(r, { 'fact-gatherer': { [`not-${task(r, fg).node}`]: answer } });
+    await tick(r);
+    assert.deepEqual(r.claude!.specs.map((s) => s.task.id), [fg]);
+    assert.equal(r.scripted!.specs.length, 0);
+  });
+
+  it('(a) the file is read at the launch decision: written after start, it still wins', async () => {
+    const r = setup({ dev: true, scripted: true, claude: { tokens: ['owner'] } });
+    script(r, {});
+    await r.s.start();
+    await tick(r);
+    const fg = direct(r, 'fact-gatherer');
+    fs.writeFileSync(path.join(r.paths.configDir, 'scripted', 'fact-gatherer.json'), JSON.stringify({ [task(r, fg).node]: answer }));
+    await tick(r);
+    assert.deepEqual(r.scripted!.specs.map((s) => s.task.id), [fg]);
+    assert.equal(r.claude!.specs.length, 0);
+  });
+
+  it('(b) without --dev the file is ignored: the token path', async () => {
+    const r = setup({ dev: false, scripted: true, claude: { tokens: ['owner'] } });
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    script(r, { 'fact-gatherer': { [task(r, fg).node]: answer } });
+    await tick(r);
+    assert.deepEqual(r.claude!.specs.map((s) => s.task.id), [fg]);
+    assert.equal(r.scripted!.specs.length, 0);
+  });
+
+  it('(c) not while stopped; resume launches it scripted', async () => {
+    const r = setup({ dev: true, scripted: true, claude: { tokens: ['owner'] } });
+    await r.s.start();
+    r.s.stop();
+    await r.s.idle();
+    const fg = direct(r, 'fact-gatherer');
+    script(r, { 'fact-gatherer': { [task(r, fg).node]: answer } });
+    await tick(r);
+    assert.equal(task(r, fg).state, 'ready');
+    assert.equal(r.scripted!.specs.length + r.claude!.specs.length, 0);
+    r.s.resume();
+    await tick(r);
+    assert.deepEqual(r.scripted!.specs.map((s) => s.task.id), [fg]);
+  });
+
+  it('(d) G511: a file that is not JSON goes to ScriptedBackend (it fails there, naming the file), never to the token', async () => {
+    const r = setup({ dev: true, scripted: true, claude: { tokens: ['owner'] } });
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    script(r, { 'fact-gatherer': '{ "facts": [ oops' });
+    await tick(r);
+    assert.deepEqual(r.scripted!.specs.map((s) => s.task.id), [fg]);
+    assert.equal(r.claude!.specs.length, 0);
+    assert.deepEqual(r.meter.calls, []);
+  });
+
+  it('(d) G511: a scripted path that exists but cannot be read (a directory) also goes to ScriptedBackend', async () => {
+    const r = setup({ dev: true, scripted: true, claude: { tokens: ['owner'] } });
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    script(r, {});
+    fs.mkdirSync(path.join(r.paths.configDir, 'scripted', 'fact-gatherer.json'));
+    await tick(r);
+    assert.deepEqual(r.scripted!.specs.map((s) => s.task.id), [fg]);
+    assert.equal(r.claude!.specs.length, 0);
   });
 });

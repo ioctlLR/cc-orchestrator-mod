@@ -208,6 +208,7 @@ describe('ScriptedBackend (G54)', () => {
     ['no file for the type', {}, /judge\.json/],
     ['the node not listed', { 'judge.json': JSON.stringify({ 'judge-card': [{ verdict: { decision: 'accept', notes: '' } }] }) }, /judge\.json/],
     ['the list run out', { 'judge.json': JSON.stringify({ 'judge-tests': [] }) }, /judge\.json/],
+    ['not JSON (G511 relies on the name)', { 'judge.json': '{ oops' }, /judge\.json/],
   ];
   for (const [name, files, re] of bad) {
     it(`S3: ${name}: launch rejects naming the file; nothing reaches the gate or the engine`, async () => {
