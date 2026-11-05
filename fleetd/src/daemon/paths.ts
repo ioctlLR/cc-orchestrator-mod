@@ -9,6 +9,8 @@ export interface PathArgs {
   socket: string;
   /** The bare clones' root (G42); absent, `<state>/projects`. The no-flag default `~/projects` is set by parseArgs. */
   projects?: string;
+  /** 7a (G537): pi's managed install (--pi-dir); absent, Paths.piInstall is too. */
+  piDir?: string;
 }
 
 export interface Paths {
@@ -34,6 +36,8 @@ export interface Paths {
    * socket dir and the config dir, which sandboxes mask (a bind inside a mask fails closed). It is also kept apart
    * from <state>/egress, G75's refused-log dir, by that ruling (not a mask). */
   egressRun: string;
+  /** pi's managed install, ESA's pi.install_dir (G537); absent, ESA's default stands. */
+  piInstall?: string;
 }
 
 export function paths(args: PathArgs): Paths {
@@ -58,5 +62,6 @@ export function paths(args: PathArgs): Paths {
     projects: args.projects === undefined ? path.join(state, 'projects') : path.resolve(args.projects),
     gitconfig: path.join(state, 'gitconfig'),
     egressRun: path.join(state, 'proxy'),
+    ...(args.piDir === undefined ? {} : { piInstall: path.resolve(args.piDir) }),
   };
 }

@@ -52,7 +52,7 @@ export function buildEsaConfig(cfg: FleetConfig, paths: Paths): Config {
     state_dir: paths.esaState,
     profiles: cfg.esaProfiles as ConfigOverrides['profiles'],
     // ESA's default names ~/src/pi-context-nudge/...; fleetd's workers load no extension (arrays replace in the merge).
-    pi: { extra_extensions: [] },
+    pi: { extra_extensions: [], ...(paths.piInstall === undefined ? {} : { install_dir: paths.piInstall }) },
     // The config dir holds the router key and the tokens; ~/logins the account logins; the socket dir the
     // daemon socket. None may cover the state dir, the worktrees or ~/projects (§12).
     sandbox: { masked_paths: [paths.configDir, '~/logins', paths.socketDir] },

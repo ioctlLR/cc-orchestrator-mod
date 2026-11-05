@@ -1,12 +1,19 @@
 #!/bin/sh
-# git-remote-fleet: git's remote helper for `fleet::<key>` remotes (src/cli/git-remote-fleet.ts; DESIGN
-# §2b "Git through fleetd"). git runs it in the checkout, so everything is found from this file's own
-# real location, never the cwd: the helper's source beside it and tsx by absolute path.
+# git-remote-fleet: git's remote helper for `fleet::<key>` remotes (src/cli/git-remote-fleet.ts; DESIGN §2b "Git
+# through fleetd"); git runs it in the checkout. Shared shape of fleetd/bin/{fleetd,fleet,git-remote-fleet} (STEP-7-PLAN §1 "The shims";
+# G531, G553). Everything is found from this file's REAL path (a release's <rel>/bin/git-remote-fleet -> ../fleetd/bin/git-remote-fleet,
+# reached through `current` or any link), never $0's own dirs or the cwd. A release (<rel>/RELEASE.json beside the
+# real <rel>) runs dist/; anything else is a checkout and runs src/ through tsx by absolute path, even when a stale
+# dist/ is present. Always /usr/bin/node: the addon links Debian's libnode, and PATH may put another node first.
 self=$(readlink -f -- "$0") || { echo 'fatal: fleet: cannot resolve the git-remote-fleet shim' >&2; exit 128; }
 fleetd=$(dirname -- "$(dirname -- "$self")")
-for loader in "$fleetd/node_modules/tsx/dist/loader.mjs" "$fleetd/../node_modules/tsx/dist/loader.mjs"; do
+rel=$(dirname -- "$fleetd")
+if [ -f "$rel/RELEASE.json" ]; then
+  exec /usr/bin/node "$fleetd/dist/cli/git-remote-fleet.js" "$@"
+fi
+for loader in "$fleetd/node_modules/tsx/dist/loader.mjs" "$rel/node_modules/tsx/dist/loader.mjs"; do
   if [ -f "$loader" ]; then
-    exec node --import "$loader" "$fleetd/src/cli/git-remote-fleet.ts" "$@"
+    exec /usr/bin/node --import "$loader" "$fleetd/src/cli/git-remote-fleet.ts" "$@"
   fi
 done
 echo "fatal: fleet: tsx is not installed beside $fleetd" >&2

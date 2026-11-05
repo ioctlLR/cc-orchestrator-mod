@@ -4,10 +4,11 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=22.18" },
-  "bin": { "fleetd": "./src/main.ts", "fleet": "./src/cli/fleet.ts", "git-remote-fleet": "./bin/git-remote-fleet" },
+  "bin": { "fleetd": "./bin/fleetd", "fleet": "./bin/fleet", "git-remote-fleet": "./bin/git-remote-fleet" },
   "scripts": {
     "esa:build": "node ../scripts/vendor-esa.mjs",
     "native": "node-gyp rebuild --nodedir=/usr",
+    "build": "tsc -p tsconfig.build.json",
     "check": "tsc -p .",
     "test": "node --import tsx --test 'test/*.test.ts' 'test/!(integration)/**/*.test.ts'",
     "test:int": "node --import tsx --test 'test/integration/*.test.ts'",

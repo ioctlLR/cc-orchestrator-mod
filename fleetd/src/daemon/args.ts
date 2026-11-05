@@ -17,6 +17,8 @@ export interface Args {
   claudeBin?: string;
   /** 4k (G442): `--mod-dir`, default the repo's `mod/` resolved from fleetd's own path (MOD_DIR). */
   modDir?: string;
+  /** 7a (G537): `--pi-dir`, pi's managed install (ESA's pi.install_dir); absent, ESA's default stands. */
+  piDir?: string;
 }
 
 export interface ArgsError {
@@ -25,7 +27,7 @@ export interface ArgsError {
 }
 
 export const USAGE = [
-  'usage: fleetd [--state-dir <dir>] [--config-dir <dir>] [--socket <path>] [--dev] [--claude-bin <path>] [--mod-dir <dir>]',
+  'usage: fleetd [--state-dir <dir>] [--config-dir <dir>] [--socket <path>] [--dev] [--claude-bin <path>] [--mod-dir <dir>] [--pi-dir <dir>]',
   '  --state-dir <dir>   state (db, daemon lock, ESA state, ...); default ~/.cache/fleet',
   '                      (the bare clones are ~/projects, or <state-dir>/projects with --state-dir)',
   '  --config-dir <dir>  config; default ~/.config/fleet',
@@ -33,12 +35,13 @@ export const USAGE = [
   '  --dev               dev fleetd running as the owner (G9)',
   '  --claude-bin <path> the claude binary for Anthropic agents; default ~/.local/bin/claude (G442)',
   '  --mod-dir <dir>     the fleet mod loaded into Anthropic agents; default the repo\'s mod/',
+  '  --pi-dir <dir>      pi\'s managed install (ESA pi.install_dir); default ESA\'s (G537)',
 ].join('\n');
 
 /** The repo's mod/, from fleetd's own path (never the cwd): --mod-dir's default. */
 export const MOD_DIR = path.resolve(import.meta.dirname, '..', '..', '..', 'mod');
 
-const VALUE_FLAGS = ['--state-dir', '--config-dir', '--socket', '--claude-bin', '--mod-dir'] as const;
+const VALUE_FLAGS = ['--state-dir', '--config-dir', '--socket', '--claude-bin', '--mod-dir', '--pi-dir'] as const;
 type ValueFlag = typeof VALUE_FLAGS[number];
 
 function isValueFlag(s: string): s is ValueFlag {
@@ -71,5 +74,6 @@ export function parseArgs(argv: readonly string[], env: { home: string }): Args 
   const projects = stateGiven !== undefined ? path.join(stateGiven, 'projects') : path.join(env.home, 'projects');
   const claudeBin = values['--claude-bin'] ?? path.join(env.home, '.local', 'bin', 'claude');
   const modDir = values['--mod-dir'] ?? MOD_DIR;
-  return { stateDir, configDir, socket, projects, dev, claudeBin, modDir };
+  const piDir = values['--pi-dir'];
+  return { stateDir, configDir, socket, projects, dev, claudeBin, modDir, ...(piDir === undefined ? {} : { piDir }) };
 }
