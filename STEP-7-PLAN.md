@@ -415,6 +415,7 @@ Remove afterwards: `rm -rf ~/src/fleet-s5 /tmp/s5-*.trace`; the project's clone 
 sudo -H -u fleet sh -c 'GH_TOKEN=$(cat ~/.config/fleet/accounts/owner.github) GH_CONFIG_DIR=$(mktemp -d) gh api --include rate_limit' \
   | grep -i '^github-authentication-token-expiration'   # one header with the date chosen at creation (G541's premise)
 sudo journalctl _UID=114 _SYSTEMD_USER_UNIT=fleetd.service --no-pager | grep -i github  # no probe failure
+sudo -H -u fleet sh -c 'grep -rlF -- "$(cat ~/.config/fleet/accounts/owner.github)" ~/.cache/fleet/gh* 2>/dev/null; echo "exit $?"'   # exit 1, no file: gh wrote no token to its home after a real request (7f review)
 ```
 The token is in a shell variable and `gh`'s environment, never an argv. If the header is absent, G541 falls back (see there) and the owner says so.
 
