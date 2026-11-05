@@ -31,7 +31,7 @@ export function pollWakesCall(deps: BuiltinDeps): BuiltinSpec<PollWakesReq, Poll
     handler: (req, ctx) => {
       const attachment = ctx.attachment!;
       deps.store.attachments.touch(attachment.id, deps.clock.now());
-      queue ??= new WakeQueue(deps.store);
+      queue ??= new WakeQueue(deps.store, deps.wakeRenderer);
       return queue.poll(attachment, req);
     },
   };

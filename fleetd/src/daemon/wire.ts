@@ -94,12 +94,13 @@ import { TemplateEngine, type EngineEvent } from '../templates/engine.ts';
 import { landingRung } from '../templates/ladder.ts';
 import { validateTemplates } from '../templates/validate.ts';
 import { WakeQueue } from '../wakes/queue.ts';
+import { Digester } from '../wakes/digester.ts';
 import { realClock, type Clock, type TimerHandle } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import { MOD_DIR, type Args } from './args.ts';
 import { Lifecycle, type Component } from './lifecycle.ts';
 import type { Paths } from './paths.ts';
-import { fleetToolchains, fleetTools } from './tools.ts';
+import { fleetToolchains, fleetTools, toolDirs } from './tools.ts';
 
 /** The gate's sweep (aged asks → issues): how often it runs. */
 const SWEEP_MS = 10_000;
@@ -121,6 +122,9 @@ const RESTART_FILES = new Set(['endpoints.json', 'esa-profiles.json']);
 /** fleetd's own git hooks (git_stream's core.hooksPath): shipped with fleetd, outside every clone. */
 const GIT_HOOKS_DIR = path.resolve(import.meta.dirname, '..', '..', 'assets', 'git-hooks');
 
+/** 3j: the digester's tick period (W9: at most 1 s, below digest_quiet_ms). */
+const DIGEST_TICK_MS = 1_000;
+
 /** Where G75's refused-egress log goes: <state>/egress/refused.jsonl, one Refusal as JSON per line. */
 const EGRESS_LOG = 'refused.jsonl';
 
@@ -128,6 +132,8 @@ export interface WireDeps {
   args: Args; paths: Paths; clock?: Clock;
   /** 4k (tests only): spawns the Anthropic line in place of 4a's spawnSandboxed, for ClaudeBackend and Haiku. */
   claudeSpawn?: SpawnFn;
+  /** 3j (tests only): every Haiku caller (the chooser, the digester) calls this in place of haiku(). */
+  haikuCall?: typeof haiku;
 }
 
 export interface FleetdParts {
@@ -140,6 +146,8 @@ export interface FleetdParts {
   meter: AnthropicMeter; claude: ClaudeBackend; downs: AnthropicDowns; claudeVersion: ClaudeVersionCheck;
   /** 4i's haiku() deps, bound for step 3 (nothing in step 2 calls it). */
   haikuDeps: HaikuDeps;
+  /** 3j: Haiku digests prepared off the poll; poll_wakes renders with it. */
+  digester: Digester;
 }
 
 export interface Fleetd {
@@ -227,6 +235,8 @@ export function wireFleetd(d: WireDeps): Fleetd {
   let claude!: ClaudeBackend;
   let claudeVersion: ClaudeVersionCheck | undefined;
   let expiry: { stop(): void } | undefined;
+  let digester!: Digester;
+  let digestTimer: TimerHandle | undefined;
   const config = (): FleetConfig => source.current();
   const kick = (): void => { scheduler?.kick(); };
   /** The engine's handle for everything outside the scheduler: a tick follows each event. */
@@ -426,12 +436,16 @@ export function wireFleetd(d: WireDeps): Fleetd {
       // 4i's haiku(), bound for step 3 (nothing in step 2 calls it).
       parts.haikuDeps = { paths: p, config, clock, egress, meter, claudeBin, down: reportDown, ...spawn };
       // 3i: the type chooser; the head is agents/haiku.json's prompt, read at each choice (G489).
+      const call = d.haikuCall ?? haiku;
+      const systemHead = (): string =>
+        fs.readFileSync(path.resolve(p.configDir, config().agents.get('haiku')?.system_prompt_file ?? ''), 'utf8').trim();
       ports.set({
-        chooser: new HaikuChooser({
-          call: haiku, deps: parts.haikuDeps, config, store, meter, configDir: p.configDir,
-          systemHead: () => fs.readFileSync(path.resolve(p.configDir, config().agents.get('haiku')?.system_prompt_file ?? ''), 'utf8').trim(),
-        }),
+        chooser: new HaikuChooser({ call, deps: parts.haikuDeps, config, store, meter, configDir: p.configDir, systemHead }),
       });
+      // 3j: digests prepared off the poll; ticked well inside policy.haiku.digest_quiet_ms (5 s by default).
+      digester = new Digester({ store, call, deps: parts.haikuDeps, config, clock, meter, systemHead });
+      parts.digester = digester;
+      digestTimer = clock.setInterval(() => { void digester.tick(); }, DIGEST_TICK_MS);
       expiry = startTokenExpiryChecks({ paths: p, config, clock, issues, uid: fleetUid });
       // The engine's stop and answers: a cancelled or superseded task's handoff is never read, so its job stops
       // with the session-file handoff, never a model turn (as the loop's stale stop, G294).
@@ -442,15 +456,20 @@ export function wireFleetd(d: WireDeps): Fleetd {
         }),
       });
     },
-    stop: () => { expiry?.stop(); expiry = undefined; },
+    stop: () => {
+      expiry?.stop(); expiry = undefined;
+      if (digestTimer !== undefined) clock.clearInterval(digestTimer);
+      digester?.stop();
+      digestTimer = undefined;
+    },
   });
   add({
     name: 'runners',
     start: () => {
       const runner = new ScriptRunner({ paths: p, worktrees, home: os.homedir(), egress });
-      const tools = fleetTools();
+      const tools = fleetTools(os.homedir());
       const bootstrap = new Bootstrapper({
-        paths: p, store, config, clock, runner, tools, toolchains: fleetToolchains(tools), home: os.homedir(), issues,
+        paths: p, store, config, clock, runner, tools, toolchains: fleetToolchains(tools, toolDirs(os.homedir())), home: os.homedir(), issues,
         // G423: neither is built yet; a project with no ecosystems (step 2's exit) reaches neither.
         asks: { decide: async () => ({ state: 'denied', ask: 0, reason: 'bootstrap asks are not wired yet (G423)' }) },
         download: async (dl) => { throw new Error(`fleetd's own downloads are not wired yet (G423): ${dl.url}`); },
@@ -609,6 +628,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
       ];
       server = new SocketServer({
         store, config: source, clock, peerCred, fleetUid, dev: args.dev, calls,
+        wakeRenderer: (cs, k) => digester.render(cs, k),
         gitStream: { paths: p, hooksDir: GIT_HOOKS_DIR },
       });
       parts.server = server;

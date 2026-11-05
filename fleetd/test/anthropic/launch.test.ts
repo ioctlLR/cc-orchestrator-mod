@@ -56,34 +56,42 @@ import { FAKE_TOKEN, translateLine } from '../helpers/fake-claude.ts';
 import { FakeEgress } from './claude-rig.ts';
 
 interface W {
-  cfg: FleetConfig; p: Paths; egress: FakeEgress; claudeBin: string; modDir: string; home: string;
+  cfg: FleetConfig; p: Paths; egress: FakeEgress; claudeBin: string; modDir: string; home: string; root: string;
   dirs: { worktree: string; gitDir: string; common: string; artifacts: string; exchange: string };
 }
 let w: W;
 
-function world(): W {
+/** `underHome`: production's layout, everything fleetd binds under the home (state ~/.cache/fleet, clones
+ * ~/projects, the release ~/.local/share/fleet/current), as 7g's bwrap guard must allow (review-7g impl try 1). */
+function world(o: { underHome?: boolean } = {}): W {
   const cfg = loadConfig(BASIC_CONFIG, loadDeps());
   assert.deepEqual(cfg.errors, []);
   // mkdtemp, not tmpDir: tmpDir's `after` would attach to the beforeEach hook and remove the dir before the test.
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fleetd-claude-line-')));
+  const home = path.join(root, 'home');
+  fs.mkdirSync(home);
+  const base = o.underHome === true ? home : root;
+  const state = o.underHome === true ? path.join(home, '.cache', 'fleet') : path.join(root, 'state');
+  const common = o.underHome === true ? path.join(home, 'projects', 'clone') : path.join(root, 'clone');
   const dirs = {
-    worktree: path.join(root, 'wt'), common: path.join(root, 'clone'), gitDir: path.join(root, 'clone', 'worktrees', 'wt'),
-    artifacts: path.join(root, 'state', 'tasks', '7', 'artifacts'), exchange: path.join(root, 'state', 'tasks', '7', 'exchange'),
+    worktree: o.underHome === true ? path.join(state, 'worktrees', '7') : path.join(root, 'wt'), common,
+    gitDir: path.join(common, 'worktrees', 'wt'),
+    artifacts: path.join(state, 'tasks', '7', 'artifacts'), exchange: path.join(state, 'tasks', '7', 'exchange'),
   };
   for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(dirs.gitDir, 'commondir'), '../..\n');
-  const configDir = path.join(root, 'config');
-  fs.mkdirSync(configDir);
-  const p = paths({ stateDir: path.join(root, 'state'), configDir, socket: path.join(root, 'run', 'fleetd.sock') });
+  const configDir = o.underHome === true ? path.join(home, '.config', 'fleet') : path.join(root, 'config');
+  fs.mkdirSync(configDir, { recursive: true });
+  const p = paths({ stateDir: state, configDir, socket: path.join(base, 'run', 'fleetd.sock'),
+    ...(o.underHome === true ? { projects: path.join(home, 'projects') } : {}) });
   fs.mkdirSync(p.socketDir, { recursive: true });
-  const claudeBin = path.join(root, 'bin', 'claude');
-  fs.mkdirSync(path.dirname(claudeBin));
+  const release = o.underHome === true ? path.join(home, '.local', 'share', 'fleet', 'current') : root;
+  const claudeBin = path.join(release, 'bin', 'claude');
+  fs.mkdirSync(path.dirname(claudeBin), { recursive: true });
   fs.writeFileSync(claudeBin, '#!/bin/sh\n', { mode: 0o755 });
-  const modDir = path.join(root, 'mod');
+  const modDir = path.join(release, 'mod');
   fs.mkdirSync(modDir);
-  const home = path.join(root, 'home');
-  fs.mkdirSync(home);
-  return { cfg, p, egress: new FakeEgress(path.join(p.egressRun, 'egress')), claudeBin, modDir, home, dirs };
+  return { cfg, p, egress: new FakeEgress(path.join(p.egressRun, 'egress')), claudeBin, modDir, home, root, dirs };
 }
 
 const type = (name: string): AgentType => {
@@ -149,7 +157,7 @@ function tmpfsOf(argv: string[]): string[] {
 }
 
 beforeEach(() => { w = world(); });
-afterEach(() => { fs.rmSync(path.dirname(w.dirs.worktree), { recursive: true, force: true }); });
+afterEach(() => { fs.rmSync(w.root, { recursive: true, force: true }); });
 
 describe('L1 toolsFor (G434)', () => {
   const fleet = (names: string[]) => names.map((n) => `mcp__fleet__${n}`);
@@ -347,6 +355,17 @@ describe('L6 mounts (G443)', () => {
     assert.deepEqual(rw.sort(), [real(w.dirs.artifacts), real(line.configDir)].sort(), 'nothing else writable');
     const tr = translateLine(line.argv, line.payload);
     assert.equal(tr.cwd, real(w.dirs.worktree));
+  });
+
+  it("production's layout, every fleetd bind under the home (~/.cache/fleet, ~/projects, the release): the line builds (review-7g impl try 1)", async () => {
+    fs.rmSync(w.root, { recursive: true, force: true });
+    w = world({ underHome: true });
+    const line = await build(type('judge'));
+    const ro = roDests(line.argv);
+    for (const p of [w.dirs.worktree, w.dirs.gitDir, w.dirs.common, w.dirs.exchange, line.promptFile, w.claudeBin, w.modDir]) {
+      assert.ok(ro.includes(fs.realpathSync(p)), `${p} is bound read-only`);
+    }
+    assert.deepEqual(rwDests(line.argv).sort(), [fs.realpathSync(w.dirs.artifacts), fs.realpathSync(line.configDir)].sort());
   });
 
   it('the config dir and the socket dir are masked', async () => {

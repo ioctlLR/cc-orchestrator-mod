@@ -416,7 +416,7 @@ describe('W9: Haiku digests wired (3j)', () => {
     await w.d.start();
     // Imported here, not at the top, so the rest of this file runs before src/wakes/digester.ts exists.
     const { Digester } = await import('../../src/wakes/digester.ts');
-    assert.ok(part(w, 'digester' as never) instanceof Digester, 'parts.digester');
+    assert.ok(part(w, 'digester') instanceof Digester, 'parts.digester');
     const store = part(w, 'store');
 
     const a = await call(w.p.socket, 'attach', { session_id: 'wiring-3j', cwd: w.root, account: 'owner', protocol: PROTOCOL });

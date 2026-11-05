@@ -95,8 +95,11 @@ import type {
   Engine, JobError, JobEvent, JobResult, JobSnapshot, JobState, PendingQuestion, PolicyCall, PolicyVerdict,
 } from 'external-subagents/core';
 import type { AgentBackend, AttemptHandle, LaunchSpec, WorkerEvent } from '../backends/types.ts';
+import { bindRefusal, resolveBind } from '../config/home-places.ts';
 import type { FleetConfig } from '../config/types.ts';
 import type { Paths } from '../daemon/paths.ts';
+import { fleetTools, toolBinds } from '../daemon/tools.ts';
+import { within } from '../runners/bootstrap/util.ts';
 import type { AttemptFailure, CitationGroup } from '../domain.ts';
 import { DIAGNOSTICS } from '../policy/evaluate.ts';
 import type { AttemptRef, PolicyGate } from '../policy/gate.ts';
@@ -131,6 +134,8 @@ export interface EsaBackendDeps {
   emit: (e: WorkerEvent) => void;
   /** 7b: the pipeline root's worktree tree hash (main.ts: GitSnapshots.treeHash, G328). */
   treeHash: TreeHashFn;
+  /** 7g: the sandbox's $HOME, which launch() resolves home_binds against (G566); default os.homedir(). */
+  home?: string;
 }
 
 /** launch() rejected: the delegate threw. `class` is the job's error class when its failure was seen first. */
@@ -240,7 +245,7 @@ export class EsaBackend implements AgentBackend {
 
   constructor(d: EsaBackendDeps) {
     this.#d = d;
-    let home = os.homedir();
+    let home = d.home ?? os.homedir();
     try { home = defaultRealpath(home); } catch { /* the lexical path then */ }
     this.#home = home;
     this.#rec = new EventRecorder({ store: d.store });
@@ -270,6 +275,28 @@ export class EsaBackend implements AgentBackend {
       if (file !== undefined) skills[name] = fs.readFileSync(file, 'utf8');
     }
 
+    // G566, G567: ESA checks home_binds lexically and its bwrap follows links, so each is judged here by its
+    // realpath, before anything is begun; a refusal is this attempt's failure, not an outage.
+    const at = (p: string): string => path.join(this.#home, p.startsWith('~/') ? p.slice(2) : p);
+    for (const b of type.home_binds ?? []) {
+      const why = bindRefusal(this.#home, at(b.path), { writable: b.writable === true });
+      if (why !== undefined) throw new Error(`agent type ${type.name}: home bind ${b.path}: ${why}`);
+    }
+    // G567 beyond the fixed list: a writable bind may not overlap whatever fleet's toolchains bind (a package root).
+    const writable = (type.home_binds ?? []).filter((b) => b.writable === true);
+    if (writable.length > 0) {
+      let tools: string[];
+      try {
+        tools = toolBinds(this.#home, fleetTools(this.#home)).map((t) => resolveBind(t.path));
+      } catch (e) {
+        throw new Error(`agent type ${type.name}: the toolchains' binds cannot be judged: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      for (const b of writable) {
+        const r = resolveBind(at(b.path));
+        const t = tools.find((x) => within(r, x) || within(x, r));
+        if (t !== undefined) throw new Error(`agent type ${type.name}: writable home bind ${b.path} resolves to ${r}, which overlaps the toolchain bind ${t}`);
+      }
+    }
     const a = this.#attempt(spec);
     const delegate = buildDelegate({
       spec, profile, profiles: cfg.esaProfiles, lease: this.#d.leases.for(prof.model),

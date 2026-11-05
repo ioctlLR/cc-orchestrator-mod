@@ -201,8 +201,8 @@ describe('ScriptRunner.run: the line, the env, the report, the outcome', { skip:
     const extraRw = path.join(fx.root, 'cache-rw');
     fs.mkdirSync(extra);
     fs.mkdirSync(extraRw);
-    const hb = [{ path: path.join(fx.home, '.cargo'), rw: false }];
-    fs.mkdirSync(hb[0]!.path);
+    const hb = [{ path: path.join(fx.home, '.cargo', 'bin'), rw: false }];   // 7g: ~/.cargo itself is refused (G544)
+    fs.mkdirSync(hb[0]!.path, { recursive: true });
     const r = await fx.runner().run(rs(fx, s, 'echo out; echo err >&2; env > "$T/env.txt"', { env: { T: fx.root, FOO: 'bar' }, ro: [extra], rw: [extraRw], homeBinds: hb }));
     assert.equal(r.ok, true, r.reason);
     assert.equal(r.code, 0);

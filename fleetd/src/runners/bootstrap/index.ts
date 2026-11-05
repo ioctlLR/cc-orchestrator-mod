@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FleetConfig, MergeConfig } from '../../config/types.ts';
 import type { Paths } from '../../daemon/paths.ts';
+import { toolBinds } from '../../daemon/tools.ts';
 import type { AccountName, TaskId } from '../../domain.ts';
 import type { IssuesPort } from '../../ports/fleet-ports.ts';
 import type { Store } from '../../store/store.ts';
@@ -32,7 +33,6 @@ import { pip } from './pip.ts';
 import { pnpm } from './pnpm.ts';
 import { ASK_SCOPES, BOOTSTRAP_TOOL, answerer, judge } from './policy.ts';
 import { checkToolchains } from './toolchain.ts';
-import { within } from './util.ts';
 import { uv } from './uv.ts';
 
 export const ECOSYSTEMS: Readonly<Record<EcoName, Ecosystem>> = { npm, pnpm, cargo, uv, pip };
@@ -357,21 +357,26 @@ export class Bootstrapper {
     return fs.realpathSync(this.#rootRow(root).worktree!);
   }
 
-  /** PATH: the ecosystem's tools' dirs in its order, then deps.path; a tool under HOME bound read-only. */
+  /** PATH: the ecosystem's tools' dirs in its order, then deps.path; its tools under HOME bound read-only by
+   * tools.ts's toolBinds (G543), a refused bind this bootstrap's failure before any run (G564). */
   #envFor(e: Ecosystem): { path: string; homeBinds: { path: string; rw: boolean }[] } {
     const d = this.#d;
-    const home = path.resolve(d.home);
     const dirs: string[] = [];
-    const binds: string[] = [];
+    const own: Tools = {};
     for (const t of e.tools) {
       const bin = d.tools[t];
       if (bin === undefined) continue;
-      const dir = path.dirname(bin);
-      dirs.push(dir);
-      if (dir !== home && within(dir, home) && !binds.includes(dir)) binds.push(dir);
+      dirs.push(path.dirname(bin));
+      own[t] = bin;
+    }
+    let homeBinds: { path: string; rw: boolean }[];
+    try {
+      homeBinds = toolBinds(d.home, own);
+    } catch (error) {
+      throw new Stop({ reason: `bootstrap ${e.name}: ${error instanceof Error ? error.message : String(error)}` });
     }
     const entries = [...dirs, ...(d.path ?? DEFAULT_PATH).split(':')].filter((x) => x !== '');
-    return { path: [...new Set(entries)].join(':'), homeBinds: binds.map((p) => ({ path: p, rw: false })) };
+    return { path: [...new Set(entries)].join(':'), homeBinds };
   }
 
   #output(report: string): string {

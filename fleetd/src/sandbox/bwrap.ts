@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bwrapArgs } from 'external-subagents/core';
+import { bindRefusal } from '../config/home-places.ts';
 
 /** fleetd's committed copy of ESA's assets/forwarder.mjs (G38), byte-identical; bound read-only by netLine. */
 export const FORWARDER = path.resolve(import.meta.dirname, '..', '..', 'assets', 'forwarder.mjs');
@@ -41,6 +42,9 @@ export interface LineSpec {
   command: string[];
   /** The HOME made an empty tmpfs. */
   home: string;
+  /** fleetd's own roots (its state dir, clones, release): a home bind at or under one is fleetd's, not judged by
+   * home-places' list (G566); every other home bind is. */
+  own?: string[];
   /**
    * Dirs made an empty tmpfs among the mounts, before every bind inside them, so a read-only dir bound inside
    * lands on top (G143's cache layout, G220). A missing one is skipped; one that is or covers the cwd, an rw
@@ -85,6 +89,7 @@ function validate(s: LineSpec): LineSpec {
   for (const p of s.rw) absolute('rw bind', p);
   const home = path.resolve(s.home);
   const homes = [home, real(home)];
+  const own = (s.own ?? []).map((o) => { absolute('own root', o); return real(o); });
   // A ro/rw source that resolves to `/`, home or a parent of home would cover the home tmpfs (and the host).
   const source = (what: string, p: string): string => {
     const r = real(p);
@@ -99,6 +104,10 @@ function validate(s: LineSpec): LineSpec {
     if (!homes.some((h) => r !== h && within(r, h))) {
       throw new Error(`sandbox home bind ${b.path} resolves to ${r}, which is not strictly under home ${s.home}`);
     }
+    // G566: defence in depth behind toolBinds and the load-time check, against the same list.
+    if (own.some((o) => within(r, o))) return { path: r, rw: b.rw };
+    const why = bindRefusal(homes.find((h) => within(r, h))!, r, { writable: b.rw });
+    if (why !== undefined) throw new Error(`sandbox home bind ${b.path}: ${why}`);
     return { path: r, rw: b.rw };
   });
   for (const m of s.masked) {

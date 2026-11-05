@@ -16,6 +16,20 @@ export function checkAgents(agents: Map<string, Agent>, profiles: Record<string,
 			agents.delete(name);
 		}
 	}
+	// 7g: a home bind under or over a writable one (any type's, or its own) is refused: whoever can write there can
+	// plant a link between the launch check and the bind. The same path twice is the same dir, not a race.
+	const norm = (p: string): string => (p.startsWith('~/') ? p.slice(2) : p).split('/').filter((s) => s !== '' && s !== '.').join('/');
+	const writable = [...agents].flatMap(([name, a]) => (a.home_binds ?? []).filter((b) => b.writable === true).map((b) => ({ name, rel: norm(b.path) })));
+	for (const [name, a] of [...agents]) {
+		for (const b of a.home_binds ?? []) {
+			const rel = norm(b.path);
+			const w = writable.find((x) => x.rel.startsWith(`${rel}/`) || rel.startsWith(`${x.rel}/`));
+			if (w === undefined) continue;
+			err(`agents/${name}.json`, 'ref', `home bind ${b.path} is under or over ${w.name}'s writable home bind ${w.rel}`);
+			agents.delete(name);
+			break;
+		}
+	}
 	for (const [name, a] of [...agents]) {
 		const le = a.local_equivalent;
 		if (le === undefined) continue;

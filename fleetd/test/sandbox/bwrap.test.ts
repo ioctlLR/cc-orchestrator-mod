@@ -410,6 +410,21 @@ describe('7g, G566 defence in depth: a home bind that resolves to a G544 place',
     assert.ok(hasTriple(a, '--ro-bind', real, real));
   });
 
+  it("fleetd's own roots (state dir under ~/.cache/fleet) are exempt; a ~/.ssh bind still throws (review-7g impl try 1)", () => {
+    const t = tree();
+    const state = path.join(t.home, '.cache', 'fleet');
+    const wt = path.join(state, 'workers', '1', '1', '0');
+    fs.mkdirSync(wt, { recursive: true });
+    const ssh = path.join(t.home, '.ssh');
+    fs.mkdirSync(ssh);
+    assert.throws(() => scriptLine(spec(t, { homeBinds: [{ path: wt, rw: true }] })), (e: Error) => e.message.includes('.cache/fleet'),
+      'control: without own the state dir is refused');
+    const a = scriptLine(spec(t, { own: [state], homeBinds: [{ path: wt, rw: true }] }));
+    assert.ok(hasTriple(a, '--bind', wt, wt));
+    assert.throws(() => scriptLine(spec(t, { own: [state], homeBinds: [{ path: wt, rw: true }, { path: ssh, rw: false }] })),
+      (e: Error) => e.message.includes('.ssh'));
+  });
+
   it('a home bind straight at a G544 place throws too (~/.ssh)', () => {
     const t = tree();
     const ssh = path.join(t.home, '.ssh');

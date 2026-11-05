@@ -601,6 +601,55 @@ describe('home_binds resolved at launch (7g, G566)', () => {
     assert.deepEqual(r.backend.live(), []);
   });
 
+  // HB3 (7g review, item 1): a bind that does not exist yet is judged by the realpath of its nearest existing
+  // ancestor with the rest re-appended, and a dangling link by its target, so a bind ESA would create cannot land
+  // in a refused place.
+  for (const [name, lay] of [
+    ['an absent .cache/uv under a .cache that links to ~/.ssh', (home: string) => fs.symlinkSync('.ssh', path.join(home, '.cache'))],
+    ['a dangling .cache/uv link to ~/.ssh/uv', (home: string) => {
+      fs.mkdirSync(path.join(home, '.cache'));
+      fs.symlinkSync('../.ssh/uv', path.join(home, '.cache', 'uv'));
+    }],
+  ] as const) {
+    it(`HB3: ${name}: writable, launch rejects before any delegate, naming .ssh`, async () => {
+      const binds = [{ path: '.cache/uv', writable: true }];
+      const home = path.join(fs.realpathSync(tmpDir('fleetd-esa-home-')), 'home');
+      fs.mkdirSync(path.join(home, '.ssh'), { recursive: true });
+      lay(home);
+      assert.equal(fs.existsSync(path.join(home, '.cache', 'uv')), false, 'control: the bind does not exist yet');
+      const r = rig({ home });
+      const { spec } = await testsSpec(r);
+      await assert.rejects(r.backend.launch({ ...spec, type: { ...spec.type, home_binds: binds } }), (e: Error) => e.message.includes('.ssh'));
+      assert.equal(r.esa.delegated.length, 0, 'esa.delegate was never called');
+      assert.deepEqual(r.backend.live(), []);
+    });
+  }
+
+  // HB4 (review-7g impl try 1): G567 beyond the fixed list: a writable bind that overlaps what fleet's toolchains
+  // bind (here npm's package root, outside the fixed toolchain places) is refused at launch, by realpath.
+  it('HB4: a writable bind over npm\'s package root rejects before any delegate, naming the toolchain bind', async () => {
+    const home = path.join(fs.realpathSync(tmpDir('fleetd-esa-home-')), 'home');
+    const pkg = path.join(home, 'tools', 'node_modules', 'npm');
+    fs.mkdirSync(path.join(pkg, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(pkg, 'package.json'), '{}\n');
+    fs.writeFileSync(path.join(pkg, 'bin', 'npm-cli.js'), '#!/usr/bin/env node\n', { mode: 0o755 });
+    fs.mkdirSync(path.join(home, '.local', 'bin'), { recursive: true });
+    fs.symlinkSync('../../tools/node_modules/npm/bin/npm-cli.js', path.join(home, '.local', 'bin', 'npm'));
+    fs.symlinkSync('tools', path.join(home, 'cache-link'));
+    const r = rig({ home });
+    const { spec } = await testsSpec(r);
+    for (const p of ['tools', 'cache-link']) {
+      const binds = [{ path: p, writable: true }];
+      await assert.rejects(r.backend.launch({ ...spec, type: { ...spec.type, home_binds: binds } }),
+        (e: Error) => e.message.includes(pkg) && e.message.includes(p), p);
+    }
+    assert.equal(r.esa.delegated.length, 0, 'esa.delegate was never called');
+    assert.deepEqual(r.backend.live(), []);
+    // control: read-only, the same bind delegates
+    const l = await launchTests(r, { type: { ...r.h.cfg.agents.get('test-writer')!, home_binds: [{ path: 'tools' }] } });
+    assert.deepEqual(l.delegated.spec.home_binds, ['tools']);
+  });
+
   it('HB2 control: a real writable .cache/uv dir delegates', async () => {
     const home = path.join(fs.realpathSync(tmpDir('fleetd-esa-home-')), 'home');
     fs.mkdirSync(path.join(home, '.cache', 'uv'), { recursive: true });

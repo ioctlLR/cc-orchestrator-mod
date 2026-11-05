@@ -78,9 +78,9 @@ export interface PolicyConfig {
 	retention_days: number;
 	stale_days: number;
 	evidence_grace_days: number; /* 7; §4 Cleanup Evidence: read by nothing until the harness review */
-	haiku: { input_tokens: number; /* 8000 */ };
-	max_cards: number; /* 20: G475, G508; a longer cards[] list is denied at the handoff */
+	haiku: { input_tokens: number; /* 8000 */ digest_quiet_ms: number; /* 5000: G487 */ digest_max_wait_ms: number; /* 60000 */ };
 	citation_header_words: number; /* 40 */
+	max_cards: number; /* 20: G475, G508; a longer cards[] list is denied at the handoff */
 	swap_quantum_ms: number; /* 10 min */
 	yield_min_hold_ms: number; /* 120 s */
 	wait_classes: Record<WaitClass, { max_wait_ms: number }>; /* urgent 5 min, patient 30 min */

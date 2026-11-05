@@ -219,6 +219,8 @@ function binder(home: string): Binder {
 /** netLineSecret over the binds, behind the box, with fleetd's masks; the token only in the payload. */
 function secretLine(o: {
   p: Paths; home: string; cwd: string; b: Binder; env: Record<string, string>; command: string[]; box: EgressBox; token: string;
+  /** fleetd's own binds besides the state dir and the clones (the release's binary and mod), exempt from home-places. */
+  own: string[];
 }): { argv: string[]; payload: Buffer } {
   const { p, home, b } = o;
   const ns: SecretNetSpec = {
@@ -227,7 +229,7 @@ function secretLine(o: {
     // ESA's masks skip a dir an earlier tmpfs already hides (/tmp, the home); fleetd's two are made empty
     // explicitly as well, wherever they live, so a later bind can never show them.
     tmpfs: [p.configDir, p.socketDir],
-    env: o.env, command: o.command, home, proxySocket: o.box.socket, port: LINE_PROXY_PORT,
+    env: o.env, command: o.command, home, own: [p.stateDir, p.projects, ...o.own], proxySocket: o.box.socket, port: LINE_PROXY_PORT,
     secrets: { CLAUDE_CODE_OAUTH_TOKEN: o.token },
   };
   return netLineSecret(ns, SECRET_FD);
@@ -278,7 +280,7 @@ export async function buildLine(i: BuildLineInput): Promise<ClaudeLine> {
     b.bind(i.modDir, false);
     b.bind(spec.artifactDir, true);
     b.bind(configDir, true);
-    const { argv, payload } = secretLine({ p, home, cwd: spec.worktree, b, env, command, box, token: i.token });
+    const { argv, payload } = secretLine({ p, home, cwd: spec.worktree, b, env, command, box, token: i.token, own: [i.claudeBin, i.modDir] });
     return { argv, payload, configDir, promptFile, proxy: box, tools: [...i.tools] };
   } catch (e) {
     try { await box.close(); } catch { /* the box is gone either way */ }
@@ -363,7 +365,7 @@ export async function buildHaikuLine(i: BuildHaikuLineInput): Promise<HaikuLine>
     b.bind(promptFile, false);
     b.bind(i.claudeBin, false);
     b.bind(configDir, true);
-    const { argv, payload } = secretLine({ p, home, cwd, b, env, command, box, token: i.token });
+    const { argv, payload } = secretLine({ p, home, cwd, b, env, command, box, token: i.token, own: [i.claudeBin] });
     return { argv, payload, dir, configDir, promptFile, cwd, proxy: box };
   } catch (e) {
     if (created) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } }

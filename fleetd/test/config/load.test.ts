@@ -118,6 +118,7 @@ describe('loadConfig: the basic tree', () => {
       evidence_grace_days: 7, max_cards: 20, ...(basicJson('policy.json') as object),
       // item 4's keys (4f), absent from the fixture, at their defaults
       anthropic_levers: { slow: 0.8, steer: 0.9, cap: 1.0 }, anthropic_max_turns: 100, stop_turn_grace_ms: 30_000, handoff_deadline_ms: 120_000,
+      haiku: { input_tokens: 8000, digest_quiet_ms: 5000, digest_max_wait_ms: 60_000 },   // 3j's keys at their defaults
     });
     assert.deepEqual(cfg.esaProfiles, basicJson('esa-profiles.json'));
   });

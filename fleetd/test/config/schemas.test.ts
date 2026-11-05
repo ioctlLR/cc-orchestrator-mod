@@ -90,7 +90,7 @@ const POLICY_DEFAULTS: PolicyConfig = {
   retention_days: 30,
   stale_days: 14,
   evidence_grace_days: 7,
-  haiku: { input_tokens: 8000 },
+  haiku: { input_tokens: 8000, digest_quiet_ms: 5000, digest_max_wait_ms: 60_000 },   // 3j
   citation_header_words: 40,
   max_cards: 20,   // 3c
   swap_quantum_ms: 10 * MIN,
@@ -331,7 +331,7 @@ describe('agents (§12, §6)', () => {
   });
 
   it('home_binds paths are relative to home or ~/..., never absolute or escaping', () => {
-    accepts(AgentTypeSchema, variant(implementer, (v) => (v.home_binds = [{ path: '.cache/uv' }, { path: '~/.rustup', writable: true }])));
+    accepts(AgentTypeSchema, variant(implementer, (v) => (v.home_binds = [{ path: '.cache/uv', writable: true }, { path: '~/.rustup' }])));   // 7g G567: a writable ~/.rustup is refused (hardening.test.ts)
     for (const bad of ['/home/afward/.ssh', '/etc', '../other', '~/../other', 'a/../../b', '', '~',
       '~/', '.', './', '~/.', '~//', './.']) {
       rejects(AgentTypeSchema, variant(implementer, (v) => (v.home_binds = [{ path: bad }])));
@@ -404,7 +404,8 @@ describe('policy (§12, §4 Escalation, §5, §4a, G6, G30)', () => {
     const filled = { ...ITEM4_POLICY_DEFAULTS(), max_cards: 20 };   // defaults the schema fills in (item 4; 3c's max_cards)
     const later = Object.keys(filled);
     assert.deepEqual(Object.keys(given).sort(), Object.keys(POLICY_DEFAULTS).filter((k) => !later.includes(k)).sort());
-    assert.deepEqual(accepts(PolicySchema, given), { ...given, ...filled });
+    const haiku = { ...(given.haiku as object), digest_quiet_ms: 5000, digest_max_wait_ms: 60_000 };   // 3j's keys
+    assert.deepEqual(accepts(PolicySchema, given), { ...given, ...filled, haiku });
   });
 
   it('executable_config is loaded as given, order kept, not merged with the default', () => {
@@ -465,6 +466,11 @@ describe('policy (§12, §4 Escalation, §5, §4a, G6, G30)', () => {
     rejectsFile('policy', { ask_timeout_ms: 1000 }, /ask_timeout_ms/); // §6: there are no ask timeouts
     rejects(PolicySchema, { defaults: { timeout_ms: 1 } });
     rejects(PolicySchema, { haiku: { model: 'haiku' } });
+    // 3j: the digester ticks every 1 s, so the quiet time is at least that, and the max wait is above it
+    rejects(PolicySchema, { haiku: { digest_quiet_ms: 999 } });
+    rejects(PolicySchema, { haiku: { digest_quiet_ms: 5000, digest_max_wait_ms: 5000 } });
+    rejects(PolicySchema, { haiku: { digest_max_wait_ms: 4000 } });   // below the default quiet time
+    accepts(PolicySchema, { haiku: { digest_quiet_ms: 1000, digest_max_wait_ms: 1001 } });
   });
 });
 

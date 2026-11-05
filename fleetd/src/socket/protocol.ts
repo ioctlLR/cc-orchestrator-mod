@@ -9,6 +9,7 @@ import type { ConfigSource, ResolvedAccount } from '../config/types.ts';
 import type { AttachmentRow } from '../store/attachments.ts';
 import type { Store } from '../store/store.ts';
 import type { Clock } from '../util/clock.ts';
+import type { Renderer } from '../wakes/queue.ts';
 import type { PeerCred } from './peer.ts';
 
 // Type-only: protocol.ts never loads the native addon.
@@ -106,6 +107,8 @@ export function hasGitRights(account: ResolvedAccount | undefined): boolean {
 /** What the built-in calls (attach, detach, poll_wakes) are made from. */
 export interface BuiltinDeps {
   store: Store; config: ConfigSource; clock: Clock; fleetUid: number; dev: boolean;
+  /** 3j: poll_wakes' renderer (wire.ts: the Digester's); absent, the plain one. */
+  wakeRenderer?: Renderer;
 }
 
 /** A call the server registers itself (handlers/): a CallSpec plus where it sits in the check order. */

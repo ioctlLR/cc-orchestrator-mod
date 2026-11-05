@@ -7,7 +7,7 @@
 import type { Store } from '../store/store.ts';
 import type { AttachmentRow } from '../store/attachments.ts';
 import { WakeRepo, type DigestChange, type FfOutcome, type NewFfRequest, type WakeRow } from '../store/wakes.ts';
-import type { ProjectKey, TaskId } from '../domain.ts';
+import type { AccountName, ProjectKey, TaskId } from '../domain.ts';
 import { renderDigest, type RenderedDigest } from './render.ts';
 import { routeDigest, routeFf } from './route.ts';
 
@@ -17,7 +17,9 @@ export interface FfDone { id: number; outcome: FfOutcome; head?: string | undefi
 export interface PollInput { ack?: readonly number[] | undefined; ff_done?: readonly FfDone[] | undefined }
 /** ff_requests is absent when there are none. */
 export interface PollReply { wakes: DigestWake[]; ff_requests?: FfRequest[] }
-export type Renderer = (changes: readonly DigestChange[]) => RenderedDigest | null;
+/** 'wait' (3j): a Haiku text is being prepared; the key's changes stay pending this poll. */
+export type Renderer = (changes: readonly DigestChange[], key: { account: AccountName; project: ProjectKey | null })
+  => RenderedDigest | null | 'wait';
 
 const toDigest = (w: WakeRow): DigestWake => ({ id: w.id, kind: 'digest', text: w.text, roots: w.roots });
 
@@ -57,7 +59,8 @@ export class WakeQueue {
         const resend = held.get(key);
         if (resend) { out.push(...resend.map(toDigest)); continue; }   // held until acked
         const changes = pending.get(key)!;
-        const r = this.render(changes);
+        const r = this.render(changes, { account, project: key });
+        if (r === 'wait') continue;
         if (r === null) {
           this.repo.advance(account, key, changes[changes.length - 1]!.event);
           continue;

@@ -243,6 +243,20 @@ describe('toolBinds: what each tool binds (G543)', () => {
     assertSafe(home, binds);
   });
 
+  it('a scoped package: its root is node_modules/@scope/name, not node_modules/@scope (7g review, item 2)', () => {
+    const { home } = setup();
+    canaries(home);
+    const scope = h(home, '.local', 'lib', 'node_modules', '@acme');
+    file(path.join(scope, 'other', 'package.json'), '{}\n', 0o644);
+    const pkg = path.join(scope, 'pnpm');
+    file(path.join(pkg, 'package.json'), '{"name":"@acme/pnpm"}\n', 0o644);
+    file(path.join(pkg, 'bin', 'pnpm.cjs'), '#!/usr/bin/env node\n');
+    const pnpm = link('../lib/node_modules/@acme/pnpm/bin/pnpm.cjs', h(home, '.local', 'bin', 'pnpm'));
+    const binds = toolBinds(home, { pnpm });
+    assert.deepEqual(paths(binds), [h(home, '.local', 'bin'), pkg]);
+    assertSafe(home, binds);
+  });
+
   it('a ~/.local/bin or ~/.cargo/bin that is itself a link outside home throws, naming the dir', () => {
     const { home, sys } = setup();
     file(path.join(sys, 'uv'));
@@ -370,6 +384,17 @@ describe('toolBinds: a bind that would expose a secret throws, naming the tool a
     file(h(home, '.ssh', 'uv'));
     fs.mkdirSync(h(home, '.local', 'bin'), { recursive: true });
     refuses(home, { uv: `${home}/.local/bin/../../.ssh/uv` }, ['uv', '.ssh']);
+  });
+
+  it('a dir that cannot be resolved (EACCES) is refused, never judged as absent (review-7g impl try 1)', { skip: process.getuid?.() === 0 }, () => {
+    const { home } = setup();
+    file(h(home, '.local', 'bin', 'sub', 'uv'));
+    fs.chmodSync(h(home, '.local', 'bin'), 0o000);
+    try {
+      refuses(home, { uv: h(home, '.local', 'bin', 'sub', 'uv') }, ['uv', 'EACCES']);
+    } finally {
+      fs.chmodSync(h(home, '.local', 'bin'), 0o755);
+    }
   });
 
   it('a tool dir whose last segment is a credentials name', () => {

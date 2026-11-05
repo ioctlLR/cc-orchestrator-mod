@@ -372,6 +372,11 @@ describe('home_binds: credential places are refused at load, naming the place (G
     ['.local/share/keyrings/login.keyring', '.local/share/keyrings'], ['.vault-token', '.vault-token'],
     ['~/.vault-token', '.vault-token'], ['.yarnrc.yml', '.yarnrc.yml'], ['~/.yarnrc.yml', '.yarnrc.yml'],
     ['.gitconfig', '.gitconfig'], ['~/.gitconfig', '.gitconfig'],
+    // review-7g impl try 1 (nit): .claude.json's backups, and more credential places
+    ['.claude.json.bak', '.claude.json'], ['~/.claude.json.backup', '.claude.json'], ['.cargo/config.toml', '.cargo/config.toml'],
+    ['.password-store', '.password-store'], ['~/.password-store/x.gpg', '.password-store'], ['.m2/settings.xml', '.m2/settings.xml'],
+    ['.m2', '.m2'], ['.gradle/gradle.properties', '.gradle/gradle.properties'], ['.gradle', '.gradle'],
+    ['.terraform.d', '.terraform.d'], ['~/.terraform.d/credentials.tfrc.json', '.terraform.d'],
   ];
 
   for (const [p, place] of REFUSED) {
@@ -421,7 +426,7 @@ describe('home_binds: credential places are refused at load, naming the place (G
   const LOADS = ['~/.cargo/bin', '.cargo/bin', '.cargo/registry', '~/.rustup', '.rustup/toolchains', '.cache/uv', '.cache/pip',
     '.local/bin', '.local/lib/node_modules/npm', '.local/share/uv/python', '.local/share/uv/tools', '.local/state', '.npm', 'my.npmrc',
     '.npmrc.d/x', 'credentials.d', '.sshx', '.ssh-old', '.configs', '.cachefleet', '.local/share/fleetish', 'runs', 'project',
-    '.cargo-home', 'go/bin', '.claude.json.bak', '.gitconfig.d/x', '.local/share/keyrings-old', '.yarnrc', '.vault'];
+    '.cargo-home', 'go/bin', '.m2/repository', '.gradle/caches', '.gitconfig.d/x', '.local/share/keyrings-old', '.yarnrc', '.vault'];
   for (const p of LOADS) {
     it(`loads ${JSON.stringify(p)}`, () => {
       const r = parseBinds([{ path: p }, { path: p.replace(/^~\//, ''), writable: false }]);
@@ -443,6 +448,13 @@ describe('home_binds: credential places are refused at load, naming the place (G
     assert.equal(loadConfig(good, loadDeps()).agents.has('implementer'), true);
   });
 
+  it('a claude-backed type (model) with home_binds is refused: its line never reads them (review-7g impl try 1)', () => {
+    const r = parseFile('agents', JSON.stringify({ ...basicJson('agents/judge.json'), home_binds: [{ path: '.cache/uv' }] }));
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.match(r.message, /home_binds/);
+    assert.equal(parseFile('agents', JSON.stringify(basicJson('agents/judge.json'))).ok, true, 'control: without home_binds it loads');
+  });
+
   it('every config.example agent type and every fixture agent type still loads', () => {
     const repo = join(import.meta.dirname, '..', '..', '..');
     const dirs = [join(repo, 'config.example', 'agents'),
@@ -457,5 +469,41 @@ describe('home_binds: credential places are refused at load, naming the place (G
       }
     }
     assert.ok(withBinds >= 4, `control: the fixtures exercise home_binds (${withBinds})`);
+  });
+});
+
+describe('home_binds under or over a writable one are refused at load, any type (review-7g impl try 1)', () => {
+  const withBinds = (name: string, binds: unknown[]): any => ({ ...basicJson(`agents/${name}.json`), home_binds: binds });
+  const load = (agents: Record<string, unknown>): FleetConfig => loadConfig(copyBasic(tmpDir(), { agents: agents as any }), loadDeps());
+
+  it("a type's bind under another type's writable bind: that type is refused (a ref error naming both), the writer loads", () => {
+    const cfg = load({ 'test-writer': withBinds('test-writer', [{ path: '.npm', writable: true }]),
+      implementer: withBinds('implementer', [{ path: '~/.npm/_cacache' }]) });
+    const errs = errorsFor(cfg, 'agents/implementer.json');
+    assert.equal(errs.length, 1, JSON.stringify(cfg.errors));
+    assert.equal(errs[0]!.kind, 'ref');
+    assert.ok(errs[0]!.message.includes('test-writer') && errs[0]!.message.includes('.npm'), errs[0]!.message);
+    assert.equal(cfg.agents.has('implementer'), false);
+    assert.equal(cfg.agents.has('test-writer'), true);
+  });
+
+  it("a bind over another type's writable bind is refused too", () => {
+    const cfg = load({ 'test-writer': withBinds('test-writer', [{ path: '.npm/_cacache', writable: true }]),
+      implementer: withBinds('implementer', [{ path: '.npm' }]) });
+    assert.equal(cfg.agents.has('implementer'), false);
+    assert.equal(cfg.agents.has('test-writer'), true);
+  });
+
+  it("one type's own binds: a read-only one over its writable one refuses the type", () => {
+    const cfg = load({ implementer: withBinds('implementer', [{ path: '.npm/_cacache', writable: true }, { path: '.npm' }]) });
+    assert.equal(errorsFor(cfg, 'agents/implementer.json').length, 1, JSON.stringify(cfg.errors));
+    assert.equal(cfg.agents.has('implementer'), false);
+  });
+
+  it('control: the same writable path in two types, and siblings, load', () => {
+    const cfg = load({ 'test-writer': withBinds('test-writer', [{ path: '.cache/uv', writable: true }]),
+      implementer: withBinds('implementer', [{ path: '~/.cache/uv', writable: true }, { path: '.cache/pip', writable: true }, { path: '~/.cargo/bin' }]) });
+    assert.deepEqual(cfg.errors, []);
+    assert.equal(cfg.agents.has('implementer') && cfg.agents.has('test-writer'), true);
   });
 });

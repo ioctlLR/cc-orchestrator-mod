@@ -261,4 +261,44 @@ describe('digestInput (3j; G488, G525; DESIGN §7 Haiku calls)', () => {
     assert.equal(one.user, two.user);
     assert.equal(snap(), before);
   });
+
+  it('review fix: an oversized reason is cut inside its fence; the plain line after it is kept whole', () => {
+    const a = task();
+    const b = task();
+    store.tasks.setState(a.task, 'escalated', 'HUGE-START ' + 'x'.repeat(40_000));
+    store.tasks.setState(b.task, 'done');
+    const cs = pending();
+    const budgetTokens = 8000;
+    const r = digestInput({ changes: cs, store, budgetTokens });
+    assert.ok(r.user.length <= budgetTokens * CHARS_PER_TOKEN, `${r.user.length}`);
+    assert.equal(r.plainDropped, false);
+    const f = fences(r.user);
+    assert.ok(f.inside.some((l) => l.includes('HUGE-START')), 'the reason\'s start is kept, fenced');
+    assert.ok(r.user.split('\n').includes(plainLines(cs)[1]!), 'the second plain line whole');
+    assert.ok(f.outside.some((l) => l.includes('and more')), 'the cut is said outside the fence');
+  });
+
+  it('review fix: plainDropped says a plain line had no room (budget 64, forty reasons)', () => {
+    for (let i = 0; i < 40; i++) store.tasks.setState(task().task, 'failed', `REASON-${i} ` + 'because '.repeat(20));
+    assert.equal(digestInput({ changes: pending(), store, budgetTokens: 64 }).plainDropped, true);
+    assert.equal(digestInput({ changes: pending(), store, budgetTokens: 100_000 }).plainDropped, false);
+  });
+
+  it('review fix 2: three long reasons: every head (pipeline, node: state) appears whole, or plainDropped', () => {
+    const ts = [task('n'), task('n'), task('n')];
+    for (const t of ts) store.tasks.setState(t.task, 'escalated', 'R'.repeat(20_000));
+    const cs = pending();
+    for (const budgetTokens of [64, 100, 200, 400, 2000, 8000]) {
+      const r = digestInput({ changes: cs, store, budgetTokens });
+      assert.ok(r.user.length <= budgetTokens * CHARS_PER_TOKEN, `budget ${budgetTokens}`);
+      const f = fences(r.user);
+      const heads = ts.map((t) => `pipeline ${t.root}, n: escalated`);
+      const whole = heads.every((h) => f.outside.includes(h));
+      assert.ok(whole || r.plainDropped, `budget ${budgetTokens}: a head was cut but plainDropped is false\n${r.user.slice(0, 600)}`);
+      if (budgetTokens === 8000) assert.ok(whole && !r.plainDropped, 'at 8000 all three fit, cut');
+      if (!r.plainDropped) {
+        for (const b of f.blocks) assert.match(b.lines.join('\n'), /— R{16}/, `budget ${budgetTokens}: each reason keeps 16 chars`);
+      }
+    }
+  });
 });

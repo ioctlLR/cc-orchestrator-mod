@@ -1,6 +1,6 @@
-// The plain digest renderer (STEP-4-PLAN §3 F1; DESIGN §7; G65, G87, G102). Pure. Step 3's Haiku
-// renderer replaces only this file: the queue depends on renderDigest's signature alone. The rules
-// are pinned in the header of test/wakes/render.test.ts.
+// The plain digest renderer (STEP-4-PLAN §3 F1; DESIGN §7; G65, G87, G102). Pure. Step 3's Haiku text
+// (3j, digester.ts) is prepared off the poll and served in its place; this stays the fallback, and the
+// Haiku input's lines (digest-input.ts). The rules are pinned in the header of test/wakes/render.test.ts.
 
 import type { DigestChange } from '../store/wakes.ts';
 import type { TaskId, TaskState } from '../domain.ts';

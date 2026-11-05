@@ -40,6 +40,7 @@ import { GitStreams, refuseUpgrade, type GitStreamDeps } from '../git/stream.ts'
 import { attachCall } from './handlers/attach.ts';
 import { detachCall } from './handlers/detach.ts';
 import { pollWakesCall } from './handlers/wakes.ts';
+import type { Renderer } from '../wakes/queue.ts';
 
 export interface ServerDeps {
   store: Store;
@@ -54,6 +55,8 @@ export interface ServerDeps {
   calls: CallSpec<any, any>[];
   /** Connection limits; the defaults are production's (tests shorten them). */
   limits?: { idleTimeoutMs?: number; maxConnections?: number };
+  /** 3j: poll_wakes' renderer (BuiltinDeps.wakeRenderer). */
+  wakeRenderer?: Renderer;
   /** The `git_stream` Upgrade route; absent, an upgrade is answered 404. */
   gitStream?: GitStreamDeps;
 }

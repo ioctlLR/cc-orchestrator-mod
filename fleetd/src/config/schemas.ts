@@ -8,6 +8,7 @@ import type {
 	PolicyConfig, ProjectConfig, TemplateDef,
 } from './types.ts';
 import { THINKING_LEVELS } from './types.ts';
+import { homePlaceRefusal } from './home-places.ts';
 
 const nonEmpty = z.string().min(1);
 const posInt = z.number().int().positive();
@@ -84,7 +85,11 @@ export const AgentTypeSchema = z.strictObject({
 	diagnostics: z.literal(true).optional(),
 	// network: false is the same as absent and is dropped (G31); only true is rejected (§15 D-P1).
 	network: z.boolean().transform((v) => (v ? true : undefined)).optional(),
-	home_binds: z.array(z.strictObject({ path: homeBindPath, writable: z.boolean().optional() })).optional(),
+	home_binds: z.array(z.strictObject({ path: homeBindPath, writable: z.boolean().optional() }).superRefine((b, ctx) => {
+		// G544, G567, G568: by name here; the realpath is checked where the bind is made (tools.ts, esa/backend.ts, bwrap.ts).
+		const place = homePlaceRefusal(b.path.startsWith('~/') ? b.path.slice(2) : b.path, { writable: b.writable === true });
+		if (place !== undefined) ctx.addIssue({ code: 'custom', path: ['path'], message: `home bind ${b.path} would expose ${place}` });
+	})).optional(),
 	mcp: z.array(nonEmpty.regex(/^[\w.-]+:[\w.-]+$/)),
 	skills: z.array(nonEmpty),
 	effort: nonEmpty.optional(),
@@ -102,6 +107,9 @@ export const AgentTypeSchema = z.strictObject({
 	const hasProfile = a.profile !== undefined;
 	if (hasModel === hasProfile)
 		ctx.addIssue({ code: 'custom', message: 'exactly one of model and profile is required' });
+	// 7g: an Anthropic agent's line binds only fleetd's own paths; a home_binds there would never be read.
+	if (hasModel && a.home_binds !== undefined)
+		ctx.addIssue({ code: 'custom', message: 'home_binds is for ESA types only: a claude-backed type (model) never reads it' });
 }).transform((a) => ({ ...a, backend: (a.model !== undefined ? 'claude' : 'esa') as Backend }));
 
 // ---- policy (§12, §4 Escalation, §5, §4a; G6, G30) ----
@@ -126,9 +134,15 @@ export const PolicySchema = z.strictObject({
 	retention_days: posInt.prefault(30),
 	stale_days: posInt.prefault(14),
 	evidence_grace_days: posInt.prefault(7),
-	haiku: z.strictObject({ input_tokens: posInt.prefault(8000) }).prefault({}),
-	max_cards: posInt.prefault(20),   // G475, G508
+	haiku: z.strictObject({
+		input_tokens: posInt.prefault(8000),
+		digest_quiet_ms: posInt.prefault(5000),   // G487, G508
+		digest_max_wait_ms: posInt.prefault(60_000),
+	}).refine((h) => h.digest_quiet_ms >= 1000 && h.digest_max_wait_ms > h.digest_quiet_ms, {
+		message: 'haiku: digest_quiet_ms must be at least 1000 (the digester ticks every 1 s) and digest_max_wait_ms above it',
+	}).prefault({}),
 	citation_header_words: posInt.prefault(40),
+	max_cards: posInt.prefault(20),   // G475, G508
 	swap_quantum_ms: posInt.prefault(10 * 60_000),
 	yield_min_hold_ms: posInt.prefault(120_000),
 	wait_classes: z.strictObject({
