@@ -41,6 +41,17 @@
 //      log line, no stderr, no WorkerEvent (the stream's lines as fleetd keeps them), no engine event, no store row,
 //      no `fleet token set` output and no /proc/*/cmdline.
 //
+//   3l L4 (STEP-3-PLAN §3 3l, L4; G485, G487, G489, G507): the Haiku chooser and a digest on the real engine, in their
+//      own world. HaikuChooser (3i) with the real haiku(), its system head config.example's prompts/haiku.md (G489),
+//      chooses between two candidates (implementer, fixer: the basic tree's types, each with a prompt file) for a
+//      card's facts task: the answer is one of them AND came from a Haiku reply that named it (not the first-candidate
+//      fallback: the recorded haiku() results hold an ok reply equal to the choice). Then Digester (3j), same head:
+//      one live owner attachment, three handed-off tasks on the basic project, the quiet time passed, one tick(): the
+//      prepared text for that key's tail is non-empty and within RENDER_CAP_BYTES (G526's cleaning applied by the
+//      Digester; no wording asserted, G496). Usage rows on owner; the summed costUSD stand-in printed with them (G507);
+//      no down state; the proxy refused nothing; the sweep.
+//      Cost: two or three Haiku calls (one retry allowed on an invalid choice): under $0.01.
+//
 // Not covered: the "cancel" step of the plan's (3) (a direct captureEvidence stands in for cleanup's capture, which
 // test/runners/cleanup.test.ts pins); G434's "an unnamed mod tool is refused rather than offered" and G467's wire-hook
 // InputValidationError (a real model cannot be made to call an unoffered tool or send a bad input on demand).
@@ -53,7 +64,13 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
-import { haiku } from '../../src/anthropic/haiku.ts';
+import { haiku, type HaikuDeps, type HaikuResult } from '../../src/anthropic/haiku.ts';
+import { HaikuChooser } from '../../src/ports/haiku-chooser.ts';
+import { WakeRepo } from '../../src/store/wakes.ts';
+import { Digester } from '../../src/wakes/digester.ts';
+import { RENDER_CAP_BYTES } from '../../src/wakes/render.ts';
+import { seedPipeline, seedTask } from '../helpers/store.ts';
+import { cardAt, latest, PROJECT } from '../templates/harness-4d.ts';
 import { secretForms } from '../../src/anthropic/redact.ts';
 import { AnthropicMeter } from '../../src/anthropic/usage.ts';
 import { checkClaudeVersion } from '../../src/anthropic/version.ts';
@@ -114,12 +131,14 @@ function tokenSet(configDir: string): void {
 
 const hasToken = (s: string): boolean => TOKEN !== '' && secretForms(TOKEN).some((f) => s.includes(f));
 
-/** The meter: 4g's AnthropicMeter, with pacing held at 0 (the world's clock only fires 0 ms timers). */
-function meterOf(w: { h: ClaudeWorld['h'] }): ClaudeMeter & { canStart: AnthropicMeter['canStart'] } {
+/** The meter: 4g's AnthropicMeter, with pacing held at 0 (the world's clock only fires 0 ms timers); `usd` sums the
+ *  costUSD stand-in it was given (G507), `level` is the meter's (3l L4's chooser and digester read it). */
+function meterOf(w: { h: ClaudeWorld['h'] }): ClaudeMeter & { canStart: AnthropicMeter['canStart']; level: AnthropicMeter['level']; usd: () => number } {
   const m = new AnthropicMeter({ store: w.h.store, config: () => w.h.cfg, clock: w.h.clock });
+  let usd = 0;
   return {
-    record: (a, u) => m.record(a, u), rate: (a, r) => m.rate(a, r), cost: (a, usd) => m.cost(a, usd),
-    pacingMs: () => 0, canStart: (a) => m.canStart(a),
+    record: (a, u) => m.record(a, u), rate: (a, r) => m.rate(a, r), cost: (a, x) => { if (Number.isFinite(x)) usd += x; m.cost(a, x); },
+    pacingMs: () => 0, canStart: (a) => m.canStart(a), level: (a) => m.level(a), usd: () => usd,
   };
 }
 
@@ -284,4 +303,63 @@ describe('live Anthropic (FLEET_LIVE_ANTHROPIC=1): Haiku, a judge attempt, evide
     // L4 (after)
     sweep(w);
    }));
+
+  it('3l L4: the Haiku chooser names one of two candidates; a digest over a few changes', { timeout: 180_000 }, () => redactingFailures(() => TOKEN, async () => {
+    const w = await claudeWorld({
+      prefix: 'fleetd-live-c-', installToken: tokenSet, line: () => ({ claudeBin: fs.realpathSync(CLAUDE_BIN), modDir: MOD_DIR }),
+      meter: (h) => meterOf({ h }),
+    });
+    worlds.push(w);
+    const meter = w.meter as ReturnType<typeof meterOf>;
+    const deps: HaikuDeps = {
+      paths: w.p, config: () => w.h.cfg, clock: w.h.clock, egress: w.egress, meter, claudeBin: w.claudeBin,
+      down: (account, why) => { w.downs.push({ account, why }); },
+      log: (level, msg, fields) => { w.logs.push({ level, msg, ...(fields !== undefined ? { fields } : {}) }); },
+    };
+    const results: HaikuResult[] = [];
+    const call: typeof haiku = async (d, i) => { const r = await haiku(d, i); results.push(r); return r; };
+    const head = fs.readFileSync(path.resolve(import.meta.dirname, '..', '..', '..', 'config.example', 'prompts', 'haiku.md'), 'utf8').trim();
+    const systemHead = (): string => head;
+    const tick = ticker(w);
+    try {
+      // The chooser (3i).
+      const cardRoot = await cardAt(w.h, 'facts');
+      const task = latest(w.h.store, cardRoot, 'facts');
+      const candidates = ['implementer', 'fixer'];
+      for (const c of candidates) assert.ok(w.h.cfg.agents.get(c)?.system_prompt_file, `the basic tree has ${c} with a prompt file`);
+      const chooser = new HaikuChooser({ call, deps, config: () => w.h.cfg, store: w.h.store, meter, systemHead, configDir: w.p.configDir });
+      const chosen = await chooser.chooseType(candidates, task);
+      assert.ok(candidates.includes(chosen), `the choice: ${JSON.stringify(chosen)}`);
+      assert.ok(results.length >= 1 && results.length <= 2, `one call, or two with the retry: ${results.length}`);
+      assert.ok(results.some((r) => r.ok && r.text.trim() === chosen),
+        `Haiku named the choice itself (not the fallback): ${JSON.stringify(results.map((r) => (r.ok ? r.text : r.error)))}`);
+
+      // A digest (3j).
+      const n = results.length;
+      w.h.store.attachments.attach({ session_id: 'live-digest', cwd: '/w', project: PROJECT, account: 'owner', protocol: 1, peer_uid: process.getuid!(), peer_pid: process.pid });
+      for (const summary of ['Added sub() to src/add.mjs.', 'Wrote tests for sub().', 'The tests pass.']) {
+        const t = seedTask(w.h.store, seedPipeline(w.h.store, { account: 'owner', project: PROJECT }), { node: 'implement', state: 'running' });
+        w.h.store.tasks.update(t, { handoff: { outcome: 'done', summary, citations: [] } });
+        w.h.store.tasks.setState(t, 'done');
+      }
+      const changes = new WakeRepo(w.h.store).pendingChanges('owner').filter((c) => c.project === PROJECT);
+      assert.ok(changes.length >= 3, `pending changes on ${PROJECT}: ${changes.length}`);
+      w.h.clock.advance(w.h.cfg.policy.haiku.digest_quiet_ms);
+      const digester = new Digester({ store: w.h.store, call, deps, config: () => w.h.cfg, clock: w.h.clock, meter, systemHead });
+      await digester.tick();
+      assert.equal(results.length, n + 1, 'one digest call');
+      const tail = new WakeRepo(w.h.store).pendingChanges('owner').filter((c) => c.project === PROJECT).at(-1)!.event;
+      const got = digester.take('owner', PROJECT, tail);
+      assert.ok(got !== undefined && got.text.length > 0, `a prepared digest: ${JSON.stringify(results.at(-1))}`);
+      assert.ok(Buffer.byteLength(got.text) <= RENDER_CAP_BYTES, 'within the cap');
+    } finally {
+      tick();
+    }
+    const rows = w.h.store.db.prepare('SELECT account, model, span_s, input, output, cache_read, cache_write, weighted FROM usage').all() as { account: string }[];
+    assert.ok(rows.length >= 1 && rows.every((r) => r.account === 'owner'), `usage rows on owner: ${JSON.stringify(rows)}`);
+    process.stdout.write(`USAGE 3l-L4 costUSD=${meter.usd().toFixed(4)} ${JSON.stringify(rows)}\n`);
+    assert.deepEqual(w.downs, [], 'no down state');
+    assert.deepEqual(w.refusals, [], 'the proxy refused nothing');
+    sweep(w);
+  }));
 });

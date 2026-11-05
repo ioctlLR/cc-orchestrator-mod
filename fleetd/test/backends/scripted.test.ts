@@ -17,7 +17,8 @@
 //   <config>/scripted/<type>.json: { "<node id>": Step[] }, one list per node the type performs, in order:
 //     { "handoff": { "outcome": "done"|"blocked"|"gave-up", "summary": string, "review"?: "accept"|"changes",
 //                    "cite"?: [{ "header": string, "file": <a file in scripted/> }] } }
-//     { "verdict": { "decision": "accept"|"send-back"|"spec-revision"|"escalate", "target"?: string, "notes": string } }
+//     { "verdict": { "decision": "accept"|"send-back"|"spec-revision"|"escalate", "target"?: string, "notes": string
+//                    | { "kind", "text" }, "revised"?: [{ "header": string, "file": <a file in scripted/> }] } }   (S9, 3l)
 //
 // Rules pinned here [sources]:
 //   S1 Without dev the constructor throws an Error naming --dev [G54].
@@ -41,6 +42,16 @@
 //   S8 Each answer writes the gate's one tool_calls row on spec.attemptId. Once delivered the handle is 'ended' and
 //      live() no longer lists it. stop() ends it and returns no handoff (a scripted answer leaves none);
 //      cancel() ends it; hold() and release() resolve and change nothing (Anthropic types are never held, §5).
+//   S9 (3l; the 3h rulings, 2026-11-05 night: "for 3l, scripted.ts's verdict schema needs `revised`"; G484 amended,
+//      G594; DESIGN §4 Revisions, §10 fleet_verdict): a verdict step also takes
+//        "notes": string | { "kind": "scope-change"|"clarification", "text": string },
+//        "revised"?: [{ "header": string, "file": <a file in scripted/> }]
+//      revised files are checked and copied as S3 and S5 check and copy a handoff's cite files (into spec.artifactDir at
+//      their path under scripted/, cited whole by absolute path, lines [[1, n]]), and the call is fleet_verdict
+//      { decision, target?, notes, revised?, citations: [] }. So a scripted spec-revision on an @escalation rung with a
+//      valid `revised` passes the gate (one allow row) and the engine gets the verdict with those notes and that
+//      `revised`. Control: the same scope change without `revised` is denied by the gate (G484 amended: required on a
+//      scope change), so the attempt fails 'harness' (S7): the script never bypasses the gate's check.
 // Left open: a scripted fleet_escalate or fleet_ask (no step kind); `review` steps for a reviewer typed as
 // Anthropic (none is); answers for nodes reached only after step 2's cut (judge-card).
 //
@@ -60,7 +71,7 @@ import type { EngineEvent } from '../../src/templates/engine.ts';
 import { removeTree, tmpDir } from '../helpers/tmp.ts';
 import { fsTreeView } from '../helpers/tree-view.ts';
 import { FACT_SHEET, SCRIPTED_DIR, lineCount } from '../helpers/stack-config.ts';
-import { cardAt, handoff, instances, latest, run, setup, type H } from '../templates/harness-4d.ts';
+import { cardAt, drain, handoff, instances, latest, one, run, setup, specWithCards, type H } from '../templates/harness-4d.ts';
 
 interface W {
   h: H; root: string; wt: string; configDir: string; handled: EngineEvent[];
@@ -290,5 +301,57 @@ describe('ScriptedBackend (G54)', () => {
     await h2.cancel();
     assert.equal(h2.state(), 'ended');
     assert.deepEqual(w2.backend.live(), []);
+  });
+
+  describe('S9 (3l): a scripted spec-revision with `revised`', () => {
+    const SPEC_V2 = '# The spec, revised\n\nsub(a, b) only; mul is dropped.\n';
+    const NOTES = { kind: 'scope-change', text: 'mul is dropped from the scope' };
+    const revisionWorld = (revised: boolean): W => world({
+      scripted: {
+        'judge.json': JSON.stringify({
+          '@escalation': [{ verdict: { decision: 'spec-revision', notes: NOTES, ...(revised ? { revised: [{ header: 'The revised spec', file: 'spec-v2.md' }] } : {}) } }],
+        }),
+        'spec-v2.md': SPEC_V2,
+      },
+    });
+    /** Card 1 of a two-card spec hands off blocked at implement; its judge rung (@escalation) runs. */
+    async function rung(w: W): Promise<TaskRow> {
+      const { cards: [c1] } = await specWithCards(w.h, ['card-1', 'card-2']);
+      assert.ok(c1 !== undefined);
+      await drain(w.h, { implement: [{ outcome: 'blocked' }] }, { defaults: true, only: (t) => t.root === c1 && t.node !== '@escalation' });
+      const esc = one(w.h.store, c1, '@escalation');
+      await run(w.h, esc.id);
+      return w.h.store.tasks.get(esc.id)!;
+    }
+
+    it('S9: passes the gate; the engine gets the notes and `revised` citing the copy in the artifact dir', async () => {
+      const w = revisionWorld(true);
+      const esc = await rung(w);
+      const spec = specFor(w, esc, 'judge');
+      const handle = await w.backend.launch(spec);
+      await until('the verdict', () => ofTask(w, esc.id).length > 0);
+      const copy = path.join(spec.artifactDir, 'spec-v2.md');
+      assert.equal(fs.readFileSync(copy, 'utf8'), SPEC_V2, 'the revised spec copied byte for byte');
+      assert.deepEqual(w.h.store.attempts.toolCalls(spec.attemptId).map((r) => [r.tool, r.verdict]), [['fleet_verdict', 'allow']]);
+      const ev = ofTask(w, esc.id)[0]!;
+      assert.equal(ev.kind, 'verdict', JSON.stringify(ev));
+      if (ev.kind !== 'verdict') return;
+      assert.equal(ev.decision, 'spec-revision');
+      assert.deepEqual(ev.notes, NOTES);
+      assert.deepEqual(ev.revised?.map((g) => [g.header, g.citations.map((c) => [c.path, c.lines])]),
+        [['The revised spec', [[copy, [[1, lineCount(SPEC_V2)]]]]]]);
+      await until('the handle to end', () => ended(handle));
+    });
+
+    it('S9 control: the same scope change without `revised` is denied by the gate; the attempt fails harness', async () => {
+      const w = revisionWorld(false);
+      const esc = await rung(w);
+      const spec = specFor(w, esc, 'judge');
+      await w.backend.launch(spec);
+      await until('the failure', () => ofTask(w, esc.id).length > 0);
+      assert.deepEqual(ofTask(w, esc.id).map((e) => [e.kind, e.kind === 'attempt-failed' ? e.failure : null]), [['attempt-failed', 'harness']]);
+      const rows = w.h.store.attempts.toolCalls(spec.attemptId);
+      assert.deepEqual(rows.map((r) => [r.tool, r.verdict, r.rule]), [['fleet_verdict', 'deny', 'gate.citations']]);
+    });
   });
 });

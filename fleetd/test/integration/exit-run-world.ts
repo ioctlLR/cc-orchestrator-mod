@@ -19,21 +19,45 @@
 //      pipeline's account, scheduler/loop.ts's #launchAnthropic sends EVERY Anthropic node to ClaudeBackend (the
 //      ScriptedBackend is reached only with no token), so facts runs on the real engine too: there is no way to keep
 //      the hand-written fact sheet beside a real judge (gap reported by 4l; proposed: a per-type scripted override).
+//      Since 3a (G501, G511) that override exists: under --dev a present <config>/scripted/<type>.json wins over the
+//      token for the nodes it lists, so this default path keeps the stack's scripted fact-gatherer and judge files.
+//   With `anthropic.realConfig` (3l, STEP-3-PLAN §3 3l; ruling 2026-11-05 evening "for L1, exit-run-world.ts must not
+//      rewrite config.example's prompts and models"): agents/*.json and prompts/*.md stay exactly as the stack copied
+//      them from config.example (models, effort, skills, max_turns, prompts); judgePrompt and factsPrompt are not
+//      used. scripted/ keeps only the files named in `realConfig.keepScripted` (each type whose listed nodes stay
+//      scripted, G501) plus `realConfig.scriptedFiles` (name → JSON text); every other type runs on the real engine.
+//      G598: `realConfig.prompts` (file under prompts/ → text) and `realConfig.agents` (type → fields merged into its
+//      agents/<type>.json, null deleting a field) override single files, so 4l's haiku run keeps a real engine.
+//   G596 (the seam the implementer adds in src): fleetd logs ONE line per Anthropic attempt on the real engine, at the
+//      attempt's end, a JSON log record carrying numeric fields `attempt` (the attempts row id) and `costUSD` (the
+//      summed costUSD stand-in the meter was given for it, 0 when none). printUsage reads those lines from fleetd's
+//      stdout and stderr, asserts one per real-engine attempt (ranOnEngine) and prints their sum (G507).
+//      configureAnthropic is the config half alone (no CLI, no token), exported for the non-live test
+//      exit-run-config.int.test.ts.
 // Reads of fleetd's state are read-only sqlite connections on <state>/fleetd.sqlite (WAL), and plain git on the
 // bare clone; the test never writes either.
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+import zlib from 'node:zlib';
+
+import { secretForms } from '../../src/anthropic/redact.ts';
+import { checkClaudeVersion } from '../../src/anthropic/version.ts';
 import { PROTOCOL } from '../../src/socket/protocol.ts';
 import { daemonDirs, pollUntil, startDaemon, waitExit, waitForSocket, type DaemonDirs, type Proc } from '../daemon/fixtures/proc.ts';
 import { gitTry, scaf, testGitEnv } from '../helpers/git-repo.ts';
 import { call } from '../helpers/socket-client.ts';
-import { CARD, EXIT_MERGE, SCRATCH_FILES, stackConfig } from '../helpers/stack-config.ts';
+import { RouterFake } from '../helpers/router-fake.ts';
+import {
+  CARD, EXIT_MERGE, FIX_MODEL, FLASH, IMPLEMENT_MODEL, SCRATCH_FILES, TEST_FILE, TEST_V1, TEST_V2, TEST_WRITER_MARK, lineCount, stackConfig,
+} from '../helpers/stack-config.ts';
+import { filesUnder, procFiles } from './claude-world.ts';
 
 export const KEY = 'local/exitrun/scratch';
 const FLEET = path.resolve(import.meta.dirname, '..', '..', 'src', 'cli', 'fleet.ts');
@@ -70,18 +94,52 @@ export interface AnthropicExitOpts {
   claudeBin: string;
   /** A file holding the account's token, fed to `fleet token set` on stdin. */
   tokenFile: string;
-  /** The judge's system prompt (replaces prompts/judge.md). */
-  judgePrompt: string;
-  /** The fact-gatherer's system prompt (replaces prompts/fact-gatherer.md). */
-  factsPrompt: string;
+  /** The judge's system prompt (replaces prompts/judge.md). Required without realConfig, unused with it. */
+  judgePrompt?: string;
+  /** The fact-gatherer's system prompt (replaces prompts/fact-gatherer.md). Required without realConfig, unused with it. */
+  factsPrompt?: string;
+  /** 3l: config.example's types and prompts as they are (see the header). */
+  realConfig?: RealConfig;
   /** Called with the token as soon as it is stored, before fleetd starts (so a caller can redact its failures). */
   onToken?: (token: string) => void;
 }
 
+/** startExitWorld's `anthropic.realConfig` (3l). */
+export interface RealConfig {
+  /** Type names whose <config>/scripted/<type>.json is kept (e.g. ['fact-gatherer', 'judge'] for L3); [] for none. */
+  keepScripted: string[];
+  /** Extra scripted files written after the sweep: file name (e.g. 'fable.json') → its JSON text. */
+  scriptedFiles?: Record<string, string>;
+  /** G598: prompts/<name> → text, replacing config.example's file (e.g. { 'judge.md': ... }). */
+  prompts?: Record<string, string>;
+  /** G598: agent type → fields merged into agents/<type>.json; a null value deletes the field. */
+  agents?: Record<string, Record<string, unknown>>;
+}
+
 const MOD_DIR = path.resolve(import.meta.dirname, '..', '..', '..', 'mod');
 
-/** The world's config for real Anthropic agents; returns the token as stored (read back for the sweep). */
-async function anthropicConfig(configDir: string, a: AnthropicExitOpts, home: string): Promise<string> {
+/** The config half of `anthropic` (see the header): the types and prompts, and scripted/ under realConfig. */
+export function configureAnthropic(configDir: string, a: Pick<AnthropicExitOpts, 'judgePrompt' | 'factsPrompt' | 'realConfig'>): void {
+  if (a.realConfig !== undefined) {
+    const dir = path.join(configDir, 'scripted');
+    const keep = new Set(a.realConfig.keepScripted.map((t) => `${t}.json`));
+    for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+      if (f.endsWith('.json') && !keep.has(f)) fs.rmSync(path.join(dir, f));   // cite files (fact-sheet.md) stay
+    }
+    for (const [name, text] of Object.entries(a.realConfig.scriptedFiles ?? {})) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, name), text);
+    }
+    for (const [name, text] of Object.entries(a.realConfig.prompts ?? {})) fs.writeFileSync(path.join(configDir, 'prompts', name), text);
+    for (const [type, fields] of Object.entries(a.realConfig.agents ?? {})) {
+      const file = path.join(configDir, 'agents', `${type}.json`);
+      const t = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+      for (const [k, v] of Object.entries(fields)) { if (v === null) delete t[k]; else t[k] = v; }
+      fs.writeFileSync(file, `${JSON.stringify(t, null, 2)}\n`);
+    }
+    return;
+  }
+  assert.ok(a.judgePrompt !== undefined && a.factsPrompt !== undefined, 'anthropic without realConfig needs judgePrompt and factsPrompt');
   const agents = path.join(configDir, 'agents');
   for (const f of fs.readdirSync(agents).filter((n) => n.endsWith('.json'))) {
     const file = path.join(agents, f);
@@ -94,6 +152,11 @@ async function anthropicConfig(configDir: string, a: AnthropicExitOpts, home: st
   }
   fs.writeFileSync(path.join(configDir, 'prompts', 'judge.md'), a.judgePrompt);
   fs.writeFileSync(path.join(configDir, 'prompts', 'fact-gatherer.md'), a.factsPrompt);
+}
+
+/** The world's config for real Anthropic agents; returns the token as stored (read back for the sweep). */
+async function anthropicConfig(configDir: string, a: AnthropicExitOpts, home: string): Promise<string> {
+  configureAnthropic(configDir, a);
   const fd = fs.openSync(a.tokenFile, 'r');
   let r: { code: number | null; out: string; err: string };
   try {
@@ -173,8 +236,8 @@ export async function startExitWorld(o: { routerUrl: string; key: string; pollMs
 }
 
 /** create_task { template: software, input: <card> }: the card root and its implicit spec parent's root. */
-export async function createCard(w: ExitWorld): Promise<{ cardRoot: number; specRoot: number }> {
-  const d = ok(await call(w.dirs.socket, 'create_task', { attachment: w.attachment, template: 'software', input: CARD }), 'create_task');
+export async function createCard(w: ExitWorld, over: Record<string, unknown> = {}): Promise<{ cardRoot: number; specRoot: number }> {
+  const d = ok(await call(w.dirs.socket, 'create_task', { attachment: w.attachment, template: 'software', input: CARD, ...over }), 'create_task');
   const cardRoot = d.root as number;
   const spec = q<{ root: number }>(w, 'SELECT t.root FROM pipelines p JOIN tasks t ON t.id = p.parent_task WHERE p.root = ?', cardRoot);
   assert.equal(spec.length, 1, 'the card has its implicit spec parent (G5)');
@@ -236,3 +299,114 @@ export async function stopWorld(w: ExitWorld): Promise<void> {
   assert.deepEqual(exit, { code: 0, signal: null }, w.proc.stderr().slice(-4000));
   assert.equal(`${w.proc.stdout()}${w.proc.stderr()}`.includes(w.key), false, 'the router key never appears in fleetd\'s output');
 }
+
+// ---- 3l: the live files' shared parts (test/live/{exit-run-opus,spec-run,fable-rung}.live.test.ts) ----
+
+/** The real claude for a live run: FLEET_CLAUDE_BIN, else ~/.local/bin/claude. */
+export const liveClaudeBin = (): string => process.env.FLEET_CLAUDE_BIN || path.join(os.homedir(), '.local', 'bin', 'claude');
+
+/**
+ * G470, G494: why a live exit-run-world file is skipped, or false. FLEET_LIVE_ANTHROPIC=1 and FLEET_LIVE_TOKEN_FILE (a
+ * regular file; fed to `fleet token set` on stdin, never argv) for every file; FLEET_LIVE_FABLE=1 on top with `fable`.
+ * The env checks come first, so a run without them never touches claude, bwrap or pi.
+ */
+export async function liveAnthropicSkip(label: string, o: { fable?: boolean } = {}): Promise<string | false> {
+  if (process.env.FLEET_LIVE_ANTHROPIC !== '1') return `${label}: set FLEET_LIVE_ANTHROPIC=1 and FLEET_LIVE_TOKEN_FILE (usually ~/.config/fleet/accounts/owner.token) to run it against the real API`;
+  if (o.fable === true && process.env.FLEET_LIVE_FABLE !== '1') return `${label}: Fable is gated separately (G494): set FLEET_LIVE_FABLE=1 as well`;
+  const tf = process.env.FLEET_LIVE_TOKEN_FILE ?? '';
+  if (tf === '') return `${label}: set FLEET_LIVE_TOKEN_FILE to a file holding the dev account's token (it is fed to \`fleet token set\` on stdin)`;
+  try {
+    if (!fs.statSync(tf).isFile()) return `${label}: FLEET_LIVE_TOKEN_FILE (${tf}) is not a regular file`;
+  } catch (e) {
+    return `${label}: FLEET_LIVE_TOKEN_FILE (${tf}) cannot be read: ${(e as NodeJS.ErrnoException).code ?? String(e)}`;
+  }
+  const v = await checkClaudeVersion(liveClaudeBin());
+  if (!v.ok) return `${label}: ${liveClaudeBin()}: ${v.reason} (set FLEET_CLAUDE_BIN)`;
+  const pre = preflight();
+  return pre === false ? false : `${label}: ${pre}`;
+}
+
+/**
+ * A FakeRouter front for the local test-writer (no GPU): its first session writes TEST_V1, any later one (after a
+ * send-back, or a replacement session: either is fine under G496) TEST_V2, then hands off citing the file. Every other local request (implement after a gate commit, a
+ * card's tests in L2) gets a slow 'not now', so nothing past the point a run asserts makes progress.
+ */
+export async function liveRouter(): Promise<{ front: RouterFake; key: string }> {
+  const front = new RouterFake();
+  const key = randomBytes(16).toString('hex');
+  front.router.apiKey = key;
+  front.router.models = [FLASH, IMPLEMENT_MODEL, FIX_MODEL].map((id) => ({ id, context_length: 131_072 }));
+  front.router.resident = FLASH;
+  let sessions = 0;
+  front.router.script = ((req: { body: any; allText: string }) => {
+    if (!req.allText.includes(TEST_WRITER_MARK)) return { text: 'not now', delayMs: 20_000 };
+    const assistant = (req.body?.messages ?? []).filter((m: { role?: string }) => m.role === 'assistant').length;
+    if (assistant === 0) sessions++;
+    const body = sessions <= 1 ? TEST_V1 : TEST_V2;
+    if (assistant === 0) return { tools: [{ name: 'write', arguments: { path: TEST_FILE, content: body } }] };
+    return {
+      tools: [{
+        name: 'fleet_handoff',
+        arguments: {
+          outcome: 'done', summary: `Wrote ${TEST_FILE}; red until sub() exists. Run: node --test`,
+          citations: [{ header: 'The tests for sub()', citations: [{ path: TEST_FILE, lines: [[1, lineCount(body)]] }] }],
+        },
+      }],
+    };
+  }) as typeof front.router.script;
+  await front.start();
+  return { front, key };
+}
+
+/** The token in no file under the state dir (gunzipped where gzip), no /proc/<pid>/cmdline and no fleetd output. */
+export function assertNoToken(w: ExitWorld, token: string): void {
+  const forms = secretForms(token);
+  const has = (s: string): boolean => forms.some((f) => s.includes(f));
+  for (const f of filesUnder(w.dirs.state)) {
+    const raw = fs.readFileSync(f);
+    let text = raw.toString('latin1');
+    if (f.endsWith('.gz')) { try { text = zlib.gunzipSync(raw).toString('latin1'); } catch { /* not gzip */ } }
+    assert.ok(!has(text), `a file under the state dir carries the token: ${f}`);
+  }
+  assert.deepEqual(procFiles('cmdline').filter(([, b]) => has(b.toString('latin1'))).map(([pid]) => pid), [], 'a /proc/*/cmdline holds the token');
+  assert.ok(!has(`${w.proc.stdout()}${w.proc.stderr()}`), 'fleetd\'s output carries the token');
+}
+
+/**
+ * G507, G596: the meter's rows for the owner and the summed costUSD, printed as one `USAGE <label> costUSD=<sum> <json>`
+ * line for the orchestrator to record. The cost comes from fleetd's per-attempt log lines (the G596 seam in the
+ * header): exactly one per attempt that ran on the real engine, else this fails naming the attempts.
+ */
+export function printUsage(w: ExitWorld, label: string): void {
+  const rows = q(w, `SELECT model, span_s, window_start, input, output, cache_read, cache_write, weighted FROM usage
+    WHERE account = 'owner' ORDER BY model, span_s, window_start`);
+  const costs = new Map<number, number[]>();
+  for (const line of `${w.proc.stdout()}\n${w.proc.stderr()}`.split('\n')) {
+    let r: unknown;
+    try { r = JSON.parse(line); } catch { continue; }
+    const { attempt, costUSD } = (r ?? {}) as { attempt?: unknown; costUSD?: unknown };
+    if (typeof attempt === 'number' && typeof costUSD === 'number') costs.set(attempt, [...(costs.get(attempt) ?? []), costUSD]);
+  }
+  const real = q<{ id: number }>(w, 'SELECT id FROM attempts ORDER BY id').map((a) => a.id).filter((id) => ranOnEngine(w, id));
+  assert.deepEqual(real.filter((id) => costs.get(id)?.length !== 1), [],
+    `G596: one costUSD line per real-engine attempt (attempt → lines): ${JSON.stringify([...costs])}, real: ${JSON.stringify(real)}`);
+  const usd = real.reduce((n, id) => n + costs.get(id)![0]!, 0);
+  process.stdout.write(`USAGE ${label} costUSD=${usd.toFixed(4)} ${JSON.stringify(rows)}\n`);
+}
+
+/** L1, L2: no real Fable unless FLEET_LIVE_FABLE (L3): a scripted @escalation answer for type fable (G501). */
+export const NO_FABLE = JSON.stringify({
+  '@escalation': [0, 1, 2].map(() => ({ verdict: { decision: 'escalate', notes: 'scripted: no Fable in this live run' } })),
+});
+
+/** The tool_calls rows of an attempt (the gate's record; is_error from the engine's tool_result). */
+export interface CallFact { tool: string; input: string | null; verdict: string | null; rule: string | null; is_error: number | null }
+export const callsOf = (w: ExitWorld, attempt: number): CallFact[] =>
+  q<CallFact>(w, 'SELECT tool, input, verdict, rule, is_error FROM tool_calls WHERE attempt = ? ORDER BY id', attempt);
+/** Whether an attempt ran on the real engine: a ClaudeBackend session row (a scripted answer writes none, and an
+ *  ESA job's carries esa_job). Scripted and real Anthropic attempts both record endpoint 'anthropic'. */
+export const ranOnEngine = (w: ExitWorld, attempt: number): boolean =>
+  q(w, 'SELECT id FROM sessions WHERE attempt = ? AND esa_job IS NULL AND engine_session_id IS NOT NULL', attempt).length > 0;
+
+/** The mod's tool names arrive as mcp__fleet__<name> from the engine. */
+export const isTool = (tool: string, name: string): boolean => tool === name || tool.endsWith(`__${name}`);

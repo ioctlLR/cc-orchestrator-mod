@@ -23,6 +23,11 @@
 // fix for the plan's intent: a per-type scripted override under --dev (e.g. <config>/scripted/<type>.json wins over a
 // token), which is loop.ts's (4k's) to add.
 //
+// 3l (G598): the world is exit-run-world's `realConfig` with judge and fact-gatherer overridden to haiku (no effort, no
+// skills) and their prompts replaced by the two below; every scripted type file is dropped (a kept one would win over
+// the token under --dev since 3a, G511) and fable gets NO_FABLE. Each attempt is asserted to have run on the real
+// engine (ranOnEngine: a ClaudeBackend session row).
+//
 // The run wants exactly one facts attempt and one judge-tests attempt: a Haiku stumble (a second attempt, a nudge that
 // ends in a retry, a wrong tool) fails it, naming what the store holds.
 //
@@ -57,7 +62,7 @@ import { removeTree } from '../helpers/tmp.ts';
 import { filesUnder, procFiles, redactingFailures } from '../integration/claude-world.ts';
 import {
   assertGateCommit, attemptsOfNode, cancelAndAssertClean, createCard, gateCommit, git, preflight, q, snapshotsOf,
-  startExitWorld, stopWorld, tasksOf, type ExitWorld,
+  NO_FABLE, ranOnEngine, startExitWorld, stopWorld, tasksOf, type ExitWorld,
 } from '../integration/exit-run-world.ts';
 
 const CLAUDE_BIN = process.env.FLEET_CLAUDE_BIN || path.join(os.homedir(), '.local', 'bin', 'claude');
@@ -137,7 +142,16 @@ describe('step 2 exit run with a real haiku judge-tests (FLEET_LIVE_ANTHROPIC=1)
     await front.start();
     w = await startExitWorld({
       routerUrl: front.url, key, pollMs: 500,
-      anthropic: { claudeBin: fs.realpathSync(CLAUDE_BIN), tokenFile: TOKEN_FILE, judgePrompt: JUDGE_PROMPT, factsPrompt: FACTS_PROMPT, onToken: (t) => { TOKEN = t; } },
+      anthropic: {
+        claudeBin: fs.realpathSync(CLAUDE_BIN), tokenFile: TOKEN_FILE, onToken: (t) => { TOKEN = t; },
+        // G598: since 3a a kept scripted/judge.json or fact-gatherer.json would win over the token under --dev (G511),
+        // so realConfig drops them and puts only these two types on haiku with the test prompts.
+        realConfig: {
+          keepScripted: [], scriptedFiles: { 'fable.json': NO_FABLE },
+          prompts: { 'judge.md': JUDGE_PROMPT, 'fact-gatherer.md': FACTS_PROMPT },
+          agents: Object.fromEntries(['judge', 'fact-gatherer'].map((t) => [t, { model: 'haiku', effort: null, skills: [] }])),
+        },
+      },
     });
     const token = w.token;
     assert.ok(token !== undefined && token.length > 20, 'the world holds the token');
@@ -151,6 +165,7 @@ describe('step 2 exit run with a real haiku judge-tests (FLEET_LIVE_ANTHROPIC=1)
     assert.deepEqual(nodes.filter((t) => t.node === 'facts').map((t) => t.state), ['done']);
     const fa = attemptsOfNode(w, cardRoot, 'facts');
     assert.deepEqual(fa.map((a) => [a.endpoint, a.model, a.state]), [['anthropic', 'haiku', 'done']], `facts ran on the real engine: ${JSON.stringify(fa)}`);
+    assert.ok(ranOnEngine(w, fa[0]!.id), 'facts ran on the real engine (a session row), not scripted (G598)');
     const tests = nodes.filter((t) => t.node === 'tests');
     assert.equal(tests.length, 1, `one tests task (the judge accepted at once): ${JSON.stringify(nodes)}`);
     const ta = attemptsOfNode(w, cardRoot, 'tests');
@@ -159,6 +174,7 @@ describe('step 2 exit run with a real haiku judge-tests (FLEET_LIVE_ANTHROPIC=1)
     assert.equal(judges.length, 1, `one judge-tests task: ${JSON.stringify(nodes)}`);
     const ja = attemptsOfNode(w, cardRoot, 'judge-tests');
     assert.deepEqual(ja.map((a) => [a.endpoint, a.model, a.state]), [['anthropic', 'haiku', 'done']], `one judge-tests attempt: ${JSON.stringify(ja)}`);
+    assert.ok(ranOnEngine(w, ja[0]!.id), 'judge-tests ran on the real engine (a session row), not scripted (G598)');
     const calls = q<{ tool: string; input: string; rule: string | null; verdict: string | null }>(w,
       'SELECT tool, input, rule, verdict FROM tool_calls WHERE attempt = ? ORDER BY id', ja[0]!.id);
     const verdictCalls = calls.filter((c) => c.tool.endsWith('fleet_verdict'));
