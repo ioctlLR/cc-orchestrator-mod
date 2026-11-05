@@ -17,6 +17,18 @@ export const SCHEMA_VERSION = 8;
 /** The DDL that takes a database from version i to i + 1, by index. */
 const STEPS: readonly string[] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8];
 
+/** A store written by a newer fleetd (STEP-7-PLAN 7b): refused before anything is written, so a rollback is safe. */
+export class NewerSchemaError extends Error {
+  readonly found: number;
+  readonly supported: number;
+  constructor(found: number, supported: number) {
+    super(`store schema ${found} is newer than this fleetd's ${supported}`);
+    this.name = 'NewerSchemaError';
+    this.found = found;
+    this.supported = supported;
+  }
+}
+
 /** Current `PRAGMA user_version` of the database. */
 function userVersion(db: DatabaseSync): number {
   const row = db.prepare('PRAGMA user_version').get() as { user_version: number | null } | undefined;
@@ -25,6 +37,8 @@ function userVersion(db: DatabaseSync): number {
 
 /** Migrate `db` up to SCHEMA_VERSION. Safe to call on an open, migrated database. */
 export function migrate(db: DatabaseSync): void {
+  const found = userVersion(db);   // first: a newer store is refused before the WAL switch writes to it
+  if (found > SCHEMA_VERSION) throw new NewerSchemaError(found, SCHEMA_VERSION);
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA journal_mode = WAL;');        // ignored (stays memory) for :memory:
 

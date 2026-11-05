@@ -13,9 +13,11 @@ import { acquireDaemonLock } from './daemon/lock.ts';
 import { wireFleetd } from './daemon/wire.ts';
 import { ensureGitconfig } from './git/env.ts';
 import { log } from './util/log.ts';
+import { NewerSchemaError } from './store/migrate.ts';
 
 const EXIT_USAGE = 2;
 const EXIT_LOCK_HELD = 75;
+const EXIT_NEWER_STORE = 78;   // EX_CONFIG; the unit's RestartPreventExitStatus (G539)
 
 async function main(): Promise<number> {
   const args = parseArgs(process.argv.slice(2), { home: os.homedir() });
@@ -75,6 +77,10 @@ async function main(): Promise<number> {
   try {
     await starting;
   } catch (error) {
+    if (error instanceof NewerSchemaError) {
+      process.stderr.write(`fleetd: the store at ${p.db} is schema ${error.found}; this fleetd supports ${error.supported}: deploy a newer release\n`);
+      return EXIT_NEWER_STORE;
+    }
     log('error', 'startup failed', { error });
     return 1;
   }
