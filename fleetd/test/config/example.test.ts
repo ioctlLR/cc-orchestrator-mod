@@ -86,7 +86,8 @@ describe('config.example/ alone (7h)', () => {
     }
     // Every file on disk is read (a misnamed polcy.json would otherwise be ignored; 7h review). The reverse holds by
     // construction: the loader records only files it opened.
-    for (const f of walk(EXAMPLE)) assert.ok(texts.has(f), `on disk but not read by the loader: ${f}`);
+    // prompts/ are read at launch, not by the loader (their presence is test/anthropic/prompts.test.ts's P1).
+    for (const f of walk(EXAMPLE).filter((x) => !x.startsWith('prompts/'))) assert.ok(texts.has(f), `on disk but not read by the loader: ${f}`);
   });
 
   it('E2: accounts, profiles, the scratch project and its merge config, the three templates', () => {

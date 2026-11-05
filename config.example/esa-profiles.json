@@ -1,0 +1,22 @@
+{
+  "flash": {
+    "model": "Qwen3.8-Flash-Next",
+    "kinds": ["code", "research"],
+    "thinking": "medium",
+    "description": "Tests, review, triage: the smartest local model."
+  },
+  "implement": {
+    "model": "Qwen3.6-35B-A3B",
+    "kinds": ["code"],
+    "thinking": "high",
+    "sampling": { "temperature": 0.6 },
+    "description": "Implementing a card against its tests."
+  },
+  "fix": {
+    "model": "Qwen3.8-27B",
+    "kinds": ["code"],
+    "thinking": "medium",
+    "sampling": { "temperature": 0.4, "top_p": 0.95 },
+    "description": "Fixing what review found."
+  }
+}
