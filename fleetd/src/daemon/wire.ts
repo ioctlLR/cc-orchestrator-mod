@@ -36,7 +36,7 @@ import path from 'node:path';
 import type { Engine } from 'external-subagents/core';
 import { ClaudeBackend, type AnthropicDown, type SpawnFn } from '../anthropic/backend.ts';
 import { AnthropicDowns, startTokenExpiryChecks } from '../anthropic/down.ts';
-import type { HaikuDeps } from '../anthropic/haiku.ts';
+import { haiku, type HaikuDeps } from '../anthropic/haiku.ts';
 import { tokenStatus } from '../anthropic/token.ts';
 import { AnthropicMeter } from '../anthropic/usage.ts';
 import { MEASURED_CLAUDE_VERSION, VERSION_ISSUE_KEY, checkClaudeVersion, type ClaudeVersionCheck } from '../anthropic/version.ts';
@@ -61,6 +61,7 @@ import { createCitationValidator } from '../policy/citations.ts';
 import { PolicyGate } from '../policy/gate.ts';
 import { ARTIFACT_DIR_MODE, artifactDir, DiskArtifacts } from '../ports/artifacts.ts';
 import { closePort, type ClosePort } from '../ports/close.ts';
+import { HaikuChooser } from '../ports/haiku-chooser.ts';
 import { FleetPorts, type SubPorts } from '../ports/fleet-ports.ts';
 import { StoreIssues } from '../ports/issues.ts';
 import { makeEngine } from '../router/esa-config.ts';
@@ -420,6 +421,13 @@ export function wireFleetd(d: WireDeps): Fleetd {
       parts.claude = claude;
       // 4i's haiku(), bound for step 3 (nothing in step 2 calls it).
       parts.haikuDeps = { paths: p, config, clock, egress, meter, claudeBin, down: reportDown, ...spawn };
+      // 3i: the type chooser; the head is agents/haiku.json's prompt, read at each choice (G489).
+      ports.set({
+        chooser: new HaikuChooser({
+          call: haiku, deps: parts.haikuDeps, config, store, meter, configDir: p.configDir,
+          systemHead: () => fs.readFileSync(path.resolve(p.configDir, config().agents.get('haiku')?.system_prompt_file ?? ''), 'utf8').trim(),
+        }),
+      });
       expiry = startTokenExpiryChecks({ paths: p, config, clock, issues, uid: fleetUid });
       // The engine's stop and answers: a cancelled or superseded task's handoff is never read, so its job stops
       // with the session-file handoff, never a model turn (as the loop's stale stop, G294).
