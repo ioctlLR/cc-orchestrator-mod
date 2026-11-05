@@ -183,7 +183,7 @@ export function scenario(s: Scenario): Scenario {
 }
 
 /** A rig with no launch yet. `token: false` writes no token file; `mode` its mode (default 0600). */
-export function rig(o: { token?: false; mode?: number } = {}): Rig {
+export function rig(o: { token?: false; mode?: number; debugFiles?: boolean } = {}): Rig {
   const h = setup();
   const root = fs.realpathSync(tmpDir('fleetd-claude-backend-'));
   const dirs = {
@@ -262,7 +262,7 @@ export function rig(o: { token?: false; mode?: number } = {}): Rig {
     emit: (e: WorkerEvent) => { worker.push(e); },
     ...treeHashStub(), claudeBin, modDir,
     down: (account, why) => { downs.push({ account, why: { ...why } }); },
-    spawn, home,
+    spawn, home, ...(o.debugFiles === true ? { debugFiles: true } : {}),
     log: (level, msg, fields) => { logs.push({ level, msg, ...(fields !== undefined ? { fields } : {}) }); },
   });
 

@@ -79,6 +79,21 @@ afterEach(async () => { await r?.close(); r = undefined; });
 const VERDICT = { tool: P('fleet_verdict'), input: { decision: 'accept', notes: 'fine', citations: [] }, output: 'Recorded. Stop now.' };
 const readOf = (rr: Rig, rel = FILE) => ({ tool: 'Read', input: { file_path: path.join(rr.dirs.worktree, rel) }, output: 'one\ntwo\nthree\n' });
 
+describe('debugFiles (dev only, G443; 3l L2)', () => {
+  it('puts --debug-file <configDir>/debug.log on the line when set, and nothing when not', async () => {
+    for (const on of [true, false]) {
+      r = rig({ debugFiles: on });
+      const l = await launchAt(r, 'judge-tests', [scenario({ turns: [{ steps: [VERDICT] }] })]);
+      const argv = r.spawned[0]!.argv;
+      const at = argv.indexOf('--debug-file');
+      if (on) assert.equal(argv[at + 1], path.join(r.p.workers, String(l.spec.task.id), String(l.spec.attemptN), '1', 'debug.log'));
+      else assert.equal(at, -1);
+      await waitFor(() => ended(l.handle), 'the attempt to end');
+      await r.close(); r = undefined;
+    }
+  });
+});
+
 describe('B1–B3 launch and the session', () => {
   it('B1: token, line, egress, spawn, initialize first, the first turn at next', async () => {
     r = rig();

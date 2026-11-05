@@ -434,6 +434,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
         emit: () => {},   // as EsaBackend's: nothing consumes worker events yet (G422)
         treeHash: (root) => snapshots.treeHash(root),
         claudeBin, modDir: args.modDir ?? MOD_DIR, down: reportDown, ...spawn,
+        ...(args.dev && process.env.FLEET_DEV_CLAUDE_DEBUG === '1' ? { debugFiles: true } : {}),
       });
       parts.claude = claude;
       // 4i's haiku(), bound for step 3 (nothing in step 2 calls it).

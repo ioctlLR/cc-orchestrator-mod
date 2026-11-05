@@ -40,7 +40,7 @@ import { LoopDetector, type LoopTrigger, type TreeHashFn } from '../watch/loops.
 import { ControlHost, HOOK_CALLBACK_ID, type ControlLog, type HookAnswer, type HookCall, type InitializeResult } from './control.ts';
 import type { RateLimit, StreamFact, Usage } from './frames.ts';
 import { LAST_TEXT_WORDS, transcriptHandoff } from './handoff.ts';
-import { buildLine, FLEET_PREFIX, LineError, toolsFor, type ClaudeLine, type Performer } from './launch.ts';
+import { buildLine, FLEET_PREFIX, LineError, sessionPaths, toolsFor, type ClaudeLine, type Performer } from './launch.ts';
 import { redact, redactValue, secretForms } from './redact.ts';
 import { StreamReader } from './stream.ts';
 import { readToken, tokenStatus } from './token.ts';
@@ -80,6 +80,9 @@ export interface ClaudeBackendDeps {
   log?: ControlLog;
   /** The sandbox's $HOME (buildLine's `home`). */
   home?: string;
+  /** --dev with FLEET_DEV_CLAUDE_DEBUG=1 only (G443): each session writes the engine's --debug-file to
+   * <configDir>/debug.log, for diagnosing the engine (3l L2's lost-hook fault). Never in production. */
+  debugFiles?: boolean;
 }
 
 /** G435: after the outcome's turn ends and stdin is closed, SIGTERM this long after, SIGKILL KILL_AFTER_TERM_MS later. */
@@ -191,6 +194,8 @@ export class ClaudeBackend implements AgentBackend {
       line = await buildLine({
         spec, tools, prompt, token, paths: this.#d.paths, claudeBin: this.#d.claudeBin, modDir: this.#d.modDir,
         egress: this.#d.egress, session: seq, maxTurns, home: this.#home,
+        ...(this.#d.debugFiles === true
+          ? { debugFile: path.join(sessionPaths(this.#d.paths, spec.task.id, spec.attemptN, seq).configDir, 'debug.log') } : {}),
       });
     } catch (e) {
       const code = e instanceof LineError && e.code === 'mcp' ? 'mcp' : 'line';
@@ -672,7 +677,7 @@ export class ClaudeBackend implements AgentBackend {
     const id = e.callId;
     if (id !== '' && !run.hooked.has(id)) {
       if (!run.refused.has(id)) {
-        this.#configFault(run, 'a tool_result arrived with no hook_callback seen for its call');
+        this.#configFault(run, 'a tool_result arrived with no hook_callback seen for its call', { callId: id, tool: e.tool, isError: e.isError });
         return;
       }
       // The engine refused the call on its own input schema before any hook (measured on 2.1.318): the call never
@@ -875,8 +880,8 @@ export class ClaudeBackend implements AgentBackend {
   /** G432: the line is not what fleetd launched (hooks, token source, provider, a lost hook): killed, down config, outage.
    *  During a trip the fault wins (the owner's ruling, 2026-11-04 14:23): the cause is fleetd's line, so the ending is
    *  outage, sent here through #send; #conclude then resolves the trip's stop and the trip's #send finds it taken. */
-  #configFault(run: Run, why: string): void {
-    run.log('error', `claude: ${why}; killing the process`, { attempt: run.spec.attemptId, account: run.account });
+  #configFault(run: Run, why: string, detail: Record<string, unknown> = {}): void {
+    run.log('error', `claude: ${why}; killing the process`, { attempt: run.spec.attemptId, account: run.account, ...detail });
     this.#down(run, { kind: 'config', reason: why });
     const outage: EngineEvent = { kind: 'outage', task: run.spec.task.id };
     if (run.trip !== undefined && !run.concluded) this.#send(run, outage);
