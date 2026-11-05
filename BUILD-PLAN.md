@@ -20,7 +20,7 @@ Human section checked: 2026-11-04 13:26 -06:00
 | 0 | Checks that need no fleet code (list in the agent detail) | those needing nothing from you **done** (2026-10-23; SPIKE.md §8–§11); the A-S checks **done** (2026-11-04, SPIKE.md §14) | your token, the router key, the `fleet` user, depending on the check |
 | 1 | fleetd core: config, store, templates and routing rules, policy evaluator, socket with the peer allowlist, router monitors | **built** (2026-10-20); 7c live router check passed 2026-10-25 | nothing |
 | 2 | Agents and git: local jobs through ESA, the Anthropic launcher behind the proxy, git acts, bootstrap, scheduler | **built** (Anthropic half 2026-11-04); the live Anthropic run passed; the live exit run passed 2026-11-05 (ESA pinned at 78a8056) | nothing |
-| 3 | Real judges, Fable, Haiku and the Anthropic producers | after 2 | nothing new |
+| 3 | Real judges, Fable, Haiku and the Anthropic producers | **code built** 2026-11-05 (3a–3k, each test- and implementation-reviewed); 3l (the live runs) left | your go-ahead for 3l's live runs (~$10 with reruns) |
 | 4 | Client mod: `/fleet on`, the `fleet_*` tools, attach, digests | **built** (2026-10-23; the push's end-to-end test 2026-10-28) | nothing |
 | 6 | UI: band, pane, `/fleet` commands (approvals at the terminal live here) | after 4 | nothing new |
 | 7 | The `fleet` user's service, `fleet deploy`, GitHub tokens | **code built** 2026-11-05 (7a–7h, each test- and implementation-reviewed; the deploy integration stages this repo, installs it and starts the installed fleetd) | your checklist O7 as `fleet` (STEP-7-PLAN.md §3, exact commands) |
