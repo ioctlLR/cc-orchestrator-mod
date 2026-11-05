@@ -43,6 +43,11 @@
 //   becomes the card input of the new tests (inputs(tests).card's artifact); facts is not
 //   re-run; the next implement instance carries the revision round's scope-change verdict's
 //   carry_snapshot.
+// - 3h (STEP-3-PLAN §3 3h, G483; delta-emit.test.ts): the delta is no longer sent by the test. It is laid as the
+//   revision decompose's `delta` artifact (FakePorts.setArtifact(dec, 'delta', …), standing in for its delta.json)
+//   before check-cards accepts, and the engine's deliver-delta effect applies it within that accept's handle()
+//   (FakePorts.deliverDelta returns the laid value; nothing laid → refused "missing"). A hand-sent `delta` event is
+//   kept only where a test pins planDelta's own guards (no round, round spent, a refused delta not spending it).
 // - QA (spec-like): QA found defects when a qa task's `defects` artifact is a non-empty array
 //   (anything else, e.g. drain's default string, is none, so 4c's full walk still reaches merge
 //   approval). At the join-qa release, defects → the spec re-enters at decompose (rounds.qa
@@ -99,6 +104,11 @@ function delta(over: Partial<CardDelta>): CardDelta {
 }
 const applyDelta = (spec: TaskId, d: Partial<CardDelta>): Promise<void> =>
   h.engine.handle({ kind: 'delta', root: spec, delta: delta(d) });
+/** 3h: the latest decompose's delta laid (its delta.json), then check-cards accepts: the engine delivers it. */
+async function acceptWith(spec: TaskId, d: Partial<CardDelta>): Promise<void> {
+  h.ports.setArtifact(latest(h.store, spec, 'decompose').id, 'delta', delta(d));
+  await step(h, latest(h.store, spec, 'check-cards').id, { decision: 'accept' });
+}
 
 /** Drive a card to `implement` and have it hand off blocked; the judge rung node running. */
 async function blockedAtImplement(card: TaskId): Promise<{ impl: TaskRow; esc: TaskRow }> {
@@ -137,13 +147,14 @@ const scopeChange = (esc: TaskId, revised: CitationGroup[], carry?: boolean) =>
     notes: { kind: 'scope-change', text: 'drop the --json flag' }, revised, ...(carry !== undefined ? { carry_snapshot: carry } : {}),
   });
 
+type Cards = { spec: TaskId; c1: TaskId; c2: TaskId; c3: TaskId; c4?: TaskId };
+
 /**
  * threeCards, then card 2's implement hands off blocked and its judge rung returns a scope
- * change; the re-approval is accepted and decompose and check-cards run again, accepting: the
- * point where a delta is accepted.
+ * change; the re-approval is accepted and decompose runs again: check-cards is next, the point
+ * where a delta is laid (3h).
  */
-async function revisionRound(o: { carry_snapshot?: boolean; dependent?: boolean } = {}):
-  Promise<{ spec: TaskId; c1: TaskId; c2: TaskId; c3: TaskId; c4?: TaskId }> {
+async function untilAccept(o: { carry_snapshot?: boolean; dependent?: boolean } = {}): Promise<Cards> {
   const cards = await threeCards({ dependent: o.dependent });
   const impl = latest(h.store, cards.c2, 'implement');
   await h.engine.handle(handoff(impl.id, 'blocked'));
@@ -153,7 +164,13 @@ async function revisionRound(o: { carry_snapshot?: boolean; dependent?: boolean 
   h.engine.promote();
   await answer(h, latest(h.store, cards.spec, 'approve').id, { user: 'accept' });
   await step(h, latest(h.store, cards.spec, 'decompose').id, { outcome: 'done' });
-  await step(h, latest(h.store, cards.spec, 'check-cards').id, { decision: 'accept' });
+  return cards;
+}
+
+/** untilAccept, then check-cards accepts with `delta` laid (default: every card kept). */
+async function revisionRound(o: { carry_snapshot?: boolean; dependent?: boolean; delta?: (c: Cards) => Partial<CardDelta> } = {}): Promise<Cards> {
+  const cards = await untilAccept(o);
+  await acceptWith(cards.spec, o.delta?.(cards) ?? { kept: [cards.c1, cards.c2, cards.c3, ...(cards.c4 !== undefined ? [cards.c4] : [])] });
   return cards;
 }
 
@@ -265,13 +282,11 @@ describe('revisions (§4 Revisions, G21)', () => {
 
     await step(h, d2.id, { outcome: 'done' });
     await assert.rejects(applyDelta(spec, { kept: [c2, c3] }), 'not before check-cards accepts');
-    await step(h, latest(h.store, spec, 'check-cards').id, { decision: 'accept' });
+    await acceptWith(spec, { kept: [c3], revised: [{ root: c2, card: [group('card-2 v2')] }] });
     h.engine.promote();
     assert.equal(instances(h.store, spec, 'spawn-cards').length, 1, 'the revision round spawns nothing: the delta carries it');
     assert.equal(one(h.store, spec, 'join-cards').state, 'running');
     assert.equal(h.store.tasks.children(spec).length, 3);
-
-    await applyDelta(spec, { kept: [c3], revised: [{ root: c2, card: [group('card-2 v2')] }] });
     assert.ok(latest(h.store, c2, 'tests').seq > impl2.seq, 'card 2 restarted from tests');
     assert.equal(row(h.store, impl2.id).state, 'cancelled');
   });
@@ -344,22 +359,29 @@ describe('revision rounds: the spec itself (4d review, try 1)', () => {
     assert.deepEqual(instances(h.store, spec, 'land'), []);
     await answer(h, latest(h.store, spec, 'approve').id, { user: 'accept' });
     await step(h, latest(h.store, spec, 'decompose').id, { outcome: 'done' });
+    // 3h: nothing laid, so the deliver-delta effect is refused ("missing"); the join still holds.
+    const dec = latest(h.store, spec, 'decompose').id;
     await step(h, latest(h.store, spec, 'check-cards').id, { decision: 'accept' });
     h.engine.promote();
     assert.equal(one(h.store, spec, 'join-cards').state, 'running', 'still held: the delta is not applied');
-    await applyDelta(spec, { kept: [c1] });
+    assert.deepEqual(instances(h.store, spec, 'land'), []);
+    // The delta laid, the judge rung over the refusal accepts: the effect is re-issued and delivers.
+    h.ports.setArtifact(dec, 'delta', delta({ kept: [c1] }));
+    const rung = latest(h.store, spec, '@escalation');
+    await run(h, rung.id);
+    await h.engine.handle(verdict(rung.id, 'accept'));
     h.engine.promote();
     assert.equal(one(h.store, spec, 'join-cards').state, 'done');
     assert.equal(one(h.store, spec, 'land').state, 'ready');
   });
 
   it('a revised card\'s open question is withdrawn with the superseded task', async () => {
-    const { spec, c3 } = await revisionRound();
+    const { spec, c3 } = await untilAccept();
     const t3 = latest(h.store, c3, 'tests');
     await h.engine.handle({ kind: 'question', task: t3.id, question: 'which fixture?', citations: [] });
     const [q] = h.store.questions.open(t3.id);
     assert.ok(q);
-    await applyDelta(spec, { revised: [{ root: c3, card: [group('card-3 v2')] }] });
+    await acceptWith(spec, { revised: [{ root: c3, card: [group('card-3 v2')] }] });
     assert.equal(state(h.store, t3.id), 'cancelled');
     assert.equal(h.store.questions.get(q.id)?.state, 'withdrawn');
     assert.ok(h.ports.stopped().some((x) => x.task === t3.id && x.why === 'superseded'));
@@ -376,34 +398,33 @@ describe('the card delta (§4 Revisions)', () => {
   });
 
   it('ruled: one delta per revision round', async () => {
-    const { spec, c2, c3 } = await revisionRound();
-    await applyDelta(spec, { kept: [c2, c3] });
+    const { spec, c2, c3 } = await revisionRound({ delta: (c) => ({ kept: [c.c2, c.c3] }) });
     await assert.rejects(applyDelta(spec, { kept: [c2], cancelled: [c3] }), 'the round\'s delta is spent');
     assert.equal(h.store.pipelines.get(c3)?.state, 'open');
   });
 
   it('kept: untouched', async () => {
-    const { spec, c2, c3 } = await revisionRound();
+    const { spec, c2, c3 } = await untilAccept();
     const before = [snapshot(c2), snapshot(c3)];
     const stops = h.ports.stopped().length;
-    await applyDelta(spec, { kept: [c2, c3] });
+    await acceptWith(spec, { kept: [c2, c3] });
     assert.deepEqual([snapshot(c2), snapshot(c3)], before);
     assert.equal(h.ports.stopped().length, stops);
     assert.deepEqual(h.ports.of('snapshotAndReset'), []);
   });
 
   it('revised: snapshot and reset to the last gate, then restart from tests with rounds reset; the reviser\'s carry_snapshot on the new implement', async () => {
-    const { spec, c2, c3 } = await revisionRound({ carry_snapshot: true });
+    const { spec, c2, c3 } = await untilAccept({ carry_snapshot: true });
     assert.equal(h.store.pipelines.get(c2)?.rounds.test, 1);
     assert.ok(h.store.pipelines.get(c2)?.last_gate_commit);
     const impl1 = latest(h.store, c2, 'implement');
     const tests3 = latest(h.store, c3, 'tests');
     assert.equal(tests3.state, 'running');
     const release = hold(h, 'snapshotAndReset');
-    const done = applyDelta(spec, {
+    const done = acceptWith(spec, {
       revised: [{ root: c2, card: [group('card-2 v2')] }, { root: c3, card: [group('card-3 v2')] }],
     });
-    await tick();
+    for (let i = 0; i < 5; i++) await tick();
     assert.deepEqual(h.ports.of('snapshotAndReset')[0]?.args, [c2, 'last_gate']);
     assert.deepEqual(h.engine.promote().filter((id) => [c2, c3].includes(h.store.tasks.get(id)?.root ?? -1)), [],
       'nothing of a revised card is ready before its reset');
@@ -432,9 +453,9 @@ describe('the card delta (§4 Revisions)', () => {
   });
 
   it('cancelled: those unintegrated card pipelines are cancelled, their running workers stopped', async () => {
-    const { spec, c2, c3 } = await revisionRound();
+    const { spec, c2, c3 } = await untilAccept();
     const t3 = latest(h.store, c3, 'tests');
-    await applyDelta(spec, { kept: [c2], cancelled: [c3] });
+    await acceptWith(spec, { kept: [c2], cancelled: [c3] });
     assert.equal(h.store.pipelines.get(c3)?.state, 'cancelled');
     assert.equal(state(h.store, c3), 'cancelled');
     assert.equal(state(h.store, t3.id), 'cancelled');
@@ -446,11 +467,11 @@ describe('the card delta (§4 Revisions)', () => {
   });
 
   it('cancelled: a card depending on a cancelled card is cancelled with it (dep-failed, G20), and the join counts it closed', async () => {
-    const { spec, c2, c3, c4 } = await revisionRound({ dependent: true });
+    const { spec, c2, c3, c4 } = await untilAccept({ dependent: true });
     assert.ok(c4 !== undefined);
     const f4 = one(h.store, c4, 'facts');
     assert.deepEqual(h.store.tasks.deps(f4.id), [c3]);
-    await applyDelta(spec, { kept: [c2], cancelled: [c3] });
+    await acceptWith(spec, { kept: [c2], cancelled: [c3] });
     h.engine.promote();
     assert.equal(state(h.store, f4.id), 'cancelled');
     assert.equal(h.store.pipelines.get(c4)?.state, 'cancelled');
@@ -462,8 +483,8 @@ describe('the card delta (§4 Revisions)', () => {
   });
 
   it('added: new child pipelines under the same spec, with deps on existing and on earlier added cards, holding the join', async () => {
-    const { spec, c1, c2, c3 } = await revisionRound();
-    await applyDelta(spec, {
+    const { spec, c1, c2, c3 } = await untilAccept();
+    await acceptWith(spec, {
       kept: [c2, c3],
       added: [{ card: [group('card-4')], deps: [c2] }, { card: [group('card-5')], after: [0] }],
     });
@@ -505,9 +526,12 @@ describe('the card delta (§4 Revisions)', () => {
   });
 
   it('integrated pipelines are never cancelled or revised by a delta: refused whole, the round still open', async () => {
-    const { spec, c1, c2, c3 } = await revisionRound();
+    const { spec, c1, c2, c3 } = await untilAccept();
     const before = [snapshot(c2), snapshot(c3)];
     const stops = h.ports.stopped().length;
+    // 3h: the laid delta is refused at the effect (an escalation on the decompose, G483), nothing applied.
+    await acceptWith(spec, { kept: [c2], cancelled: [c3, c1] });
+    assert.equal(h.store.pipelines.get(c3)?.state, 'open', 'the laid delta is refused');
     await assert.rejects(applyDelta(spec, { kept: [c2], cancelled: [c3, c1] }),
       (err: Error) => typeof err.message === 'string' && err.message.length > 0);
     await assert.rejects(applyDelta(spec, { revised: [{ root: c1, card: [group('card-1 v2')] }] }));
@@ -577,10 +601,12 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
     h.engine.promote();
     await answer(h, latest(h.store, spec, 'approve').id, { user: 'accept' });
     await step(h, latest(h.store, spec, 'decompose').id, { outcome: 'done' });
-    await step(h, latest(h.store, spec, 'check-cards').id, { decision: 'accept' });
     const lands = instances(h.store, spec, 'land').length;
     const spawns = instances(h.store, spec, 'spawn-cards').length;
-    await assert.rejects(applyDelta(spec, { kept: [qaBefore[0]?.[0] as TaskId] }), 'a QA pipeline is not a card of the spec');
+    // 3h: a laid delta keeping a QA pipeline is refused at the effect (not a card of the spec); nothing changes.
+    await acceptWith(spec, { kept: [qaBefore[0]?.[0] as TaskId] });
+    assert.deepEqual(qaOf(), qaBefore);
+    assert.equal(instances(h.store, spec, 'spawn-cards').length, spawns);
     await applyDelta(spec, { added: [{ card: [group('card-x')] }] });
 
     const cx = h.store.tasks.children(spec)
@@ -625,7 +651,7 @@ describe('0d: a delta after QA cancels the stale QA pipeline (G35 open note, §4
    * judge rung's scope change requeues it; re-approval, decompose and check-cards accept. Returns
    * the spec, the QA pipeline and its qa task (queued, or held running with `running`).
    */
-  async function scopeChangeFromQa(o: { running: boolean }): Promise<{ spec: TaskId; qaRoot: TaskId; qaTask: TaskRow }> {
+  async function scopeChangeFromQa(o: { running: boolean; delta: (spec: TaskId) => Partial<CardDelta> }): Promise<{ spec: TaskId; qaRoot: TaskId; qaTask: TaskRow }> {
     const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
     await drain(h, { approve: [{ user: 'accept' }], ci: [ci], qa: [{ outcome: 'blocked' }] },
       { defaults: true, only: (t) => t.node !== '@escalation' });
@@ -643,15 +669,16 @@ describe('0d: a delta after QA cancels the stale QA pipeline (G35 open note, §4
     h.engine.promote();
     await answer(h, latest(h.store, spec, 'approve').id, { user: 'accept' });
     await step(h, latest(h.store, spec, 'decompose').id, { outcome: 'done' });
-    await step(h, latest(h.store, spec, 'check-cards').id, { decision: 'accept' });
     if (o.running) await run(h, blocked.id);
-    const qaTask = row(h.store, blocked.id);
+    const qaTask = row(h.store, blocked.id);   // as it was when the delta came
     assert.equal(h.store.pipelines.get(qaRoot)?.state, 'open');
+    await acceptWith(spec, o.delta(spec));    // 3h: laid, delivered within the accept
     return { spec, qaRoot, qaTask };
   }
 
-  async function addCard(spec: TaskId): Promise<TaskId> {
-    await applyDelta(spec, { added: [{ card: [group('card-x')] }] });
+  const ADD_X = (): Partial<CardDelta> => ({ added: [{ card: [group('card-x')] }] });
+
+  function addedCard(spec: TaskId): TaskId {
     const cx = h.store.tasks.children(spec)
       .find((k) => JSON.stringify(h.ports.artifact(k, 'card')) === JSON.stringify([group('card-x')]));
     assert.ok(cx !== undefined, 'the added card exists');
@@ -659,10 +686,10 @@ describe('0d: a delta after QA cancels the stale QA pipeline (G35 open note, §4
   }
 
   it('a running qa task: the QA pipeline is cancelled, its worker stopped superseded; the spec stays open', async () => {
-    const { spec, qaRoot, qaTask } = await scopeChangeFromQa({ running: true });
+    const { spec, qaRoot, qaTask } = await scopeChangeFromQa({ running: true, delta: ADD_X });
     assert.equal(qaTask.state, 'running');
-    const stopsBefore = h.ports.stopped().length;
-    const cx = await addCard(spec);
+    const stopsBefore = 0;   // the delta is applied within scopeChangeFromQa (3h)
+    const cx = addedCard(spec);
 
     assert.equal(h.store.pipelines.get(qaRoot)?.state, 'cancelled', 'the stale QA pipeline is cancelled');
     assert.equal(state(h.store, qaTask.id), 'cancelled');
@@ -683,9 +710,9 @@ describe('0d: a delta after QA cancels the stale QA pipeline (G35 open note, §4
   });
 
   it('a queued qa task: the QA pipeline is cancelled with no stopTask for it', async () => {
-    const { spec, qaRoot, qaTask } = await scopeChangeFromQa({ running: false });
+    const { spec, qaRoot, qaTask } = await scopeChangeFromQa({ running: false, delta: ADD_X });
     assert.ok(['queued', 'ready'].includes(qaTask.state), `qa task is ${qaTask.state}`);
-    await addCard(spec);
+    addedCard(spec);
     assert.equal(h.store.pipelines.get(qaRoot)?.state, 'cancelled');
     assert.equal(state(h.store, qaTask.id), 'cancelled');
     assert.ok(!h.ports.stopped().some((s) => s.task === qaTask.id), 'no worker to stop');
@@ -695,11 +722,14 @@ describe('0d: a delta after QA cancels the stale QA pipeline (G35 open note, §4
   });
 
   it('a delta that adds nothing (kept only): the QA pipeline stays open, its qa task becomes ready, the spec stays open', async () => {
-    const { spec, qaRoot, qaTask } = await scopeChangeFromQa({ running: false });
-    const cards = h.store.tasks.children(spec).filter((k) => !isQa(k));
+    let cards: TaskId[] = [];
+    let stopsBefore = -1;
+    const { spec, qaRoot, qaTask } = await scopeChangeFromQa({ running: false, delta: (sp) => {
+      cards = h.store.tasks.children(sp).filter((k) => !isQa(k));
+      stopsBefore = h.ports.stopped().length;
+      return { kept: cards };
+    } });
     assert.ok(cards.length > 0, 'the spec has card pipelines');
-    const stopsBefore = h.ports.stopped().length;
-    await applyDelta(spec, { kept: cards });
     h.engine.promote();
     assert.equal(h.store.pipelines.get(qaRoot)?.state, 'open', 'nothing cancels the QA pipeline');
     assert.equal(state(h.store, qaTask.id), 'ready', 'the requeued qa task becomes ready');
@@ -727,8 +757,8 @@ describe('0d: a delta after QA cancels the stale QA pipeline (G35 open note, §4
     h.engine.promote();
     await answer(h, latest(h.store, spec, 'approve').id, { user: 'accept' });
     await step(h, latest(h.store, spec, 'decompose').id, { outcome: 'done' });
-    await step(h, latest(h.store, spec, 'check-cards').id, { decision: 'accept' });
-    await addCard(spec);
+    await acceptWith(spec, ADD_X());
+    addedCard(spec);
     assert.equal(h.store.pipelines.get(oldQa)?.state, 'closed', 'an earlier round\'s QA pipeline is untouched');
     assert.equal(h.store.pipelines.get(oldQa)?.closed_at, oldClosedAt);
     assert.equal(h.store.pipelines.get(liveQa)?.state, 'cancelled');

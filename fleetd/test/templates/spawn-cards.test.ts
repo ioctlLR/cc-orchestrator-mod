@@ -410,8 +410,8 @@ describe('G521: a spawn-time type choice in handle() sees its pipeline', () => {
     await h.engine.handle(verdict(esc.id, 'spec-revision', { notes: { kind: 'scope-change', text: 'also mul' }, revised: [group('spec v2')] }));
     h.engine.promote();
     await answer(h, latest(h.store, spec, 'approve').id, { user: 'accept' });
-    await step(h, latest(h.store, spec, 'decompose').id, { outcome: 'done' });
-    await step(h, latest(h.store, spec, 'check-cards').id, { decision: 'accept' });
+    const dec = latest(h.store, spec, 'decompose').id;
+    await step(h, dec, { outcome: 'done' });
 
     // Steering on only now, so the spec's own fact-gatherer nodes above were not steered.
     const calls: HaikuInput[] = [];
@@ -426,7 +426,9 @@ describe('G521: a spawn-time type choice in handle() sees its pipeline', () => {
     (h.cfg.agents.get('fact-gatherer') as AgentType).local_equivalent = ['test-writer', 'reviewer'];
     h.steer.owner = true;
 
-    await h.engine.handle({ kind: 'delta', root: spec, delta: { kept: [c1], revised: [], cancelled: [], added: [{ card: [group('card-x')] }] } });
+    // 3h: the delta is the decompose's (its delta.json), delivered by the engine within check-cards' accept.
+    h.ports.setArtifact(dec, 'delta', { kept: [c1], revised: [], cancelled: [], added: [{ card: [group('card-x')] }] });
+    await step(h, latest(h.store, spec, 'check-cards').id, { decision: 'accept' });
     const added = h.store.tasks.children(spec).filter((k) => k !== c1);
     assert.equal(added.length, 1, 'one added card pipeline');
     const facts = one(h.store, added[0]!, 'facts');

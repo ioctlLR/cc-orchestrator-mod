@@ -15,6 +15,7 @@
 //       readArtifact(task: TaskRow, name: string): unknown;           // a query: may run inside the tx
 //       writeArtifact(task: TaskRow, name: string, value: unknown): void;  // an effect: after commit
 //       cleanup(root: TaskId): void;                                   // 9b (G46, G240): queued by every close
+//       deliverDelta(spec: TaskRow, from: TaskRow): Promise<CardDelta>;  // 3h (G483): the deliver-delta effect
 //     }
 //     interface SpawnItem { input: unknown; deps?: number[] }       // a list artifact's item (`cards[]`)
 //
@@ -32,12 +33,17 @@
 // - readArtifact(task, name) → the value last stored for (task.id, name), by setArtifact (the
 //   test or the drain helper, standing in for the worker's artifact dir) or by the engine's own
 //   writeArtifact; undefined when none.
+// - deliverDelta(spec, from) (3h; test/templates/delta-emit.test.ts) → the value laid for (from.id, 'delta') by
+//   setArtifact (standing in for the revision decompose's delta.json), as given: the fake runs no checks (the engine's
+//   planDelta refuses what deltaRefusal names). Nothing laid → rejects with "delta.json missing", as the disk port
+//   refuses an absent file, so a test that forgets to lay a delta sees the refusal (an escalation), not a silent delta.
 // - everything else resolves or returns undefined.
 
 import type { AccountName, TaskId } from '../../src/domain.ts';
 import type { Store } from '../../src/store/store.ts';
 import type { TaskRow } from '../../src/store/tasks.ts';
 import type { Ports } from '../../src/templates/ports.ts';
+import type { CardDelta } from '../../src/templates/engine.ts';
 
 export type PortMethod = keyof Ports;
 
@@ -165,6 +171,14 @@ export class FakePorts implements Ports {
 
   cleanup(root: TaskId): void {
     this.#record('cleanup', [root]);
+  }
+
+  deliverDelta(spec: TaskRow, from: TaskRow): Promise<CardDelta> {
+    // 'deliverDelta' joins Ports with 3h; until then the name is cast so the fake type-checks.
+    this.#record('deliverDelta' as PortMethod, [spec, from]);
+    const v = this.#artifacts.get(key(from.id, 'delta'));
+    if (v === undefined) return Promise.reject(new Error(`delta.json missing for task ${from.id}`));
+    return Promise.resolve(structuredClone(v) as CardDelta);
   }
 
   #record(method: PortMethod, args: unknown[]): void {

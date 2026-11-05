@@ -90,6 +90,25 @@
 //       field's UTF-8 byte length before escaping minus 16384, printed as a plain integer. Pinned on a question and
 //       on a trigger's text (blocked.summary).
 //
+// 3h (STEP-3-PLAN §3 3h first bullet, §6 G482; DESIGN §4 Revisions "decompose and check-cards run again with the revised
+//   spec and the existing cards as input"; §4a In; 3k's card-writer.md "Write delta.json in place of cards.json"), at the
+//   end of this file. A decompose is in a revision round when its pipeline root's notes.revision.phase is 'cards' and the
+//   spec's card spawn has spawned card pipelines (G593: with none spawned yet, routing.ts complete() spawns from
+//   cards.json and spends the round, so it is a first decompose). No new seam: buildFirstTurn reads the store.
+//   RV1 G482: after its inputs, the turn cites one store-record file fleetd wrote in its exchange dir: a JSON list with
+//       one entry per card pipeline of the spec, { root, state (the pipeline's), integrated (closed), card (its
+//       citations) }; each card's artifact-dir files are delivered into the exchange dir and the record's card cites
+//       the delivered copies (the card writer's sandbox mounts neither card root); worktree citations kept; nothing
+//       undelivered; never content inline (F2).
+//   RV2 The output line (role.ts, with `role`) names delta.json, outside the fences, and no line says "written as cards.json"; outside a round
+//       (no record, or G593) it names cards.json and no record is cited.
+//   RV3 Worker text from the existing cards (a card's header) never reaches a line outside the fences.
+//   RV1 also: only card pipelines are listed (children of the card spawn), never a QA pipeline of the spec.
+//   RV4 G595 (accepted, in 3h): check-cards in a round, whose `cards[]` holder (the decompose) wrote delta.json and no
+//       cards.json: delta.json is cited whole and delivered, and each revised and added card's artifact-dir files
+//       (revised-<root>.md, added-0.md) are delivered into the judge's exchange dir too (G509's analogue); nothing
+//       undelivered. Built with deps.gate set (as production does) and no role.
+//
 // Open: send-back notes (`notes: { review, from }`) and a judge's revised card citations are not part of
 // the first turn yet (5c/6c decide where they go); earlier handoffs as one-off exchange files (F7); the task
 // line's wording beyond F1 is free.
@@ -671,5 +690,144 @@ describe('3f RT4: an escalation\'s rung', () => {
     const t = await buildWith(f, rung, attempt, exch, { role: { type: JUDGE } });
     assert.ok(t.text.includes(`${HOSTILE} notes starts`) && t.text.includes(`${HOSTILE} reason starts`), 'control: both are there');
     assertFenced(t, f, rung);
+  });
+});
+
+// ---- 3h: decompose in a revision round (RV1–RV3, G482, G593) --------------------------------------------------------
+
+const CARD_WRITER = claudeType('card-writer', ['Read', 'Grep', 'Glob', 'Write']);
+const SPEC_NODES: NodeDef[] = [
+  { id: 'draft', function: 'produce', by: 'spec-writer', in: ['requirements'], out: ['spec'] },
+  { id: 'approve', function: 'check', by: 'user', in: ['spec'], send_back: ['draft'] },
+  { id: 'decompose', function: 'produce', by: 'card-writer', in: ['spec'], out: ['cards[]'] },
+  { id: 'check-cards', function: 'check', by: 'judge', in: ['spec', 'cards[]'], send_back: ['decompose'] },
+  { id: 'spawn-cards', function: 'spawn', spawn: { template: 'software', over: 'cards[]' } },
+  { id: 'join-cards', function: 'join', join: 'spawn-cards' },
+];
+const OLD_CARDS = ['# Card 0: add sub (integrated)\nRV-CARD-0-TEXT\n', '# Card 1: add mul\nRV-CARD-1-TEXT\n'];
+
+/** A spec pipeline with two spawned cards (card 0 integrated, i.e. closed) and a running decompose with its exchange dir. */
+function revisionFixture(o: { phase?: 'cards'; spawned: boolean; header1?: string }) {
+  const f = fixture();
+  const arts = new DiskArtifacts({ store: f.store, paths: f.p });
+  const spec = seedPipeline(f.store, { template: 'spec' });
+  f.store.db.prepare('UPDATE pipelines SET template_def = ? WHERE root = ?').run(JSON.stringify({ name: 'spec', input: 'requirements', nodes: SPEC_NODES }), spec);
+  if (o.phase) f.store.tasks.update(spec, { notes: { revision: { phase: o.phase, carry_snapshot: false } } });
+  const spawn = seedTask(f.store, spec, { node: 'spawn-cards', fn: 'spawn', state: 'done', seq: 5 });
+  const cards: TaskId[] = [];
+  if (o.spawned) {
+    for (const [i, text] of OLD_CARDS.entries()) {
+      const c = seedPipeline(f.store, { template: 'software', parent_task: spawn });
+      const dir = artifactDir(f.p, c);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, `card-${i}.md`), text);
+      arts.writeArtifact(f.store.tasks.get(c)!, 'card', [
+        { header: i === 1 && o.header1 !== undefined ? o.header1 : `Card ${i}`, citations: [{ path: path.join(dir, `card-${i}.md`) }] },
+        { header: 'Touches', citations: [{ path: 'src/a.ts', lines: [[1, 2]], rev: 'rev-1' }] },
+      ]);
+      cards.push(c);
+    }
+    f.store.pipelines.close(cards[0]!, 'closed');
+    // A QA pipeline of the spec (another spawn's child): never one of its cards.
+    const spawnQa = seedTask(f.store, spec, { node: 'spawn-qa', fn: 'spawn', state: 'done', seq: 7 });
+    seedPipeline(f.store, { template: 'qa', parent_task: spawnQa });
+  }
+  const dec = seedTask(f.store, spec, { node: 'decompose', fn: 'produce', state: 'running', seq: 9 });
+  f.store.tasks.update(dec, { in_artifacts: ['spec'], out_artifacts: ['cards[]'] });
+  const attempt = f.store.attempts.start({ task: dec, endpoint: 'anthropic', model: 'opus', account: 'owner', agent_type_def: {}, template_def: {} });
+  const exch = ensureExchangeDir(f.p, dec, attempt, 1);
+  f.deps.engine = { inputs: () => ({}) };
+  return { f, spec, cards, dec, attempt, exch };
+}
+
+const inDir = (p: string, dir: string): boolean => path.resolve(p).startsWith(dir + path.sep);
+
+/** The cited record: a file under the exchange dir that parses as a list of { root, ... } entries. */
+function recordOf(t: Turn, exch: string): { path: string; entries: { root: number; state: string; integrated: boolean; card: CitationGroup[] }[] } | undefined {
+  for (const c of t.groups.flatMap((g) => g.citations)) {
+    if (!inDir(c.path, exch)) continue;
+    try {
+      const v: unknown = JSON.parse(fs.readFileSync(c.path, 'utf8'));
+      if (Array.isArray(v) && v.length > 0 && v.every((e) => typeof e === 'object' && e !== null && 'root' in e)) return { path: c.path, entries: v as never };
+    } catch { /* not the record */ }
+  }
+  return undefined;
+}
+
+describe('3h RV1–RV3: decompose in a revision round sees the existing cards (G482)', () => {
+  it('RV1: one record file in the exchange dir, after the inputs: each card\'s root, state, integrated and card, its files delivered', async () => {
+    const { f, cards, dec, attempt, exch } = revisionFixture({ phase: 'cards', spawned: true });
+    const t = await buildWith(f, dec, attempt, exch, { role: { type: CARD_WRITER } });
+    assert.deepEqual(t.undelivered, []);
+    const rec = recordOf(t, exch);
+    assert.ok(rec !== undefined, `a store-record file cited from the exchange dir:\n${t.text}`);
+    assert.ok(t.text.indexOf('Input "spec"') >= 0 && t.text.indexOf(rec.path) > t.text.indexOf('Input "spec"'), 'cited after the inputs');
+    const byRoot = [...rec.entries].sort((a, b) => a.root - b.root);
+    assert.deepEqual(byRoot.map((e) => [e.root, e.state, e.integrated]), [[cards[0], 'closed', true], [cards[1], 'open', false]]);
+    for (const [i, e] of byRoot.entries()) {
+      const first = e.card[0]!.citations[0]!.path;
+      assert.ok(inDir(first, exch), `card ${i}'s file is cited at its delivered copy, not ${first}`);
+      assert.equal(fs.readFileSync(first, 'utf8'), OLD_CARDS[i]);
+      assert.deepEqual(e.card[1], { header: 'Touches', citations: [{ path: 'src/a.ts', lines: [[1, 2]], rev: 'rev-1' }] }, 'the worktree citation kept');
+    }
+    for (const s of ['RV-CARD-0-TEXT', 'RV-CARD-1-TEXT', '"integrated"']) assert.ok(!t.text.includes(s), `F2: ${s} is not inline`);
+  });
+
+  it('RV2: the output line names delta.json, not cards.json', async () => {
+    const { f, dec, attempt, exch } = revisionFixture({ phase: 'cards', spawned: true });
+    const out = outsideFences((await buildWith(f, dec, attempt, exch, { role: { type: CARD_WRITER } })).text);
+    assert.ok(out.some((l) => /delta\.json/.test(l)), `a fleetd line names delta.json:\n${out.join('\n')}`);
+    assert.ok(!out.some((l) => /written as cards\.json/.test(l)), `no fleetd line says to write cards.json:\n${out.join('\n')}`);
+  });
+
+  for (const c of [{ what: 'no revision record', o: { spawned: true } }, { what: 'G593: phase cards, no card spawned yet', o: { phase: 'cards' as const, spawned: false } }]) {
+    it(`RV2 control (${c.what}): cards.json named, no record cited`, async () => {
+      const { f, dec, attempt, exch } = revisionFixture(c.o);
+      const t = await buildWith(f, dec, attempt, exch, { role: { type: CARD_WRITER } });
+      const out = outsideFences(t.text);
+      assert.ok(out.some((l) => /\bcards\.json\b/.test(l)) && !out.some((l) => /delta\.json/.test(l)), out.join('\n'));
+      assert.deepEqual(t.groups.flatMap((g) => g.citations).filter((x) => inDir(x.path, exch)), [], 'nothing cited from the exchange dir');
+    });
+  }
+
+  it('RV3: an existing card\'s hostile header stays off fleetd\'s lines', async () => {
+    const { f, dec, attempt, exch } = revisionFixture({ phase: 'cards', spawned: true, header1: hostile('card header') });
+    const t = await buildWith(f, dec, attempt, exch, { role: { type: CARD_WRITER } });
+    assert.ok(recordOf(t, exch) !== undefined, 'control: the record is cited');
+    assert.deepEqual(outsideFences(t.text).filter((l) => l.includes(HOSTILE)), []);
+    assert.ok(allFenced(t.text, HOSTILE));
+  });
+});
+
+describe('3h RV4 (G595): check-cards in a round sees delta.json and its card files', () => {
+  it('delta.json cited whole and delivered; revised-<root>.md and added-0.md delivered; nothing undelivered', async () => {
+    const { f, spec, cards, dec } = revisionFixture({ phase: 'cards', spawned: true });
+    const art = artifactDir(f.p, dec);
+    fs.mkdirSync(art, { recursive: true });
+    const texts = { revised: '# Card 1 revised\nRV4-REVISED\n', added: '# Added card\nRV4-ADDED\n' };
+    fs.writeFileSync(path.join(art, `revised-${cards[1]}.md`), texts.revised);
+    fs.writeFileSync(path.join(art, 'added-0.md'), texts.added);
+    const touches = { header: 'Touches', citations: [{ path: 'src/a.ts', lines: [[1, 2]], rev: 'rev-1' }] };
+    const deltaText = JSON.stringify({
+      kept: [cards[0]], cancelled: [],
+      revised: [{ root: cards[1], card: [{ header: 'Card 1 revised', citations: [{ path: path.join(art, `revised-${cards[1]}.md`) }] }, touches] }],
+      added: [{ card: [{ header: 'Added', citations: [{ path: path.join(art, 'added-0.md') }] }, touches] }],
+    });
+    fs.writeFileSync(path.join(art, 'delta.json'), deltaText);
+    f.store.tasks.update(dec, { handoff: { outcome: 'done', summary: 'the delta', citations: [
+      { header: 'The delta', citations: [{ path: path.join(art, 'delta.json') }] }] } });
+    const check = seedTask(f.store, spec, { node: 'check-cards', fn: 'check', state: 'running', seq: 10 });
+    f.store.tasks.update(check, { in_artifacts: ['spec', 'cards[]'] });
+    const attempt = f.store.attempts.start({ task: check, endpoint: 'anthropic', model: 'opus', account: 'owner', agent_type_def: {}, template_def: {} });
+    const exch = ensureExchangeDir(f.p, check, attempt, 1);
+    f.deps.engine = { inputs: () => ({ 'cards[]': dec }) };
+    f.deps.gate = { config: () => ({ policy: { max_cards: 20 } }) as never, diffNames: async () => [] };
+    const t = await buildWith(f, check, attempt, exch, {});
+    assert.deepEqual(t.undelivered, []);
+    const delivered = t.groups.flatMap((g) => g.citations).filter((c) => inDir(c.path, exch)).map((c) => fs.readFileSync(c.path, 'utf8'));
+    assert.ok(delivered.includes(deltaText), 'delta.json cited and delivered whole');
+    assert.ok(delivered.includes(texts.revised), `the revised card's file delivered:\n${t.text}`);
+    assert.ok(delivered.includes(texts.added), 'the added card\'s file delivered');
+    for (const x of ['RV4-REVISED', 'RV4-ADDED']) assert.ok(!t.text.includes(x), 'F2: no content inline');
   });
 });

@@ -1140,9 +1140,15 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
       assert.deepEqual(await check(rung, call('fleet_verdict', { decision: 'spec-revision', notes: 'scope changed', citations: [] })), { allow: false, rule: 'gate.revision-notes', reason });
       const row = lastRow(rung);
       assert.deepEqual([row.verdict, row.rule, row.reason], ['deny', 'gate.revision-notes', reason]);
+      // 3h (G484, ruled): a scope change needs `revised` citing a file in the reviser's own artifact dir (the policy
+      // tree's artifacts/notes.md here); a clarification's is checked when present, never required. Check order: the
+      // rung and notes rules come first, so the calls above (no revised) keep gate.revision-rung and -notes.
+      const revised = [{ header: 'The revised spec', citations: [{ path: join(t.artifacts, 'notes.md') }] }];
       for (const notes of [REVISION_NOTES_OBJ, { kind: 'clarification', text: 'wording only' }]) {
-        assert.equal((await check(rung, call('fleet_verdict', { decision: 'spec-revision', notes, citations: [] }))).allow, true, notes.kind);
+        assert.equal((await check(rung, call('fleet_verdict', { decision: 'spec-revision', notes, revised, citations: [] }))).allow, true, notes.kind);
       }
+      assert.equal((await check(rung, call('fleet_verdict', { decision: 'spec-revision', notes: { kind: 'clarification', text: 'wording only' }, citations: [] }))).allow, true,
+        'a clarification without revised');
     });
 
     it('gate.citations: the validator\'s reason verbatim', async () => {
