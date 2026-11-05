@@ -14,8 +14,9 @@ import type { PeerCred } from './peer.ts';
 // Type-only: protocol.ts never loads the native addon.
 export type { PeerCred } from './peer.ts';
 
-export const PROTOCOL = 1;
-export const MIN_CLIENT_PROTOCOL = 1;
+// 2 (2026-11-05, D-P8): attach lost `kind` with the issue chats; a protocol-1 mod is refused with the update message.
+export const PROTOCOL = 2;
+export const MIN_CLIENT_PROTOCOL = 2;
 
 /** The request body cap, in bytes (G7). Exactly this many bytes pass. */
 export const MAX_BODY_BYTES = 1024 * 1024;
@@ -65,7 +66,7 @@ export class CallError extends Error {
   }
 }
 
-export interface AttachReq { session_id: string; cwd: string; account?: AccountName; kind: 'chat' | `issue:${string}`; protocol: number }
+export interface AttachReq { session_id: string; cwd: string; account?: AccountName; protocol: number }
 export interface AttachRes {
   attachment: string; project: ProjectKey | null;
   /** The mapped project's merge.json target; null with no project or no merge.json (G63). */

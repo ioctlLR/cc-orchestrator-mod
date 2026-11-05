@@ -17,7 +17,7 @@
 import type { EngineInterface, PluginState } from 'claude-code'
 import type { FleetOptions } from '../options.ts'
 
-export const PROTOCOL = 1
+export const PROTOCOL = 2   // 2026-11-05 (D-P8): attach carries no `kind`; must match fleetd's src/socket/protocol.ts
 /** The shortest poll interval the mod keeps, whatever attach answers. */
 export const MIN_POLL_MS = 1_000
 
