@@ -97,7 +97,7 @@ STEP-2-PLAN.md §3 0f has the detail. Building uses the stopgaps the plan names.
 State: `build/step-2` at 0005272 or later, tree clean. Steps 3 (3a–3k) and 7 (7a–7h) are built; each sub-item had a test-writer, a fresh test review (until PASS), an implementer and a fresh implementation review (until PASS), committed by path. fleetd: 6018 pass, 4 skipped; integration 52 pass, 1 skipped; mod 487. Rulings made during the build are at the end of STEP-3-PLAN.md and STEP-7-PLAN.md (and in each test file's header). ESA vendored at 78a8056.
 
 Start here, in order:
-1. **3l's harness, no spend:** `realConfig` in test/integration/exit-run-world.ts (today it rewrites every model-set type to haiku and overwrites prompts/judge.md and fact-gatherer.md, so L1 would test nothing real), `revised` in src/backends/scripted.ts's verdict schema, and the L1–L4 live test files on the test/live/* pattern (G470 gating, cost headers). Test-writer + reviewer, as for every sub-item.
+1. **3l's harness is built** (611afaf tests, c9a4f9b code; realConfig, L1–L4 gated and bounded, one cost line per real-engine attempt). Nothing has run with the token.
 2. **The live runs only on the owner's explicit yes** (asked three times on 2026-11-05, no answer yet): L4 (Haiku chooser + digest), L1 (Opus facts + judge-tests; also check G574: the judge's fleet_git_diff resolves refs/fleet/*), L2 (spec → check-cards → spawn), L3 (one Fable rung, FLEET_LIVE_FABLE=1). ~$2–3.50 a pass, ~$10 with reruns. Record results in SPIKE.md.
 3. **The owner's O7 checklist as `fleet`** (STEP-7-PLAN.md §3; `sudo apt install fd-find` first; O7.1 can run any time). Record each result in BUILD-PLAN's verification table.
 
