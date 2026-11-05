@@ -24,7 +24,7 @@ export type GitPort = Pick<Ports, 'commitGate' | 'snapshotAndReset' | 'ownsRef'>
 export type WorkersPort = Pick<Ports, 'stopTask' | 'deliverAnswer'>;
 export type ExternalPort = Pick<Ports, 'pollExternal'>;
 export type IssuesPort = Pick<Ports, 'raiseIssue'>;
-export type ArtifactsPort = Pick<Ports, 'readArtifact' | 'writeArtifact'>;
+export type ArtifactsPort = Pick<Ports, 'readArtifact' | 'writeArtifact' | 'copyRefusal'>;
 export type ChooserPort = Pick<Ports, 'chooseType'>;
 export type CleanupPort = Pick<Ports, 'cleanup'>;
 
@@ -161,6 +161,10 @@ export class FleetPorts implements Ports {
 
   writeArtifact(...args: Parameters<Ports['writeArtifact']>): ReturnType<Ports['writeArtifact']> {
     return this.#sub.artifacts.writeArtifact(...args);
+  }
+
+  copyRefusal(...args: Parameters<NonNullable<Ports['copyRefusal']>>): string | undefined {
+    return this.#sub.artifacts.copyRefusal?.(...args);
   }
 
   cleanup(...args: Parameters<Ports['cleanup']>): ReturnType<Ports['cleanup']> {

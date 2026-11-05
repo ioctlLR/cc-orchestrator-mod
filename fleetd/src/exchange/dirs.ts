@@ -20,12 +20,9 @@ import path from 'node:path';
 import type { Paths } from '../daemon/paths.ts';
 import type { Citation, CitationGroup, TaskId } from '../domain.ts';
 import { ARTIFACT_DIR_MODE, artifactDir, isTaskId } from '../ports/artifacts.ts';
+import { EXCHANGE_MAX_BYTES } from './limits.ts';
 
-/**
- * The largest file delivered (D10): at least runners/run.ts's REPORT_CAP_BYTES (64 MiB), so a test report the
- * runner kept always fits. A literal rather than an import, so exchange does not depend on the runners.
- */
-export const EXCHANGE_MAX_BYTES = 64 * 1024 * 1024;
+export { EXCHANGE_MAX_BYTES };
 
 /** Mode of a delivered copy: readable by fleetd and group `fleet`, never writable (D7). */
 const COPY_MODE = 0o440;

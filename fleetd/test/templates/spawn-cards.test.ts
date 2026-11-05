@@ -310,6 +310,89 @@ describe('cards at the spawn (3d; G476)', () => {
   }
 });
 
+// ---- 3d review rulings (2026-11-05): the card root's post-commit escalation --------------------
+//   SC7 a send-back on it is refused, naming accept and escalate as the choices; the escalation stays open.
+//   SC8 the judge's accept re-issues the write; the same failure again lands straight on the user rung.
+//   SC9 the escalation's own transaction throwing leaves the effect row pending (no escalation, nothing settled
+//       failed); resumeEffects retries it, and the retry's failure escalates.
+
+/** SC6's swap; `breakEscalation` makes the next escalations.create after the swap throw once. Returns card 1's root. */
+async function swapped(w: World, breakEscalation = false): Promise<{ c1: TaskId; file: string }> {
+  const out = path.join(w.base, 'outside.txt');
+  fs.writeFileSync(out, `${SECRET}\n`);
+  let swappedOnce = false;
+  w.onFromWrite = (_task, from) => {
+    if (swappedOnce) return;
+    swappedOnce = true;
+    const f = path.join(artifactDir(w.p, from), 'card-1.md');
+    fs.rmSync(f);
+    fs.symlinkSync(out, f);
+    if (!breakEscalation) return;
+    const create = w.store.escalations.create.bind(w.store.escalations);
+    w.store.escalations.create = (e) => {
+      w.store.escalations.create = create;
+      throw new Error('injected: the escalation transaction fails');
+    };
+  };
+  const { spec, dir } = await toSpawn(w, ['card-1.md', 'card-2.md'], writeCards);
+  const c1 = kids(w, spec)[0];
+  assert.ok(c1 !== undefined);
+  return { c1, file: path.join(dir, 'card-1.md') };
+}
+
+/** Card 1 root's open escalations naming the file. */
+const naming = (w: World, c1: TaskId, file: string) =>
+  w.store.escalations.open(c1).filter((e) => JSON.stringify(e.trigger).includes(file));
+
+/** The open judge rung node on card 1's root, claimed and started. */
+async function startRung(w: World, c1: TaskId): Promise<TaskId> {
+  w.engine.promote();
+  const rung = one(w.store, c1, '@escalation');
+  assert.equal(rung.state, 'ready', 'the judge rung is not held');
+  const c = w.engine.claim(rung.id);
+  await w.engine.handle({ kind: 'started', task: rung.id, attempt: c.attempt });
+  return rung.id;
+}
+
+const factsState = (w: World, c1: TaskId): string | undefined => w.store.tasks.byRoot(c1).find((t) => t.node === 'facts')?.state;
+
+describe('the card root\'s post-commit escalation (3d review rulings)', () => {
+  it('SC7: a send-back is refused, naming accept and escalate; the escalation stays open', async () => {
+    const w = world();
+    const { c1, file } = await swapped(w);
+    const rung = await startRung(w, c1);
+    await assert.rejects(w.engine.handle(verdict(rung, 'send-back', { target: 'facts' })), /accept .*or escalate/);
+    assert.equal(naming(w, c1, file).length, 1, 'still open');
+    assert.equal(factsState(w, c1), 'queued', 'card 1\'s facts still held');
+  });
+
+  it('SC8: the judge accepts, the same copy fails again: straight to the user rung', async () => {
+    const w = world();
+    const { c1, file } = await swapped(w);
+    assert.equal(naming(w, c1, file)[0]?.rung, 'judge', 'the first failure lands on the judge');
+    const rung = await startRung(w, c1);
+    await w.engine.handle(verdict(rung, 'accept'));
+    const open = naming(w, c1, file);
+    assert.equal(open.length, 1);
+    assert.equal(open[0]!.rung, 'user', 'the repeat skips the judge');
+    w.engine.promote();
+    assert.equal(factsState(w, c1), 'queued', 'card 1\'s facts still held');
+  });
+
+  it('SC9: the escalation transaction throws: the effect stays pending, resumeEffects retries it', async () => {
+    const w = world();
+    const { c1, file } = await swapped(w, true);
+    const writes = () => w.store.effects.byTask(c1).filter((e) => e.op.op === 'write-artifact');
+    assert.deepEqual(writes().map((e) => e.state), ['pending'], 'left pending, not settled failed');
+    assert.deepEqual(naming(w, c1, file), [], 'nothing escalated');
+    assert.equal(factsState(w, c1), 'queued', 'card 1\'s facts held by the pending write');
+    await w.engine.resumeEffects();
+    assert.deepEqual(writes().map((e) => e.state), ['failed']);
+    assert.equal(naming(w, c1, file).length, 1, 'the retry\'s failure escalates');
+    assert.equal(factsState(w, c1), 'queued');
+  });
+});
+
 // ---- G521 -------------------------------------------------------------------------------------
 
 const ok = (text: string): HaikuResult => ({ ok: true, text, usage: [] });

@@ -29,14 +29,18 @@ export interface Ports {
   pollExternal(task: TaskRow, key?: number): void;
   /** A running worker's task was cancelled or superseded. */
   stopTask(task: TaskRow, why: 'cancel' | 'superseded', key?: number): void;
-  /** Haiku in step 3; the first candidate in fakes (4d, steering). */
-  chooseType(candidates: string[], task: TaskRow): Promise<string>;
+  /** Haiku in step 3; the first candidate in fakes (4d, steering). `o.account` is the task's pipeline's account,
+   *  given because the row may come from a rolled-back transaction whose pipeline row does not exist (G521). */
+  chooseType(candidates: string[], task: TaskRow, o?: { account: AccountName }): Promise<string>;
   /** needs-input → running (4d). */
   deliverAnswer(task: TaskRow, answer: unknown, key?: number): void;
   /** A query: a completed task's declared `out` artifact (step 2: its artifact dir); undefined when none. */
   readArtifact(task: TaskRow, name: string): unknown;
-  /** An effect: the pipeline input on its root, and the implicit spec parent's `cards[]` on its decompose. */
-  writeArtifact(task: TaskRow, name: string, value: unknown, key?: number): void;
+  /** An effect: the pipeline input on its root, and the implicit spec parent's `cards[]` on its decompose. With
+   *  `o.from` (a spawn's list holder, 3d): the value's citations of from's artifact dir are copied and cited in task's. */
+  writeArtifact(task: TaskRow, name: string, value: unknown, key?: number, o?: { from?: TaskId }): void;
+  /** A query (3d, G528): why writeArtifact with `from` would refuse `value`, or undefined; read-only. Absent: never. */
+  copyRefusal?(from: TaskRow, value: unknown): string | undefined;
   /** §4 Cleanup (G46, G240): a closed or cancelled pipeline's leftovers removed; fire and forget, idempotent
    *  (startup cleanup re-runs what a crash left). */
   cleanup(root: TaskId, key?: number): void;

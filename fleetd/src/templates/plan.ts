@@ -84,7 +84,8 @@ export type Op =
   | { op: 'raise-issue'; issue: IssueSpec }
   | { op: 'poll-external'; task: TaskId }
   | { op: 'stop'; task: TaskId; why: 'cancel' | 'superseded' }
-  | { op: 'write-artifact'; task: TaskId; name: string; value: unknown }
+  /** `from`: a spawn's list holder, whose artifact-dir files the value cites (3d: copied into task's dir). */
+  | { op: 'write-artifact'; task: TaskId; name: string; value: unknown; from?: TaskId }
   | { op: 'deliver-answer'; task: TaskId; answer: unknown }
   /** §4 Cleanup (G46, G240): a closed pipeline's worktree, branch, refs/fleet/<root>/ and job dirs; queued by `close`. */
   | { op: 'cleanup'; root: TaskId }

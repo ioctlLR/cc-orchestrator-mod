@@ -106,11 +106,13 @@ class NeedsChoice extends Error {
   readonly key: string;
   readonly candidates: string[];
   readonly row: TaskRow;
-  constructor(key: string, candidates: string[], row: TaskRow) {
+  readonly account: AccountName;
+  constructor(key: string, candidates: string[], row: TaskRow, account: AccountName) {
     super(`steering: chooseType needed for ${key}`);
     this.key = key;
     this.candidates = candidates;
     this.row = row;
+    this.account = account;
   }
 }
 const MAX_CHOICES = 8;
@@ -194,32 +196,58 @@ export class TemplateEngine {
    */
   promote(): TaskId[] {
     const moved: TaskId[] = [];
-    this.#runSync((tx) => {
-      const v = this.#view(tx.cfg);
-      for (;;) {
-        let changed = false;
-        for (const { join, spawn } of this.#releasableJoins(v)) {
-          this.#apply(tx, planJoinRelease(v, this.#ctx(join) as TemplateNodeCtx, spawn));
-          changed = true;
-        }
-        for (const id of promoteQueued(this.#store, (t) => revisionHolds(v, t))) {
-          if (!isEngineRun(this.#task(id))) {
-            moved.push(id);
-            continue;
-          }
-          const c = this.#ctx(id);
-          this.#apply(tx, c.node === undefined ? planRungEntry(v, c) : planEntry(c, this.#entryFacts(c, tx.cfg)));
-          changed = true;
-        }
-        for (const t of this.#store.tasks.inState('dep-failed')) {
-          const deps = this.#store.tasks.deps(t.id).map((d) => ({ id: d, state: this.#task(d).state }));
-          this.#apply(tx, planDepFailed(v, t, deps));
-          changed = true;
-        }
-        if (!changed) break;
-      }
-    });
+    for (let again = true; again;) {
+      again = this.#runSync((tx) => this.#promotePass(tx, moved));
+    }
     return moved.filter((id) => this.#store.tasks.get(id)?.state === 'ready');
+  }
+
+  /**
+   * One promote transaction to a fixpoint. A spawned card's node is held while its card is not written (G528);
+   * returns whether a card write this pass queued held one, so promote passes again once it is issued.
+   */
+  #promotePass(tx: Tx, moved: TaskId[]): boolean {
+    const v = this.#view(tx.cfg);
+    const waited = new Set<number>();
+    const hold = (t: TaskRow): boolean => {
+      if (revisionHolds(v, t)) return true;
+      const w = this.#cardWait(t);
+      if (w !== undefined) waited.add(w);
+      return w !== undefined;
+    };
+    for (;;) {
+      let changed = false;
+      for (const { join, spawn } of this.#releasableJoins(v)) {
+        this.#apply(tx, planJoinRelease(v, this.#ctx(join) as TemplateNodeCtx, spawn));
+        changed = true;
+      }
+      for (const id of promoteQueued(this.#store, hold)) {
+        if (!isEngineRun(this.#task(id))) {
+          moved.push(id);
+          continue;
+        }
+        const c = this.#ctx(id);
+        this.#apply(tx, c.node === undefined ? planRungEntry(v, c) : planEntry(c, this.#entryFacts(c, tx.cfg)));
+        changed = true;
+      }
+      for (const t of this.#store.tasks.inState('dep-failed')) {
+        const deps = this.#store.tasks.deps(t.id).map((d) => ({ id: d, state: this.#task(d).state }));
+        this.#apply(tx, planDepFailed(v, t, deps));
+        changed = true;
+      }
+      if (!changed) break;
+    }
+    return tx.fx.some((id) => waited.has(id));
+  }
+
+  /**
+   * G528: the card write (a `write-artifact` with `from`) on a spawned pipeline's root that holds its nodes: the
+   * latest such effect row's id while it is not done (pending, or failed and escalated), else undefined.
+   */
+  #cardWait(t: TaskRow): number | undefined {
+    if (t.id === t.root || isRungNode(t)) return undefined;
+    const w = this.#store.effects.byTask(t.root).filter((e) => e.op.op === 'write-artifact' && e.op.from !== undefined).at(-1);
+    return w !== undefined && w.state !== 'done' ? w.id : undefined;
   }
 
   /** ready → assigned: the scheduler's call (4b's claim; G29 replacement). */
@@ -239,7 +267,7 @@ export class TemplateEngine {
     const t = this.#task(task);
     const pending = asRecord(t.notes)[STEER_KEY];
     if (!Array.isArray(pending)) return;
-    const type = await this.#ports.chooseType(pending as string[], t);
+    const type = await this.#ports.chooseType(pending as string[], t, { account: this.#pipeline(t.root).row.account });
     this.#store.tx(() => {
       const now = this.#task(task);
       const { [STEER_KEY]: _done, ...rest } = asRecord(now.notes);
@@ -382,7 +410,8 @@ export class TemplateEngine {
         return tx;
       } catch (err) {
         if (!(err instanceof NeedsChoice) || pass >= MAX_CHOICES) throw err;
-        choices.set(err.key, await this.#ports.chooseType(err.candidates, err.row));
+        // G521: the row's pipeline was rolled back with the transaction, so its account is passed.
+        choices.set(err.key, await this.#ports.chooseType(err.candidates, err.row, { account: err.account }));
       }
     }
   }
@@ -442,10 +471,33 @@ export class TemplateEngine {
       this.#call(rec);
     } catch (err) {
       this.#effectFailed(rec, err);
+      if (rec.op.op === 'write-artifact' && rec.op.from !== undefined) {
+        this.#cardFailed(rec, rec.op.task, rec.op.from, errorText(err));
+        return;
+      }
       this.#trySettle(rec.id, 'failed', errorText(err));
       return;
     }
     this.#trySettle(rec.id, 'done');
+  }
+
+  /**
+   * G528: a card copy refused after the commit (the writer's file changed since the entry check) is settled 'failed'
+   * and escalated at fleetd like a failed async effect (the rung's accept re-issues it); #cardWait holds the card's
+   * nodes meanwhile. A repeat failure of the same write (same root and `from`) goes straight to the user rung. When
+   * that transaction throws, the row stays pending for resumeEffects (never failed with nothing escalated).
+   */
+  #cardFailed(rec: EffectRow, root: TaskId, from: TaskId, error: string): void {
+    try {
+      this.#runSync((t) => {
+        const repeat = this.#store.effects.byTask(root).some((e) => e.id !== rec.id && e.state === 'failed'
+          && e.op.op === 'write-artifact' && e.op.from === from);
+        this.#store.effects.settle(rec.id, 'failed', error);
+        this.#effectEscalation(t, rec.op, error, repeat ? 'user' : undefined);
+      });
+    } catch (err) {
+      log('error', 'template engine: a failed card copy could not be escalated; its effect stays pending', { effect: rec.id, root, err });
+    }
   }
 
   /** The issue counted durably (tries + 1, outside any transaction) before the port call; undefined when it could not be (not issued). */
@@ -474,7 +526,10 @@ export class TemplateEngine {
       case 'raise-issue': this.#ports.raiseIssue(op.issue, key); return undefined;
       case 'poll-external': this.#ports.pollExternal(this.#task(op.task), key); return undefined;
       case 'stop': this.#ports.stopTask(this.#task(op.task), op.why, key); return undefined;
-      case 'write-artifact': this.#ports.writeArtifact(this.#task(op.task), op.name, op.value, key); return undefined;
+      case 'write-artifact':
+        if (op.from === undefined) this.#ports.writeArtifact(this.#task(op.task), op.name, op.value, key);
+        else this.#ports.writeArtifact(this.#task(op.task), op.name, op.value, key, { from: op.from });
+        return undefined;
       case 'deliver-answer': this.#ports.deliverAnswer(this.#task(op.task), op.answer, key); return undefined;
       case 'cleanup': this.#ports.cleanup(op.root, key); return undefined;
       case 'commit-gate': {
@@ -507,12 +562,12 @@ export class TemplateEngine {
    * Ruling 3: a failed effect escalates at fleetd on the task it was issued for; the rung's accept
    * re-issues it (a new row). Nothing for an effect with no task, or whose pipeline is no longer open.
    */
-  #effectEscalation(tx: Tx, op: EffectOp, error: string): void {
+  #effectEscalation(tx: Tx, op: EffectOp, error: string, rung?: Rung): void {
     if (!('task' in op)) return;
     const t = this.#store.tasks.get(op.task);
     if (!t || this.#store.pipelines.get(t.root)?.state !== 'open') return;
     const trigger = { kind: 'effect', effect: op.op, error, op };
-    this.#applyOp(tx, { op: 'ladder-open', task: t.id, trigger, rung: landingRung(trigger) });
+    this.#applyOp(tx, { op: 'ladder-open', task: t.id, trigger, rung: rung ?? landingRung(trigger) });
   }
 
   #apply(tx: Tx, plan: Plan): void {
@@ -697,7 +752,7 @@ export class TemplateEngine {
     } else {
       const key = `${t.root}/${t.node}/${t.seq}`;
       type = tx.choices.get(key);
-      if (type === undefined) throw new NeedsChoice(key, d.choose, structuredClone(t));
+      if (type === undefined) throw new NeedsChoice(key, d.choose, structuredClone(t), account);
       if (!d.choose.includes(type)) return;
     }
     if (!tx.cfg.agents.has(type)) return;
@@ -710,7 +765,7 @@ export class TemplateEngine {
   #createPipeline(tx: Tx, o: {
     def: TemplateDef; account: AccountName; project: ProjectKey | null; parent: TaskId | null; implicit: boolean;
     defaults: TaskDefaults; limits: Rounds; judge: 'project' | 'general' | null; created_by: string;
-    input?: { value: unknown };
+    input?: { value: unknown; from?: TaskId };
   }): TaskId {
     const root = this.#store.tasks.insert({
       template: o.def.name, node: '@root', fn: null, performer: null, seq: 0, parent: o.parent, project: o.project,
@@ -721,7 +776,10 @@ export class TemplateEngine {
       root, template: o.def.name, template_def: structuredClone(o.def), account: o.account,
       ...(o.parent !== null ? { parent_task: o.parent } : {}), round_limits: o.limits, implicit_parent: o.implicit,
     });
-    if (o.input) this.#applyOp(tx, { op: 'write-artifact', task: root, name: o.def.input, value: o.input.value });
+    if (o.input) {
+      const from = o.input.from;
+      this.#applyOp(tx, { op: 'write-artifact', task: root, name: o.def.input, value: o.input.value, ...(from !== undefined ? { from } : {}) });
+    }
     return root;
   }
 
@@ -794,12 +852,16 @@ export class TemplateEngine {
     const s = this.#task(spawnTask);
     const parent = this.#pipeline(s.root);
     const pr = this.#task(s.root);
+    // 3d (G476): the list holder's artifact-dir files an item cites are copied into the child root's own dir.
+    const over = nodeDef(parent.def, s.node).spawn?.over;
+    const from = over === undefined ? undefined : latestDoneDeclaring(this.#store, s.root, over)?.id;
     const roots: TaskId[] = [];
     for (const item of items) {
       const root = this.#createPipeline(tx, {
         def, account: parent.row.account, project: pr.project, parent: spawnTask, implicit: false,
         defaults: { max_attempts: pr.max_attempts, budget_active_ms: pr.budget_active_ms, priority: pr.priority },
-        limits: roundLimits(tx.cfg, def, undefined), judge: pr.judge, created_by: CREATED_BY_FLEETD, input: { value: item.input },
+        limits: roundLimits(tx.cfg, def, undefined), judge: pr.judge, created_by: CREATED_BY_FLEETD,
+        input: { value: item.input, ...(from !== undefined ? { from } : {}) },
       });
       const deps = [...(item.roots ?? []), ...(item.deps ?? []).map((i) => roots[i] as TaskId)];
       this.#steer(tx, this.#createNode(root, firstNode(def), deps, CREATED_BY_FLEETD));
@@ -849,8 +911,15 @@ export class TemplateEngine {
     if (n.function === 'spawn') {
       const spec = n.spawn as { template: string; over: string };
       const holder = latestDoneDeclaring(this.#store, c.task.root, spec.over);
-      const items = holder ? parseSpawnItems(this.#ports.readArtifact(holder, spec.over))
+      let items = holder ? parseSpawnItems(this.#ports.readArtifact(holder, spec.over))
         : { error: 'no completed node declares it' };
+      // G528: a card file the copy would refuse escalates here, before any child exists (spawn-input).
+      if (holder && Array.isArray(items)) {
+        for (const [i, item] of items.entries()) {
+          const why = this.#ports.copyRefusal?.(holder, item.input);
+          if (why !== undefined) { items = { error: `item ${i}: ${why}` }; break; }
+        }
+      }
       return { kind: 'spawn', items, templateKnown: cfg.templates.has(spec.template) };
     }
     if (n.function === 'join') return { kind: 'join' };

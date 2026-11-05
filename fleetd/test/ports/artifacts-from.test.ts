@@ -220,7 +220,7 @@ describe('writeArtifact with from: refusals (3d; dirs.ts copy rules; AF3, AF4)',
     const at = (p: string): CitationGroup[] => [{ header: 'Card', citations: [{ path: p }] }];
     assertRefused(f, at(path.join(other, 'theirs.md')), path.join(other, 'theirs.md'), 'another task');
     assertRefused(f, at(f.outside), f.outside, 'outside the state dir');
-    const climb = `${f.src}/../../../outside.txt`;
+    const climb = `${f.src}/../../../../outside.txt`;
     assert.equal(fs.readFileSync(climb, 'utf8'), `${SECRET}\n`, 'control: the `..` path does reach the outside file');
     assertRefused(f, at(climb), climb, 'dot-dot');
   });

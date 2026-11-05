@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { haiku, HaikuDeps } from '../anthropic/haiku.ts';
 import type { AnthropicMeter } from '../anthropic/usage.ts';
 import type { FleetConfig, TemplateDef } from '../config/types.ts';
+import type { AccountName } from '../domain.ts';
 import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
 import { nodeDef } from '../templates/walk.ts';
@@ -27,26 +28,30 @@ export class HaikuChooser implements ChooserPort {
     meter: Pick<AnthropicMeter, 'level'>; systemHead: () => string; configDir: string; timeoutMs?: number;
   }) { this.#d = d; }
 
-  async chooseType(candidates: string[], task: TaskRow): Promise<string> {
+  async chooseType(candidates: string[], task: TaskRow, o?: { account: AccountName }): Promise<string> {
     const first = candidates[0];
     if (first === undefined) throw new Error(`chooseType (task ${task.id}): no candidates`);
     if (candidates.length === 1) return first;
     try {
       // Synchronously, before any await: a rolled-back root id can be reused by a later pipeline.
+      // G521: the account the engine passed, else the pipeline's; no pipeline row (a spawn's transaction rolled back):
+      // the row's own inputs.
       const pipeline = this.#d.store.pipelines.get(task.root);
-      if (pipeline === undefined) return first;
+      const account = o?.account ?? pipeline?.account;
+      if (account === undefined) return first;
       const d = this.#d;
       const cfg = d.config();
+      const inputs = pipeline !== undefined ? nodeDef(pipeline.template_def as TemplateDef, task.node).in ?? [] : task.in_artifacts;
       const user = [
         ...candidates.map((n) => this.#line(n, cfg)),
         `node: ${task.node}`,
-        `inputs: ${(nodeDef(pipeline.template_def as TemplateDef, task.node).in ?? []).join(', ')}`,
+        `inputs: ${inputs.join(', ')}`,
       ].join('\n');
       const system = `${d.systemHead()}\n\n${PURPOSE}`;
       for (let i = 0; i < 2; i++) {
-        if (d.meter.level(pipeline.account) >= cfg.policy.anthropic_levers.cap) return first;
+        if (d.meter.level(account) >= cfg.policy.anthropic_levers.cap) return first;
         const r = await d.call(d.deps, {
-          account: pipeline.account, purpose: 'choose', system, user, timeoutMs: d.timeoutMs ?? CHOOSER_TIMEOUT_MS,
+          account, purpose: 'choose', system, user, timeoutMs: d.timeoutMs ?? CHOOSER_TIMEOUT_MS,
         });
         if (!r.ok) return first;
         const text = r.text.trim();

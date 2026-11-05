@@ -52,6 +52,11 @@ export class EffectRepo {
     return r ? toEffect(r) : undefined;
   }
 
+  /** The task's rows, in id order. */
+  byTask(task: TaskId): EffectRow[] {
+    return rows(this.store.db, 'SELECT * FROM effects WHERE task = ? ORDER BY id', task).map(toEffect);
+  }
+
   /** The pending rows, in id order. */
   pending(): EffectRow[] {
     return rows(this.store.db, "SELECT * FROM effects WHERE state = 'pending' ORDER BY id").map(toEffect);

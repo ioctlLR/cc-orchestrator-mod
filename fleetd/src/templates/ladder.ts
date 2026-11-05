@@ -171,6 +171,11 @@ function resolveAccept(v: View, node: TaskRow, rec: LadderRecord, rung: Rung, ro
 function resolveSendBack(v: View, node: TaskRow, rec: LadderRecord, rung: Rung, target: string | undefined, rollback: string | undefined): Plan {
   const esc = escalationRow(v, rec);
   const e = v.task(esc.task);
+  // Ruling (3d review): a failed effect's escalation, or one on a pipeline root, has no node to send back to.
+  if ((esc.trigger as { kind?: string } | null)?.kind === 'effect' || e.id === e.root) {
+    throw new Error(`send-back from rung ${node.id}: escalation ${esc.id} is a failed effect on task ${e.id}; `
+      + 'accept (re-issue the effect) or escalate instead');
+  }
   const def = v.def(e.root);
   if (target === undefined || !def.nodes.some((n) => n.id === target)) {
     throw new Error(`send-back from rung ${node.id} to ${String(target)}: not a node of ${def.name}`);
