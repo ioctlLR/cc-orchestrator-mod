@@ -122,7 +122,7 @@ describe('3l L3: one Fable rung (FLEET_LIVE_ANTHROPIC=1, FLEET_LIVE_FABLE=1)', {
     const claudeDirs = fa.map((a) => path.join(W.dirs.state, 'workers', String(a.task), String(a.n)));
     const jobDirs = ta.map((a) => jobDirFor(path.join(W.dirs.state, 'esa'), a.task, a.n));
     await cancelAndAssertClean(W, cardRoot, specRoot, [...jobDirs, ...claudeDirs]);
-    printUsage(W, '3l-L3');
+    await printUsage(W, '3l-L3');
     assertNoToken(W, W.token!);
     await stopWorld(W);
     assertNoToken(W, W.token!);

@@ -141,7 +141,7 @@ describe('3l L1: the exit run on config.example (FLEET_LIVE_ANTHROPIC=1)', { ski
     const claudeDirs = [...fa, ...ja].map((a) => path.join(w!.dirs.state, 'workers', String(a.task), String(a.n)));
     const jobDirs = ta.map((a) => jobDirFor(path.join(w!.dirs.state, 'esa'), a.task, a.n));
     await cancelAndAssertClean(w, cardRoot, specRoot, [...jobDirs, ...claudeDirs]);
-    printUsage(w, '3l-L1');
+    await printUsage(w, '3l-L1');
     assertNoToken(w, w.token!);
     await stopWorld(w);
     assertNoToken(w, w.token!);

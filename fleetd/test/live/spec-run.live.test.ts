@@ -170,7 +170,7 @@ describe('3l L2: the spec run to the spawn (FLEET_LIVE_ANTHROPIC=1)', { skip: SK
       .filter((a) => ranOnEngine(W, a.id));
     assert.deepEqual(cardApi, [], 'G495: no card node ran on the real engine');
 
-    printUsage(W, '3l-L2');
+    await printUsage(W, '3l-L2');
     assertNoToken(W, W.token!);
     await stopWorld(W);
     assertNoToken(W, W.token!);

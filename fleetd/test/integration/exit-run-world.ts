@@ -384,17 +384,25 @@ export function assertNoToken(w: ExitWorld, token: string): void {
  * line for the orchestrator to record. The cost comes from fleetd's per-attempt log lines (the G596 seam in the
  * header): exactly one per attempt that ran on the real engine, else this fails naming the attempts.
  */
-export function printUsage(w: ExitWorld, label: string): void {
+export async function printUsage(w: ExitWorld, label: string): Promise<void> {
   const rows = q(w, `SELECT model, span_s, window_start, input, output, cache_read, cache_write, weighted FROM usage
     WHERE account = 'owner' ORDER BY model, span_s, window_start`);
-  const costs = new Map<number, number[]>();
-  for (const line of `${w.proc.stdout()}\n${w.proc.stderr()}`.split('\n')) {
-    let r: unknown;
-    try { r = JSON.parse(line); } catch { continue; }
-    const { attempt, costUSD } = (r ?? {}) as { attempt?: unknown; costUSD?: unknown };
-    if (typeof attempt === 'number' && typeof costUSD === 'number') costs.set(attempt, [...(costs.get(attempt) ?? []), costUSD]);
-  }
+  const costLines = (): Map<number, number[]> => {
+    const costs = new Map<number, number[]>();
+    for (const line of `${w.proc.stdout()}\n${w.proc.stderr()}`.split('\n')) {
+      let r: unknown;
+      try { r = JSON.parse(line); } catch { continue; }
+      const { attempt, costUSD } = (r ?? {}) as { attempt?: unknown; costUSD?: unknown };
+      if (typeof attempt === 'number' && typeof costUSD === 'number') costs.set(attempt, [...(costs.get(attempt) ?? []), costUSD]);
+    }
+    return costs;
+  };
   const real = q<{ id: number }>(w, 'SELECT id FROM attempts ORDER BY id').map((a) => a.id).filter((id) => ranOnEngine(w, id));
+  // The line comes when the process exits, up to OUTCOME_TERM_MS + KILL_AFTER_TERM_MS after its outcome (3l L2: a
+  // cancel right after a verdict reached here first). Wait that long, then assert.
+  await pollUntil(w.proc, 'a cost line for every real attempt', () => real.every((id) => costLines().has(id)) ? true : undefined, 30_000)
+    .catch(() => undefined);
+  const costs = costLines();
   assert.deepEqual(real.filter((id) => costs.get(id)?.length !== 1), [],
     `G596: one costUSD line per real-engine attempt (attempt → lines): ${JSON.stringify([...costs])}, real: ${JSON.stringify(real)}`);
   const usd = real.reduce((n, id) => n + costs.get(id)![0]!, 0);
