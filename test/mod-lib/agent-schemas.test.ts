@@ -29,9 +29,15 @@
 //     `to: enum fable|user` (DESIGN §10, EngineEvent escalate), added to RESULT_TOOLS with 4j.
 //  S4 the rest, from DESIGN §10 and fleetd's EngineEvent (templates/engine.ts):
 //     fleet_verdict { decision: enum accept|send-back|spec-revision|escalate, target?: string,
-//       notes, revised?: groups, carry_snapshot?: boolean, rollback_to?: string, citations: groups },
-//       required [decision, notes, citations]; `notes`' type is not pinned (VerdictNotes is a string
-//       or a reviser's { kind, text }).
+//       notes, revised?: groups, carry_snapshot?: boolean, rollback_to?: string, user_only?: boolean,
+//       citations: groups }, required [decision, notes, citations]; `notes`' type is not pinned
+//       (VerdictNotes is a string or a reviser's { kind, text }).
+//     3e (STEP-3-PLAN §3 3e; DESIGN §4 Escalation "the judge ... marks it user-only and skips
+//       Fable"): `user_only` is an optional boolean, the same name fleetd's EngineEvent verdict
+//       (templates/engine.ts), ClaudeBackend and ladder.ts nextRung read; without it the schema's
+//       `additionalProperties: false` refuses the judge's mark. Its description names `user_only`
+//       (the one place the model learns of it) and, in the same sentence, that it skips Fable;
+//       wording otherwise not pinned.
 //     fleet_ask { question: string minLength 1, citations: groups }, both required (EngineEvent
 //       `question`; DESIGN §10's local fleet_ask { question, citations }).
 //     fleet_answer { answer: string minLength 1, citations: groups }, both required, no question id
@@ -158,7 +164,7 @@ describe("S3 the shared two match fleetd's RESULT_TOOLS", () => {
 describe('S4 fleet_verdict, fleet_ask, fleet_answer', () => {
   test('fleet_verdict (DESIGN §10; EngineEvent verdict)', () => {
     const s = schema('fleet_verdict')
-    assert.deepEqual(sorted(Object.keys(s.properties)), sorted(['decision', 'target', 'notes', 'revised', 'carry_snapshot', 'rollback_to', 'citations']))
+    assert.deepEqual(sorted(Object.keys(s.properties)), sorted(['decision', 'target', 'notes', 'revised', 'carry_snapshot', 'rollback_to', 'user_only', 'citations']))
     assert.deepEqual(sorted(s.required), sorted(['decision', 'notes', 'citations']))
     assert.equal(s.properties.decision!.type, 'string')
     assert.deepEqual(sorted(s.properties.decision!.enum as string[]), sorted(['accept', 'send-back', 'spec-revision', 'escalate']))
@@ -167,6 +173,17 @@ describe('S4 fleet_verdict, fleet_ask, fleet_answer', () => {
     assert.equal(s.properties.carry_snapshot!.type, 'boolean')
     assert.deepEqual(s.properties.citations, GROUPS())
     assert.deepEqual(s.properties.revised, GROUPS())
+  })
+  test('fleet_verdict carries an optional boolean user_only (3e; DESIGN §4 Escalation)', () => {
+    const s = schema('fleet_verdict')
+    assert.ok(Object.hasOwn(s.properties, 'user_only'), 'fleet_verdict has no user_only: additionalProperties false refuses the judge\'s mark')
+    assert.equal(s.properties.user_only!.type, 'boolean')
+    assert.ok(!(s.required ?? []).includes('user_only'))
+    const d = AGENT_DESCRIPTIONS.fleet_verdict
+    assert.match(d, /user_only/)
+    // What it does, not its wording: the sentence naming user_only says it skips Fable (review [should]).
+    const sentence = d.split(/(?<=[.;])\s+/).find((x) => x.includes('user_only')) ?? ''
+    assert.match(sentence, /fable/i, 'the description must say user_only skips Fable')
   })
   test('fleet_ask { question, citations }', () => {
     const s = schema('fleet_ask')
