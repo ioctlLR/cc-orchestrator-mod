@@ -68,9 +68,9 @@ export const spawnRunner: Runner = (cmd, args, o) => new Promise((resolve) => {
 
 const tail = (r: RunResult): string => `${r.stderr}\n${r.stdout}`.trim().split('\n').slice(-5).join('; ') || `status ${r.status}`;
 
-interface Entry { rel: string; abs: string; st: fs.Stats }
+export interface Entry { rel: string; abs: string; st: fs.Stats }
 /** Every entry under `dir` (lstat: a link is never followed), `dir` itself first as rel ''. */
-function walk(dir: string): Entry[] {
+export function walk(dir: string): Entry[] {
   const out: Entry[] = [];
   const go = (rel: string): void => {
     const abs = rel === '' ? dir : path.join(dir, rel);
@@ -83,7 +83,7 @@ function walk(dir: string): Entry[] {
 }
 
 /** Removes `dir`, first making its real dirs owner-writable; links are unlinked, never followed. */
-function removeTree(dir: string): void {
+export function removeTree(dir: string): void {
   const open = (d: string): void => {
     try { fs.chmodSync(d, 0o700); } catch { return; }
     for (const e of fs.readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) open(path.join(d, e.name));
@@ -279,9 +279,11 @@ export async function stageRelease(o: StageOpts): Promise<{ dir: string; manifes
     const checkLinks = (): void => {
       for (const e of walk(out).filter((x) => x.st.isSymbolicLink())) {
         const t = fs.readlinkSync(e.abs);
-        let real: string;
-        try { real = fs.realpathSync(e.abs); } catch { real = path.resolve(path.dirname(path.join(realOut, e.rel)), t); }
-        if (path.isAbsolute(t) || !real.startsWith(realOut + path.sep)) throw new StageError('link', `${e.rel} -> ${t} leaves the release`);
+        // The kernel's resolution, a dangling link refused: a chain of links escapes where a lexical check (or JS
+        // realpath, which collapses `link/..`) sees inside (7d review).
+        let real = '';
+        try { real = fs.realpathSync.native(e.abs); } catch { /* dangling or a loop: refused below */ }
+        if (path.isAbsolute(t) || !real.startsWith(realOut + path.sep)) throw new StageError('link', `${e.rel} -> ${t} leaves the release or does not resolve`);
       }
     };
     checkLinks();

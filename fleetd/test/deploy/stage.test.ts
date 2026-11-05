@@ -213,7 +213,10 @@ function world(o: WorldOpts = {}): World {
   }
   exe(path.join(repo, 'fleetd/assets/git-hooks/pre-receive'), '#!/bin/sh\nexit 0\n', 0o775);
   for (const s of SHIMS) exe(path.join(repo, 'fleetd/bin', s), fs.readFileSync(path.join(FLEETD, 'bin', s), 'utf8'), 0o775);
-  for (const [rel, target] of Object.entries(o.trackedLinks ?? {})) fs.symlinkSync(target, path.join(repo, rel));
+  for (const [rel, target] of Object.entries(o.trackedLinks ?? {})) {
+    fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+    fs.symlinkSync(target, path.join(repo, rel));
+  }
   sh(repo, ['init', '-q', '-b', 'main']);
   sh(repo, ['add', '-A']);
   sh(repo, ['commit', '-q', '-m', 'fixture']);
@@ -822,6 +825,9 @@ describe('fleet deploy stage (7c)', { skip: SKIP }, () => {
       ['an absolute link in a listed package', { nmLinks: { 'zod/abs-link': '@@ROOT@@/owner/config/fleet/accounts/owner.json' } }, 'link', /abs-link/],
       ['a link escaping the release from the pi release', { piLinks: { 'node_modules/esc-pi': '../../../../../../owner' } }, 'link', /esc-pi/],
       ['a committed link under mod/ escaping the release', { trackedLinks: { 'mod/esc-mod': '../../owner' } }, 'link', /esc-mod/],
+      // 7d review: lexically inside, but the kernel resolves `up/..` from where `up` points, outside the release.
+      ['a two-link chain under mod/ escaping the release', { trackedLinks: { 'mod/a/b/c/d/e/up': '../../../..', 'mod/a/b/c/d/e/esc': `up/${'../'.repeat(6)}owner` } }, 'link', /esc/],
+      ['a dangling committed link under mod/', { trackedLinks: { 'mod/dangle': 'no-such-file' } }, 'link', /dangle/],
     ];
     for (const [name, wo, step, msg] of cases) {
       it(`${name} → ${step}`, async () => {

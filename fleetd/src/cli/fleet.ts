@@ -35,13 +35,15 @@ import { signalLiveGit } from '../git/run.ts';
 import { ensureConfigDir, readAll, readTty, Refusal, UsageError } from './secret-io.ts';
 import { SocketError, callFleetd, fleetSocket, replyMessage } from './socket-client.ts';
 import { tokenSet } from './token-set.ts';
-import { DEPLOY_STAGE_USAGE, deployStage } from '../deploy/cli.ts';
+import { DEPLOY_INSTALL_USAGE, DEPLOY_STAGE_USAGE, DEPLOY_USAGE, deploy, deployInstall, deployStage } from '../deploy/cli.ts';
 
 const USAGE = [
   'usage: fleet router-key set [--config-dir <dir>]',
   '       fleet token set <account> [--config-dir <dir>]',
   '       fleet github-token set <account> [--config-dir <dir>]',
+  `       ${DEPLOY_USAGE}`,
   `       ${DEPLOY_STAGE_USAGE}`,
+  `       ${DEPLOY_INSTALL_USAGE}`,
   '       fleet project add <checkout> --account <a> [--source local|GitHub --org <o>] [--socket <path>]',
 ].join('\n');
 
@@ -207,6 +209,15 @@ async function main(argv: string[]): Promise<number> {
     }
     if (cmd === 'deploy' && sub === 'stage') {
       await deployStage(rest);
+      return 0;
+    }
+    if (cmd === 'deploy' && sub === 'install') {
+      await deployInstall(rest);
+      return 0;
+    }
+    if (cmd === 'deploy') {
+      // `fleet deploy --allow-dirty`: its flags arrive as `sub`.
+      await deploy(sub === undefined ? rest : [sub, ...rest]);
       return 0;
     }
     if (cmd === 'project' && sub === 'add') {

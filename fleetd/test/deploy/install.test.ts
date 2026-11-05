@@ -240,7 +240,10 @@ function lay(o: RelOpts = {}): Rel {
     if (e.st.isSymbolicLink()) continue;
     fs.chmodSync(e.abs, e.st.isDirectory() || e.st.mode & 0o111 ? 0o750 : 0o640);
   }
-  for (const [rel, target] of Object.entries(o.links ?? {})) fs.symlinkSync(target, path.join(dir, rel));
+  for (const [rel, target] of Object.entries(o.links ?? {})) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.symlinkSync(target, path.join(dir, rel));
+  }
   for (const [rel, mode] of Object.entries(o.modes ?? {})) {
     if (!fs.existsSync(path.join(dir, rel))) file(rel, `#!/bin/sh\n# ${rel}\n`);
     fs.chmodSync(path.join(dir, rel), mode);
@@ -752,6 +755,48 @@ describe('fleet deploy install (7d)', { skip: SKIP }, () => {
         assert.deepEqual(fakeLog(bad), [], 'probed a release with an escaping link');
       });
     }
+
+    // 7d implementation review: `up` -> <version>/mod/a, so the kernel resolves `up/..`×6 to <home>/.config/…, while the
+    // lexical check (and JS realpath, which collapses `up/..`) lands inside mod/. Ruling: the kernel's realpath, dangling
+    // refused.
+    const CHAIN = { 'mod/a/b/c/d/e/up': '../../../..', 'mod/a/b/c/d/e/esc': `up/${'../'.repeat(6)}.config/fleet/accounts/owner.token` };
+    const kernelCases: [string, Record<string, string>, boolean][] = [
+      ['a two-link chain escaping to fleet\'s token (present)', CHAIN, true],
+      ['a two-link chain escaping to fleet\'s token (absent, so dangling now)', CHAIN, false],
+      ['a dangling link', { 'mod/dangle': 'no-such-file' }, false],
+    ];
+    for (const [what, links, token] of kernelCases) {
+      it(`${what}: refused (copy), the prefix unchanged, no probe`, async () => {
+        const a = lay();
+        const bad = lay({ links });
+        const h = home();
+        const tok = path.join(h.home, '.config/fleet/accounts/owner.token');
+        if (token) {
+          fs.mkdirSync(path.dirname(tok), { recursive: true });
+          fs.writeFileSync(tok, 'SECRET');
+        }
+        if (links === CHAIN) {
+          const rel = path.join(h.prefix, bad.version);
+          assert.ok(path.resolve(path.join(rel, 'mod/a/b/c/d/e'), CHAIN['mod/a/b/c/d/e/esc']).startsWith(rel + path.sep), 'control: lexically inside');
+        }
+        await install({ staged: a.dir, home: h.home });
+        const before = snapshot(h.prefix);
+        await refused({ staged: bad.dir, home: h.home }, 'copy');
+        assert.equal(snapshot(h.prefix), before);
+        assert.deepEqual(fakeLog(bad), []);
+      });
+    }
+
+    it('a FIFO in the stage: refused (copy) without hanging, the prefix unchanged', { timeout: 30_000 }, async () => {
+      const a = lay();
+      const bad = lay();
+      assert.equal(spawnSync('/usr/bin/mkfifo', [path.join(bad.dir, 'mod/fifo')]).status, 0);
+      const h = home();
+      await install({ staged: a.dir, home: h.home });
+      const before = snapshot(h.prefix);
+      await refused({ staged: bad.dir, home: h.home }, 'copy');
+      assert.equal(snapshot(h.prefix), before);
+    });
   });
 
   describe('unitDiffers (G539, O7.4)', () => {
