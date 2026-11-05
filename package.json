@@ -3,7 +3,7 @@
   "private": true,
   "workspaces": ["fleetd"],
   "config": {
-    "esa_commit": "0475dfa5e0d979cdd4721a3c1afc86930f096b4a"
+    "esa_commit": "78a8056418aad6d8d772a9ca81d38a929153c2b2"
   },
   "scripts": {
     "postinstall": "node scripts/vendor-esa.mjs",
