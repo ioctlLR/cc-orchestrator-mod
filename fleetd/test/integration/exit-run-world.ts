@@ -277,7 +277,10 @@ export async function cancelAndAssertClean(w: ExitWorld, cardRoot: number, specR
     .concat(q<{ worktree: string | null }>(w, 'SELECT worktree FROM tasks WHERE id IN (?, ?)', cardRoot, specRoot).map((t) => t.worktree))
     .filter((x): x is string => x !== null);
   assert.ok(worktrees.length > 0, 'a worktree was recorded');
-  ok(await call(w.dirs.socket, 'cancel', { attachment: w.attachment, task: cardRoot }), 'cancel');
+  // The test never polls, so its attachment lapses after attachment_expiry_polls × poll_interval_ms (15 s by default),
+  // shorter than a real-engine run: attach again, as the mod does on a 410.
+  const re = ok(await call(w.dirs.socket, 'attach', { session_id: `exit-run-${Date.now()}`, cwd: w.checkout, account: 'owner', protocol: PROTOCOL }), 'attach');
+  ok(await call(w.dirs.socket, 'cancel', { attachment: re.attachment as string, task: cardRoot }), 'cancel');
   const pats = [`refs/heads/fleet/${cardRoot}`, `refs/fleet/${cardRoot}/`, `refs/heads/fleet/spec/${specRoot}`, `refs/fleet/${specRoot}/`];
   await pollUntil(w.proc, 'cleanup after the cancel', () => {
     const left = [...refsOf(w.clone, ...pats), ...worktrees.filter((d) => fs.existsSync(d)), ...jobDirs.filter((d) => fs.existsSync(d))];

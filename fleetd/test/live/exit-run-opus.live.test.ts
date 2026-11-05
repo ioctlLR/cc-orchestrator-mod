@@ -94,10 +94,17 @@ describe('3l L1: the exit run on config.example (FLEET_LIVE_ANTHROPIC=1)', { ski
     const fa = attemptsOfNode(w, cardRoot, 'facts');
     assert.ok(fa.length >= 1 && fa.every((a) => a.endpoint === 'anthropic' && a.model === 'opus' && ranOnEngine(w!, a.id)), `facts on Opus: ${JSON.stringify(fa)}`);
     const lastFacts = facts.at(-1)!;
+    // The fact sheet is the handoff's citation groups (prompts/fact-gatherer.md; first-turn.ts falls back to them when
+    // no fact-sheet.json artifact exists); an artifact file, when one was written, counts too.
     const sheetFile = path.join(w.dirs.state, 'tasks', String(lastFacts.id), 'artifacts', 'fact-sheet.json');
-    const sheet = fs.readFileSync(sheetFile, 'utf8');
-    const cited = (JSON.parse(sheet) as { citations: { path: string }[] }[]).flatMap((g) => g.citations.map((c) => c.path))
-      .filter((p) => path.isAbsolute(p) && p.startsWith(path.join(w!.dirs.state, 'tasks')) && fs.existsSync(p));
+    const handoff = q<{ h: string | null }>(w, 'SELECT handoff AS h FROM tasks WHERE id = ?', lastFacts.id)[0]?.h ?? 'null';
+    const groups = (fs.existsSync(sheetFile) ? JSON.parse(fs.readFileSync(sheetFile, 'utf8'))
+      : (JSON.parse(handoff) as { citations?: unknown } | null)?.citations) as { citations: { path: string }[] }[] | undefined;
+    assert.ok(Array.isArray(groups) && groups.length > 0, `a fact sheet (artifact or handoff citations): ${handoff}`);
+    const sheet = JSON.stringify(groups);
+    const cited = [...new Set(groups.flatMap((g) => g.citations.map((c) => c.path)))]
+      .map((p) => path.isAbsolute(p) ? p : path.join(w!.checkout, p))   // repo-relative: the checkout holds the base files
+      .filter((p) => fs.existsSync(p) && fs.statSync(p).isFile());
     const sheetText = [sheet, ...cited.map((p) => fs.readFileSync(p, 'utf8'))].join('\n');
     for (const want of ['src/add.mjs', 'test/add.test.mjs', 'node --test']) assert.ok(sheetText.includes(want), `the fact sheet names ${want}`);
 
