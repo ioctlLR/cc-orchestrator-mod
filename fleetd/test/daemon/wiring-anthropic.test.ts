@@ -369,6 +369,9 @@ describe('K3: backend choice end to end', () => {
   for (const dev of [false, true]) {
     it(`a token${dev ? ' under --dev' : ''}: facts launches on the ClaudeBackend`, async () => {
       const w = await world({ dev, token: true });
+      // 3a B6: under --dev a scripted file listing facts would win over the token; the stack config ships one.
+      // Without --dev it stays, proving production ignores it.
+      if (dev) fs.rmSync(path.join(w.args.configDir, 'scripted', 'fact-gatherer.json'));
       const { launched } = fakeClaudeLaunch(w);
       await w.d.start();
       const store: Store = part(w, 'store');

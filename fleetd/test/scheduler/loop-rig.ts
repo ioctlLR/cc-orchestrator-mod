@@ -287,7 +287,7 @@ export function setup(o: SetupOpts = {}): Rig {
   ports.chooseType = (c: string[], t: TaskRow) => { order.push('chooseType'); return chooseType(c, t); };
   const engine = new TemplateEngine({ store, config: () => cfg, ports, clock, steering: () => false });
   const tmp = mkdtempSync(join(tmpdir(), 'fleetd-8b-'));
-  const paths = { stateDir: tmp, esaState: join(tmp, 'esa'), tasks: join(tmp, 'tasks') } as unknown as Paths;
+  const paths = { stateDir: tmp, esaState: join(tmp, 'esa'), tasks: join(tmp, 'tasks'), configDir: join(tmp, 'config') } as unknown as Paths;
   return build({ clock, store, cfg, ports, engine, paths, order, tmp }, o);
 }
 

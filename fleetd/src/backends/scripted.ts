@@ -56,6 +56,36 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const lineCount = (s: string): number => s.split('\n').length - (s.endsWith('\n') ? 1 : 0);
 
+/** A scripted file's cap: answers are a few lines each, so anything past it is a mistake. */
+export const SCRIPTED_FILE_BYTES = 1024 * 1024;
+
+/**
+ * <configDir>/scripted/<type>.json parsed; undefined only when absent (ENOENT). Anything else present but bad (not a
+ * regular file, a link, over the cap, unreadable, not JSON) throws, so the loop's G511 check and launch agree.
+ */
+export function readScriptedFile(file: string): unknown {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(file);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw e;
+  }
+  if (!st.isFile()) throw new Error(st.isSymbolicLink() ? 'a symlink: not followed' : 'not a regular file');
+  if (st.size > SCRIPTED_FILE_BYTES) throw new Error(`over ${SCRIPTED_FILE_BYTES} bytes`);
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+/** G511: whether a task of `type` at `node` is scripted under --dev: its file lists the node, or is present but bad. */
+export function scriptedListsNode(configDir: string, type: string, node: string): boolean {
+  try {
+    const doc = readScriptedFile(path.join(configDir, 'scripted', `${type}.json`));
+    return doc !== undefined && (!isRecord(doc) || Object.hasOwn(doc, node));
+  } catch {
+    return true;   // present but bad: ScriptedBackend's launch fails naming it, never a silent token spend
+  }
+}
+
 class ScriptedHandle implements AttemptHandle {
   readonly attemptId: number;
   #ended = false;
@@ -111,10 +141,11 @@ export class ScriptedBackend implements AgentBackend {
     const bad = (why: string): Error => new Error(`scripted: ${file}: ${why}`);
     let doc: unknown;
     try {
-      doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+      doc = readScriptedFile(file);
     } catch (e) {
       throw bad(errText(e));
     }
+    if (doc === undefined) throw bad('no such file');
     const node = spec.task.node;
     const list = isRecord(doc) && Object.hasOwn(doc, node) ? doc[node] : undefined;
     if (!Array.isArray(list)) throw bad(`no answers for node ${node}`);

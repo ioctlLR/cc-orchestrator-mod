@@ -3,7 +3,7 @@
 // in short:
 //
 // - Under <tasks>/<task>/evidence/: esa/<n>/<session-subdir>/<name>.jsonl.gz, claude/<attempt>/<session>/<rel>.jsonl.gz,
-//   the root's diff.patch.gz, and manifest.json with one item per source. Nothing else of a job or config dir.
+//   claude/<attempt>/<session>.prompt.md.gz (G502), the root's diff.patch.gz, and manifest.json with one item per source. Nothing else of a job or config dir.
 // - Sources are untrusted (a job dir is bound writable into ESA's sandbox). Files are opened O_NOFOLLOW | O_NONBLOCK
 //   and judged on the opened fd: /proc/self/fd/N must resolve to exactly the path the scan expected, under the real
 //   job or workers root (so a dir level swapped for a link after the scan is caught), and fstat must say a regular
@@ -382,7 +382,9 @@ async function writeManifest(tasks: string, task: TaskId, items: EvidenceItem[])
   await fsp.rename(tmp, file);
 }
 
-/** One task's sources: its attempts' job dirs and its config dirs. */
+const PROMPT_FILE = /^\d+\.prompt\.md$/;
+
+/** One task's sources: its attempts' job dirs, its config dirs and their prompt files. */
 async function scanTask(d: EvidenceDeps, run: Run, task: TaskId): Promise<TaskScan> {
   const scan = new TaskScan(run);
   for (const a of d.store.attempts.byTask(task)) {
@@ -400,6 +402,11 @@ async function scanTask(d: EvidenceDeps, run: Run, task: TaskId): Promise<TaskSc
   for (const attempt of await scan.names(workers) ?? []) {
     for (const session of await scan.names(path.join(workers, attempt)) ?? []) {
       const cfg = path.join(workers, attempt, session);
+      if (PROMPT_FILE.test(session)) {
+        // G502: buildLine's <seq>.prompt.md (G441); captureFile refuses a link or anything not a regular file.
+        scan.plan(cfg, path.join('claude', attempt, session), run.realWorkers === undefined ? undefined : path.join(run.realWorkers, String(task), attempt, session));
+        continue;
+      }
       if (await scan.names(cfg) === null) continue;
       const real = run.realWorkers === undefined ? undefined : path.join(run.realWorkers, String(task), attempt, session, 'projects');
       await scan.walk(path.join(cfg, 'projects'), path.join('claude', attempt, session), real);

@@ -38,6 +38,7 @@
 // that settles after close delivers nothing, and the next start() runs it again (G386).
 
 import { ClaudeLaunchError, mcpRefusal, type AnthropicDown } from '../anthropic/backend.ts';
+import { scriptedListsNode } from '../backends/scripted.ts';
 import type { AgentBackend, AttemptHandle, LaunchSpec } from '../backends/types.ts';
 import type { AgentType, Backend, FleetConfig } from '../config/types.ts';
 import type { Paths } from '../daemon/paths.ts';
@@ -540,7 +541,8 @@ export class Scheduler {
     await this.#launch({ task: t, type, pipeline, endpoint: LOCAL, model, backend: this.#d.esa, local: true });
   }
 
-  /** A, B1: ClaudeBackend for an account with a token, else ScriptedBackend under --dev, else the no-token reason;
+  /** B6: under --dev, ScriptedBackend for a node its scripted file lists (or a present but bad file); else A, B1:
+   *  ClaudeBackend for an account with a token, else ScriptedBackend under --dev, else the no-token reason;
    *  outside the plan; never while stopped (G383). */
   async #launchAnthropic(work: Work['anthropic']): Promise<void> {
     const { claude, store } = this.#d;
@@ -555,7 +557,11 @@ export class Scheduler {
       }
       const account = pipeline.account;
       let backend: AgentBackend;
-      if (claude !== undefined && this.#hasToken(claude, account)) {
+      if (scripted !== undefined && scriptedListsNode(this.#d.paths.configDir, type.name, task.node)) {
+        // B6 (3a, G470, G501, G511): a scripted file for the node wins over every token-path check.
+        if (this.#state === 'stopped') continue;
+        backend = scripted;
+      } else if (claude !== undefined && this.#hasToken(claude, account)) {
         if (Array.isArray(type.mcp) && type.mcp.length > 0) {
           // G457: ClaudeBackend refuses it at every launch; it waits here instead, using no attempt.
           const why = mcpRefusal(type.name);
