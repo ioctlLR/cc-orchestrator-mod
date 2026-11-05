@@ -98,7 +98,7 @@ State: `build/step-2` at 0005272 or later, tree clean. Steps 3 (3a–3k) and 7 (
 
 Start here, in order:
 1. **3l's harness is built** (611afaf tests, c9a4f9b code; realConfig, L1–L4 gated and bounded, one cost line per real-engine attempt). Nothing has run with the token.
-2. **The live runs only on the owner's explicit yes** (asked three times on 2026-11-05, no answer yet): L4 (Haiku chooser + digest), L1 (Opus facts + judge-tests; also check G574: the judge's fleet_git_diff resolves refs/fleet/*), L2 (spec → check-cards → spawn), L3 (one Fable rung, FLEET_LIVE_FABLE=1). ~$2–3.50 a pass, ~$10 with reruns. Record results in SPIKE.md.
+2. **The live runs** (the owner asked on 2026-11-05 14:05 for a new session to do them): follow STEP-3-PLAN.md's "3l run plan" section exactly (order, budget ~$10 and when to stop and ask, failure handling, what to record). In brief: L4 (Haiku chooser + digest), L1 (Opus facts + judge-tests; also check G574: the judge's fleet_git_diff resolves refs/fleet/*), L2 (spec → check-cards → spawn), L3 (one Fable rung, FLEET_LIVE_FABLE=1). ~$2–3.50 a pass, ~$10 with reruns. Record results in SPIKE.md.
 3. **The owner's O7 checklist as `fleet`** (STEP-7-PLAN.md §3; `sudo apt install fd-find` first; O7.1 can run any time). Record each result in BUILD-PLAN's verification table.
 
 Unverified or open: whether the engine serialises two calls issued in one message (SPIKE §15, inconclusive); O7.8's real expiry header form; G519's per-turn nonce fences (confusables, a follow-up); 7g's nits (refs.ts compares overlapping binds as written, not by realpath; esa/backend.ts:293's resolveBind outside the try); G539's unit limits are placeholders for the owner.
