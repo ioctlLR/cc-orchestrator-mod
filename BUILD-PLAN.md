@@ -31,6 +31,7 @@ Human section checked: 2026-11-04 13:26 -06:00
 
 | What | Needed by |
 |---|---|
+| Rule on L2's two check-cards questions: what a judge may cite when its subject exists only in its exchange dir (a send-back's notes), and how `cards.json`'s artifact-dir paths reach a reader that cannot read that dir (SPIKE.md §16) | step 3's L2 |
 | Run checklist O7 as `fleet` (STEP-7-PLAN.md §3, exact commands; `sudo apt install fd-find` first; O7.1 can run today) | step 7's end |
 | Set the unit's limits (`systemd/fleetd.service`: 24G memory, 1600% CPU, 4096 tasks are placeholders, G539) | before O7.4 |
 | Tap-through checks on your Android phone (D-P8's spikes: a push opening the Claude app) | step 5 |
