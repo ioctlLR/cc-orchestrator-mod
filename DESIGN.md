@@ -573,7 +573,7 @@ Both people mostly use the Chat side of claude.ai (web and Android). A connector
 |---|---|---|
 | terminal chat | `fleet_assign`, `fleet_status`, `fleet_result`, `fleet_answer`, `fleet_cancel`, `fleet_retry`, `fleet_unseen`; parcels: send, list, read, import | client mod, over the socket |
 | claude.ai chat | the terminal chat's tools, plus `fleet_issue`, `fleet_mark_seen`, `fleet_upload_link`, `fleet_download_link`, and a parcel send that takes an artifact URL | the connector, over the uplink |
-| judges, Fable | read-only tools (§6); `fleet_git_log`, `fleet_git_diff`, `fleet_git_show`, `fleet_git_status`; `fleet_verdict { decision: accept \| send-back \| spec-revision \| escalate, target?, notes, revised?, carry_snapshot?, rollback_to?, citations }` at a gate or a revision; `fleet_answer` and `fleet_escalate` (to `fable` or `user`) for a question | agent-role mod in the `claude -p` process: the git tools run there; the rest are stubs fleetd records from the wire hook |
+| judges, Fable | read-only tools (§6); `fleet_git_log`, `fleet_git_diff`, `fleet_git_show`, `fleet_git_status`; `fleet_verdict { decision: accept \| send-back \| spec-revision \| escalate, target?, notes, revised?, carry_snapshot?, rollback_to?, user_only?, citations }` at a gate or a revision; `fleet_answer` and `fleet_escalate` (to `fable` or `user`) for a question | agent-role mod in the `claude -p` process: the git tools run there; the rest are stubs fleetd records from the wire hook |
 | Anthropic producers | read-only tools (§6), the git tools, `fleet_handoff`, `fleet_ask`, `fleet_escalate` | as above |
 | local workers | `fleet_handoff` and `fleet_escalate { reason, citations }` as the job's two result tools, either of which ends the attempt (X6); `fleet_ask { question, citations }` as ESA's `ask_parent`, which ends the turn | ESA's pi extension; fleetd reads them through X1 and X2 |
 
@@ -583,7 +583,7 @@ There is no approve, merge or token tool: those are a person's, through the pane
 
 `fleet_handoff { outcome: done | blocked | gave-up, summary, next_steps?, review?: accept | changes, citations }` ends a worker's work and is the structured outcome the state machine reads (§4). A question is the `fleet_ask` call and an approval is a held call (§6), so neither has an outcome. `review` is required from a review task and ignored elsewhere. A producer's output artifact (a fact sheet, a spec draft, cards) travels as its handoff's citations or a file in its artifact dir; a dedicated tool is implementation's call.
 
-`fleet_verdict`'s `target` names the node a send-back goes to (`tests` or `facts` at judge-tests); `revised` cites a revised card or spec (§4 Revisions); `rollback_to` names a snapshot ref or `gate` (§4 Commits and snapshots).
+`fleet_verdict`'s `target` names the node a send-back goes to (`tests` or `facts` at judge-tests); `revised` cites a revised card or spec (§4 Revisions); `rollback_to` names a snapshot ref or `gate` (§4 Commits and snapshots). `user_only`, with `decision: escalate` at the judge rung, skips Fable (§4 Escalation; G516).
 
 `fleet_unseen` returns everything for this person not yet seen: completions, wait messages, parcels. Its description tells the model to call it whenever the person refers to something they were told about, in any phrasing, so a fresh conversation needs no setup. Reading it leaves the seen state alone, so a Duet check or a side remark cannot use up the person's notices; only `fleet_mark_seen { ids[] }`, which the person asks for, or opening the item in the web app marks an item seen.
 
