@@ -356,7 +356,7 @@ The GitHub token: fine-grained, the owner's repos only, Contents and Pull reques
 **O7.4 The unit.**
 ```
 sudo -u fleet install -D -m 0644 ~fleet/.local/share/fleet/current/systemd/fleetd.service ~fleet/.config/systemd/user/fleetd.service
-sudo -H -u fleet systemd-analyze --user verify ~fleet/.config/systemd/user/fleetd.service 2>&1 | grep fleetd.service   # nothing
+sudo -H -u fleet env XDG_RUNTIME_DIR=/run/user/$(id -u fleet) systemd-analyze --user verify ~fleet/.config/systemd/user/fleetd.service; echo "exit $?"   # exit 0, and no line naming fleetd.service or 'Failed' (G557: sudo drops XDG_RUNTIME_DIR, and verify then fails with 'Failed to initialize manager', which a grep for the unit alone would miss)
 sudo systemctl --user -M fleet@ daemon-reload
 sudo systemctl --user -M fleet@ enable --now fleetd.service
 sudo systemctl --user -M fleet@ is-active fleetd.service                                # active
