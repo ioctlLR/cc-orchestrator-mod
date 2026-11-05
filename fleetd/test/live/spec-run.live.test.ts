@@ -108,7 +108,8 @@ describe('3l L2: the spec run to the spawn (FLEET_LIVE_ANTHROPIC=1)', { skip: SK
       // A config fault (backend.ts #configFault: e.g. a tool_result with no hook_callback) kills the attempt and
       // raises a standalone anthropic-line issue; fail at once rather than wait out the poll.
       const line = q(W, "SELECT id, title FROM issues WHERE kind = 'anthropic-line'");
-      assert.deepEqual(line, [], `an anthropic-line issue: ${JSON.stringify(tasksOf(W, spec))}`);
+      const claudeLines = W.proc.stderr().split('\n').filter((l) => l.includes('"msg":"claude')).join('\n');
+      assert.deepEqual(line, [], `an anthropic-line issue: ${JSON.stringify(tasksOf(W, spec))}\nfleetd's claude lines:\n${claudeLines}`);
     };
 
     // draft → approve

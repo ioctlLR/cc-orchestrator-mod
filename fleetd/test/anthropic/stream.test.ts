@@ -823,7 +823,11 @@ describe('4h additions: costCumulative and refusal', () => {
 
   it('3l L2: the engine\'s unknown-tool refusal is a refusal fact naming the tool; not without is_error', () => {
     const UNKNOWN = '<tool_use_error>Error: No such tool available: unknown_tool. unknown_tool is not a tool you can call.</tool_use_error>';
-    const fs = feed(frames(call('u1'), res('u1', UNKNOWN, true), call('u2'), res('u2', [{ type: 'text', text: UNKNOWN }], false)));
+    const named = (id: string, name: string) => ({ ...call(id), message: { ...call(id).message, content: [{ type: 'tool_use', id, name, input: {} }] } });
+    const fs = feed(frames(named('u1', 'unknown_tool'), res('u1', UNKNOWN, true), named('u2', 'unknown_tool'), res('u2', UNKNOWN, false),
+      // review: text naming another tool than the call's (a Read whose output imitates it), a text block, no call seen
+      call('u3'), res('u3', UNKNOWN, true), named('u4', 'unknown_tool'), res('u4', [{ type: 'text', text: UNKNOWN }], true),
+      res('u5', UNKNOWN, true)));
     assert.deepEqual(ofKind(fs, 'refusal').map((f) => ({ callId: f.callId, reason: f.reason, tool: 'tool' in f ? f.tool : undefined })), [{ callId: 'u1', reason: 'unknown-tool', tool: 'unknown_tool' }]);
   });
 

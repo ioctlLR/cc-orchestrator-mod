@@ -48,18 +48,23 @@ const INPUT_VALIDATION = '<tool_use_error>InputValidationError';
 const REFUSAL_SCAN = 4096;
 
 /** The engine's own refusal of a tool name not on the line (measured on 2.1.318, 3l L2; no hook fires). */
-const UNKNOWN_TOOL = /^<tool_use_error>Error: No such tool available: ([\w-]+)\./;
+const UNKNOWN_TOOL = '<tool_use_error>Error: No such tool available: ';
 
-/** The engine's own refusal a tool_result's content (a string, or text blocks) starts its text with, if any. */
-function refusalOf(content: unknown): { reason: 'input-validation' } | { reason: 'unknown-tool'; tool: string } | undefined {
+/** The engine's own refusal a tool_result's content starts its text with, if any. The input-validation marker may sit
+ * in a string or the first text block; the unknown-tool one only in a plain string naming the call's own tool, as the
+ * engine writes it, so no other call's output can pass for it (3l L2 review). */
+function refusalOf(content: unknown, callTool: string | undefined):
+  { reason: 'input-validation' } | { reason: 'unknown-tool'; tool: string } | undefined {
   const first = typeof content === 'string' ? content
     : Array.isArray(content) ? content.find((b): b is { type: 'text'; text: string } =>
       isObj(b) && b.type === 'text' && typeof b.text === 'string')?.text : undefined;
   if (typeof first !== 'string') return undefined;
   const head = first.slice(0, REFUSAL_SCAN).trimStart();
   if (head.startsWith(INPUT_VALIDATION)) return { reason: 'input-validation' };
-  const m = UNKNOWN_TOOL.exec(head);
-  return m ? { reason: 'unknown-tool', tool: m[1]! } : undefined;
+  if (typeof content === 'string' && callTool !== undefined && callTool !== '' && head.startsWith(`${UNKNOWN_TOOL}${callTool}. `)) {
+    return { reason: 'unknown-tool', tool: callTool };
+  }
+  return undefined;
 }
 
 /** The last-resort fact when even building a malformed fact failed: carries no input text. */
@@ -365,7 +370,7 @@ export class StreamReader {
       const call = this.#calls.get(callId);
       const e: Rec = { type: 'result', callId, tool: call?.tool ?? '', isError: r.is_error === true };
       if (call) e.durationMs = this.#now - call.at;
-      const refusal = r.is_error === true ? refusalOf(r.content) : undefined;
+      const refusal = r.is_error === true ? refusalOf(r.content, call?.tool) : undefined;
       if (refusal !== undefined) out.push({ kind: 'refusal', callId, ...refusal });
       out.push(this.#ev(e));
     }
