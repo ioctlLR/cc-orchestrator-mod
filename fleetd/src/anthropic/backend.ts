@@ -1035,6 +1035,7 @@ export class ClaudeBackend implements AgentBackend {
     }
     this.#emit(run, { ...this.#base(run), type: 'session', phase: 'end', how: run.cancelled ? 'cancel' : run.killedByUs ? 'killed' : 'exit' });
     this.#closeBox(run.line.proxy, run.secrets);
+    run.log('info', 'claude: attempt cost', { attempt: run.spec.attemptId, costUSD: run.costCharged });   // G596
     run.ended = true;
     this.#runs.delete(run);
     run.frames = [];

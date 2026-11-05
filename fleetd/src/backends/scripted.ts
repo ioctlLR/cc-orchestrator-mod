@@ -47,10 +47,11 @@ export interface ScriptedDeps {
 const OUTCOMES: readonly Outcome[] = ['done', 'blocked', 'gave-up'];
 const DECISIONS: readonly Decision[] = ['accept', 'send-back', 'spec-revision', 'escalate'];
 
+type VerdictNotes = string | { kind: 'scope-change' | 'clarification'; text: string };
 interface Cite { header: string; src: string }
 type Step =
   | { kind: 'handoff'; outcome: Outcome; summary: string; review?: 'accept' | 'changes'; cites: Cite[] }
-  | { kind: 'verdict'; decision: Decision; target?: string; notes: string };
+  | { kind: 'verdict'; decision: Decision; target?: string; notes: VerdictNotes; revised?: Cite[] };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -168,9 +169,19 @@ export class ScriptedBackend implements AgentBackend {
     }
     if (isRecord(raw) && isRecord(raw.verdict)) {
       const v = raw.verdict;
-      if (!DECISIONS.includes(v.decision as Decision) || typeof v.notes !== 'string') throw bad(`${node}[${i}]: a verdict needs a decision and notes`);
+      const n = v.notes;
+      const notesOk = typeof n === 'string' || (isRecord(n) && (n.kind === 'scope-change' || n.kind === 'clarification') && typeof n.text === 'string');
+      if (!DECISIONS.includes(v.decision as Decision) || !notesOk) throw bad(`${node}[${i}]: a verdict needs a decision and notes (a string or { kind, text })`);
+      const revised: Cite[] = [];
+      for (const c of Array.isArray(v.revised) ? v.revised : v.revised === undefined ? [] : [null]) {
+        if (!isRecord(c) || typeof c.header !== 'string' || typeof c.file !== 'string') throw bad(`${node}[${i}]: a revised entry is { header, file }`);
+        revised.push({ header: c.header, src: this.#citeFile(dir, c.file, bad) });
+      }
       if (v.target !== undefined && typeof v.target !== 'string') throw bad(`${node}[${i}]: target is a node id`);
-      return { kind: 'verdict', decision: v.decision as Decision, notes: v.notes, ...(typeof v.target === 'string' ? { target: v.target } : {}) };
+      return {
+        kind: 'verdict', decision: v.decision as Decision, notes: n as VerdictNotes,
+        ...(typeof v.target === 'string' ? { target: v.target } : {}), ...(v.revised !== undefined ? { revised } : {}),
+      };
     }
     throw bad(`${node}[${i}]: a step is { handoff } or { verdict }`);
   }
@@ -210,24 +221,18 @@ export class ScriptedBackend implements AgentBackend {
   /** The step as a result-tool call through the gate (S5, S6), and the engine event it makes (S7 when denied). */
   async #call(spec: LaunchSpec, step: Step): Promise<EngineEvent> {
     let call: ToolCall;
+    let revised: CitationGroup[] | undefined;
     if (step.kind === 'handoff') {
-      const citations: CitationGroup[] = [];
-      const base = fs.realpathSync(path.join(this.#d.configDir, 'scripted'));
-      for (const c of step.cites) {
-        // Its path under scripted/ kept, so two cites with one basename never overwrite each other.
-        const dst = path.join(spec.artifactDir, path.relative(base, c.src));
-        fs.mkdirSync(path.dirname(dst), { recursive: true });
-        fs.copyFileSync(c.src, dst);
-        citations.push({ header: c.header, citations: [{ path: dst, lines: [[1, lineCount(fs.readFileSync(dst, 'utf8'))]] }] });
-      }
+      const citations = this.#copy(spec, step.cites);
       call = {
         tool: 'fleet_handoff',
         input: { outcome: step.outcome, summary: step.summary, ...(step.review !== undefined ? { review: step.review } : {}), citations },
       };
     } else {
+      revised = step.revised && this.#copy(spec, step.revised);
       call = {
         tool: 'fleet_verdict',
-        input: { decision: step.decision, ...(step.target !== undefined ? { target: step.target } : {}), notes: step.notes, citations: [] },
+        input: { decision: step.decision, ...(step.target !== undefined ? { target: step.target } : {}), notes: step.notes, ...(revised !== undefined ? { revised } : {}), citations: [] },
       };
     }
     const r = await this.#d.gate.check(this.#ref(spec), call, { signal: new AbortController().signal, callId: `scripted-${spec.attemptId}` });
@@ -241,8 +246,19 @@ export class ScriptedBackend implements AgentBackend {
     }
     return {
       kind: 'verdict', task: spec.task.id, decision: step.decision, ...(step.target !== undefined ? { target: step.target } : {}),
-      notes: step.notes, citations: r.pinned ?? [],
+      notes: step.notes, ...(revised !== undefined ? { revised } : {}), citations: r.pinned ?? [],
     };
+  }
+
+  /** Cite files copied into the artifact dir at their path under scripted/ (so equal basenames never collide), cited whole. */
+  #copy(spec: LaunchSpec, cites: Cite[]): CitationGroup[] {
+    const base = fs.realpathSync(path.join(this.#d.configDir, 'scripted'));
+    return cites.map((c) => {
+      const dst = path.join(spec.artifactDir, path.relative(base, c.src));
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(c.src, dst);
+      return { header: c.header, citations: [{ path: dst, lines: [[1, lineCount(fs.readFileSync(dst, 'utf8'))]] }] };
+    });
   }
 
   #ref(spec: LaunchSpec): AttemptRef {
