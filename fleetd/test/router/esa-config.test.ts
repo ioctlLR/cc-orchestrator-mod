@@ -328,3 +328,36 @@ describe('the router key comes from the file, not the environment (§2a, §12)',
     });
   });
 });
+
+// 7a (STEP-7-PLAN §0 "How ESA finds pi, fd and rg", §2.1, §3 7a; G537): with paths.piInstall, buildEsaConfig sets
+// pi.install_dir to it (ESA's resolvePi then reads <install_dir>/current-version, and hostTool looks in
+// <dirname(install_dir)>/bin first) and keeps extra_extensions [] and context_files false; absent, ESA's default
+// (~/.pi/agent/install, ~ expanded) stands. Nothing else in the config differs between the two.
+describe('pi.install_dir from paths.piInstall (7a, G537)', () => {
+  it('given, pi.install_dir is paths.piInstall; extra_extensions and context_files are kept', async () => {
+    await inHome((home) => {
+      const esa = buildEsaConfig(makeConfig(), { ...testLayout(home), piInstall: '/opt/rel/pi/install' });
+      assert.equal(esa.pi.install_dir, '/opt/rel/pi/install');
+      assert.deepEqual(esa.pi.extra_extensions, []);
+      assert.equal((esa.pi as { context_files?: unknown }).context_files, false);
+    });
+  });
+
+  it("absent, ESA's default stands (control: ESA's own default under the same HOME)", async () => {
+    await inHome((home) => {
+      const esaDefault = loadConfig({ userFile: '/proc/self/no-such-file.json' }).pi.install_dir;
+      assert.equal(esaDefault, path.join(home, '.pi', 'agent', 'install'));
+      assert.equal(buildEsaConfig(makeConfig(), testLayout(home)).pi.install_dir, esaDefault);
+    });
+  });
+
+  it('nothing but pi.install_dir changes', async () => {
+    await inHome((home) => {
+      const without = buildEsaConfig(makeConfig(), testLayout(home)) as unknown as { pi: Record<string, unknown> };
+      const withPi = buildEsaConfig(makeConfig(), { ...testLayout(home), piInstall: '/opt/rel/pi/install' }) as unknown as { pi: Record<string, unknown> };
+      delete without.pi.install_dir;
+      delete withPi.pi.install_dir;
+      assert.deepEqual(withPi, without);
+    });
+  });
+});

@@ -108,3 +108,33 @@ describe('fleetd main: bad command line', () => {
     assert.equal(fs.existsSync(d.socket), false, 'no socket after a usage error');
   });
 });
+
+// 7a (STEP-7-PLAN §2.1, §3 7a; G537): `--pi-dir <dir>`, pi's managed install (ESA's pi.install_dir), parsed like
+// --mod-dir. Absent, Args.piDir is undefined and ESA's default stands. A release's bin/fleetd puts its release flags
+// before the caller's, so the last value of a flag wins (§1 "The shims").
+describe('parseArgs --pi-dir (7a, G537)', () => {
+  it('--pi-dir X sets piDir to X as given', () => {
+    assert.equal(ok(parseArgs(['--pi-dir', '/opt/rel/pi/install'], env)).piDir, '/opt/rel/pi/install');
+  });
+
+  it('absent, piDir is undefined (ESA\'s default stands)', () => {
+    assert.equal(ok(parseArgs([], env)).piDir, undefined);
+  });
+
+  it('the last value wins, so a flag given by hand after the release flags wins', () => {
+    const release = ['--claude-bin', '/rel/bin/claude', '--mod-dir', '/rel/mod', '--pi-dir', '/rel/pi/install'];
+    const a = ok(parseArgs([...release, '--pi-dir', '/by/hand', '--claude-bin', '/hand/claude', '--mod-dir', '/hand/mod'], env));
+    assert.equal(a.piDir, '/by/hand');
+    assert.equal(a.claudeBin, '/hand/claude');
+    assert.equal(a.modDir, '/hand/mod');
+    const b = ok(parseArgs([...release, '--dev'], env));
+    assert.equal(b.piDir, '/rel/pi/install');
+    assert.equal(b.dev, true);
+  });
+
+  it('--pi-dir with no value is an error; the usage lists --pi-dir', () => {
+    const r = bad(parseArgs(['--pi-dir'], env));
+    assert.match(r.error, /--pi-dir/);
+    assert.ok(bad(parseArgs(['--bogus'], env)).usage.includes('--pi-dir'));
+  });
+});

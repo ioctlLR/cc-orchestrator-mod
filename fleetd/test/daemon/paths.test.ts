@@ -85,3 +85,25 @@ describe('paths', () => {
     assert.deepEqual(fs.readdirSync(root), [], 'paths() created something on disk');
   });
 });
+
+// 7a (STEP-7-PLAN §2.1; G537): PathArgs.piDir → Paths.piInstall = path.resolve(piDir); absent, undefined.
+describe('paths piInstall (7a, G537)', () => {
+  it('resolves piDir when given', () => {
+    assert.equal(paths({ ...args, piDir: '/opt/rel/pi/install/' }).piInstall, '/opt/rel/pi/install');
+    assert.equal(paths({ ...args, piDir: 'rel/pi' }).piInstall, path.resolve('rel/pi'));
+  });
+
+  it('is undefined when absent, and nothing else moves', () => {
+    const without = paths(args);
+    assert.equal(without.piInstall, undefined);
+    const { piInstall, ...rest } = paths({ ...args, piDir: '/opt/pi' });
+    assert.equal(piInstall, '/opt/pi');
+    assert.deepEqual(rest, Object.fromEntries(Object.entries(without).filter(([k]) => k !== 'piInstall')));
+  });
+
+  it('parseArgs → paths carries --pi-dir through', () => {
+    const a = parseArgs(['--pi-dir', '/rel/pi/install'], { home: '/home/fleet' });
+    if ('error' in a) assert.fail(a.error);
+    assert.equal(paths(a).piInstall, '/rel/pi/install');
+  });
+});
