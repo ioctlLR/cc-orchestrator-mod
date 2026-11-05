@@ -832,20 +832,22 @@ describe('3h RV4 (G595): check-cards in a round sees delta.json and its card fil
     const t = await buildWith(f, check, attempt, exch, {});
     assert.deepEqual(t.undelivered, []);
     const delivered = t.groups.flatMap((g) => g.citations).filter((c) => inDir(c.path, exch)).map((c) => fs.readFileSync(c.path, 'utf8'));
-    return { t, delivered, deltaText, texts };
+    // 3l: the delivered copy names the copies of the card files delivered with it, not the writer's artifact dir.
+    const deltaCopy = deltaText.split(art).join(path.join(exch, String(dec)));
+    return { t, delivered, deltaText, deltaCopy, texts };
   }
 
   it('delta.json cited whole and delivered; revised-<root>.md and added-0.md delivered; nothing undelivered', async () => {
-    const { t, delivered, deltaText, texts } = await rv4();
-    assert.ok(delivered.includes(deltaText), 'delta.json cited and delivered whole');
+    const { t, delivered, deltaCopy, texts } = await rv4();
+    assert.ok(delivered.includes(deltaCopy), 'delta.json cited and delivered whole, its card paths naming the delivered copies');
     assert.ok(delivered.includes(texts.revised), `the revised card's file delivered:\n${t.text}`);
     assert.ok(delivered.includes(texts.added), 'the added card\'s file delivered');
     for (const x of ['RV4-REVISED', 'RV4-ADDED']) assert.ok(!t.text.includes(x), 'F2: no content inline');
   });
 
   it('a cards.json beside delta.json: the delta is delivered, not the cards', async () => {
-    const { delivered, deltaText, texts } = await rv4({ cardsJson: true });
-    assert.ok(delivered.includes(deltaText) && delivered.includes(texts.added));
+    const { delivered, deltaCopy, texts } = await rv4({ cardsJson: true });
+    assert.ok(delivered.includes(deltaCopy) && delivered.includes(texts.added));
     assert.ok(!delivered.some((x) => x.includes('RV4-CARDS-JSON') || x.includes('"input"')), 'cards.json and its card not delivered');
   });
 

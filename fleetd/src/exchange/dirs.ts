@@ -11,6 +11,10 @@
 //   every other field kept. Anything else (a symlink, a path through one, a FIFO, a directory, a missing or
 //   over-cap file, any other absolute path) is dropped and listed as undelivered: the sender's artifact dir
 //   stays writable to it after its citations were validated, so this is the second line.
+// - 3l (the owner's ruling, 2026-11-05): a citation under one of the sender's own exchange dirs (what it was handed)
+//   is copied the same way, to `<dir>/<sender>-exchange/<rel>`. After a call's copies, every delivered `.json`
+//   copy (a card list, a delta) has each JSON string that is exactly a path delivered in the same call rewritten
+//   in place to that path's copy (the layout kept, so cited lines still hold), so the receiver reads paths it can open.
 // - Synchronous, like DiskArtifacts: delivery reads at most maxBytes per file, through an fd opened
 //   O_NOFOLLOW | O_NONBLOCK and checked with fstat, so a FIFO never blocks it.
 
@@ -203,7 +207,9 @@ export function deliverCitations(o: { paths: Paths; dir: string; receiver: TaskI
   const maxBytes = o.maxBytes ?? EXCHANGE_MAX_BYTES;
   const own = path.resolve(artifactDir(o.paths, o.receiver));
   const send = path.resolve(artifactDir(o.paths, o.sender));
+  const sendEx = path.resolve(o.paths.tasks, String(o.sender), 'exchange');
   const dest = path.join(dir, String(o.sender));
+  const copied = new Map<string, string>();   // a delivered absolute path (resolved) → its copy
   const undelivered: Delivery['undelivered'] = [];
   const groups: CitationGroup[] = [];
   for (const g of o.groups) {
@@ -212,12 +218,18 @@ export function deliverCitations(o: { paths: Paths; dir: string; receiver: TaskI
       if (!path.isAbsolute(c.path)) { citations.push(at(c, c.path)); continue; }
       const norm = path.resolve(c.path);
       if (under(norm, own)) { citations.push(at(c, c.path)); continue; }
-      if (!under(norm, send)) {
-        undelivered.push({ path: c.path, reason: `${c.path} is outside the sender's artifact dir and the worktree` });
+      const fromEx = !under(norm, send) && under(norm, sendEx);
+      if (!under(norm, send) && !fromEx) {
+        undelivered.push({ path: c.path, reason: `${c.path} is outside the sender's artifact dir, its exchange dirs and the worktree` });
         continue;
       }
       try {
-        citations.push(at(c, copyOne(send, path.relative(send, norm), dest, maxBytes, c.path, o.budget)));
+        // `<sender>-exchange` (ids are integers) is a name no artifact path under `<sender>/` can produce (review).
+        const target = fromEx
+          ? copyOne(sendEx, path.relative(sendEx, norm), path.join(dir, `${o.sender}-exchange`), maxBytes, c.path, o.budget)
+          : copyOne(send, path.relative(send, norm), dest, maxBytes, c.path, o.budget);
+        copied.set(norm, target);
+        citations.push(at(c, target));
       } catch (e) {
         if (!(e instanceof Undeliverable)) throw e;
         undelivered.push({ path: c.path, reason: e.message });
@@ -225,5 +237,27 @@ export function deliverCitations(o: { paths: Paths; dir: string; receiver: TaskI
     }
     if (citations.length > 0) groups.push({ header: g.header, citations });
   }
+  for (const target of new Set(copied.values())) if (target.endsWith('.json')) rewritePaths(target, copied);
   return { groups, undelivered };
+}
+
+/**
+ * Rewrites, in a delivered `.json` copy, each JSON string that is exactly a path delivered in the same call to that
+ * path's copy (3l: a card list names its card files in the writer's artifact dir, which the receiver cannot read).
+ * The raw text is edited, so the layout and any cited lines hold. Replaced through a temp file and a rename.
+ * shortcut: the longer paths are not charged to the delivery budget or maxBytes; upgrade if card lists near the cap.
+ */
+function rewritePaths(target: string, copied: Map<string, string>): void {
+  const text = fs.readFileSync(target, 'utf8');
+  let out = text;
+  for (const [from, to] of copied) out = out.split(JSON.stringify(from)).join(JSON.stringify(to));
+  if (out === text) return;
+  const tmp = path.join(path.dirname(target), `.${path.basename(target)}.${crypto.randomUUID()}.tmp`);
+  try {
+    fs.writeFileSync(tmp, out, { flag: 'wx', mode: 0o600 });
+    fs.chmodSync(tmp, COPY_MODE);
+    fs.renameSync(tmp, target);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
 }

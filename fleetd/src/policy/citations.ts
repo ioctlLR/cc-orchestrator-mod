@@ -2,7 +2,8 @@
 //
 // validate() pins ctx.tree.rev on every citation (the inputs are not mutated) and refuses the
 // first problem it finds: an empty or over-cap header, a group with no citations, a path
-// outside the worktree tree or the artifact dir (the artifact dir is checked by
+// outside the worktree tree, the artifact dir or, when ctx.exchangeDir is given, the session's exchange dir
+// (what the agent was handed; the owner's ruling, 2026-11-05) (each dir is checked by
 // fs.realpathSync of both sides, so a symlink under it cannot escape), a missing file, and
 // out-of-bounds lines/seconds/region. manifest() renders the groups as headers followed by
 // one line per citation — the path as cited, its line ranges, the note and the current line
@@ -27,7 +28,7 @@ export interface TreeView {
 }
 
 export interface CitationValidator {
-  validate(groups: CitationGroup[], ctx: { tree: TreeView; artifactDir: string; headerWords: number; required: boolean }):
+  validate(groups: CitationGroup[], ctx: { tree: TreeView; artifactDir: string; exchangeDir?: string; headerWords: number; required: boolean }):
     { ok: true; pinned: CitationGroup[] } | { ok: false; reason: string };
   manifest(groups: CitationGroup[], current: TreeView): string;
 }
@@ -134,14 +135,18 @@ function rangeReason(c: Citation, lineCount: number | null, p: string): string |
 }
 
 export function createCitationValidator(): CitationValidator {
-  function validate(groups: CitationGroup[], ctx: { tree: TreeView; artifactDir: string; headerWords: number; required: boolean }): Result {
+  function validate(groups: CitationGroup[], ctx: { tree: TreeView; artifactDir: string; exchangeDir?: string; headerWords: number; required: boolean }): Result {
     if (groups.length === 0) {
       return ctx.required
         ? { ok: false, reason: 'citations are required for this tool and none were given' }
         : { ok: true, pinned: [] };
     }
-    const art = normalize(ctx.artifactDir).replace(/(.)\/+$/, '$1'); // no trailing separator
-    let realArt: string | null = null;
+    // Absolute citations may name the agent's own artifact dir or, owner's ruling 2026-11-05 (3l L2), what it was
+    // handed: the files fleetd delivered into its session's exchange dir.
+    const roots = [ctx.artifactDir, ...(ctx.exchangeDir !== undefined ? [ctx.exchangeDir] : [])]
+      .map((d) => ({ dir: d, lexical: normalize(d).replace(/(.)\/+$/, '$1'), real: null as string | null }));
+    const OUTSIDE = ctx.exchangeDir !== undefined ? 'outside the worktree, the artifact dir and the exchange dir' : 'outside the worktree and artifact dir';
+    const NOT_FILE = ctx.exchangeDir !== undefined ? 'not a file in the artifact dir or the exchange dir' : 'not a file in the artifact dir';
     const pinned: CitationGroup[] = [];
     for (let gi = 0; gi < groups.length; gi++) {
       const g = groups[gi]!;
@@ -158,22 +163,22 @@ export function createCitationValidator(): CitationValidator {
         const p = c.path;
         let lineCount: number | null;
         if (isAbsolute(p)) {
-          // Absolute: must lie under artifactDir (segment boundary, after normalizing) and,
-          // by realpath, so a symlink under it cannot point out of it.
+          // Absolute: must lie under one of the roots (segment boundary, after normalizing) and, by realpath,
+          // under that same root, so a symlink under it cannot point out of it.
           const norm = normalize(p);
-          if (norm !== art && !norm.startsWith(art + sep))
-            return bad(`citation path "${p}" is outside the worktree and artifact dir`);
+          const root = roots.find((r) => norm === r.lexical || norm.startsWith(r.lexical + sep));
+          if (root === undefined) return bad(`citation path "${p}" is ${OUTSIDE}`);
           let real: string;
           try {
-            realArt ??= realpathSync(ctx.artifactDir);
+            root.real ??= realpathSync(root.dir);
             real = realpathSync(p);
           } catch {
-            return bad(`citation path "${p}" is not a file in the artifact dir`);
+            return bad(`citation path "${p}" is ${NOT_FILE}`);
           }
-          if (real !== realArt && !real.startsWith(realArt + sep))
-            return bad(`citation path "${p}" is outside the worktree and artifact dir`);
+          if (real !== root.real && !real.startsWith(root.real + sep))
+            return bad(`citation path "${p}" is ${OUTSIDE}`);
           const read = readArtifactFile(real);
-          if (read.kind === 'none') return bad(`citation path "${p}" is not a file in the artifact dir`);
+          if (read.kind === 'none') return bad(`citation path "${p}" is ${NOT_FILE}`);
           if (read.kind === 'big' && c.lines !== undefined) {
             return bad(`citation path "${p}" is over ${ARTIFACT_COUNT_CAP_BYTES} bytes and cannot be cited by lines`);
           }
@@ -182,7 +187,7 @@ export function createCitationValidator(): CitationValidator {
           // Relative: the worktree tree, normalized; one that escapes it is outside.
           const norm = normalize(p);
           if (norm === '..' || norm.startsWith('../'))
-            return bad(`citation path "${p}" is outside the worktree and artifact dir`);
+            return bad(`citation path "${p}" is ${OUTSIDE}`);
           if (ctx.tree.blob(norm) === null)
             return bad(`citation path "${p}" is not in the tree`);
           lineCount = ctx.tree.lineCount(norm);

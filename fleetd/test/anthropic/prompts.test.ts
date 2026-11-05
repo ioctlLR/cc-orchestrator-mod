@@ -201,7 +201,7 @@ describe('P6 the outputs each node produces', () => {
   it('spec-writer: spec.md, fleet_ask (G474, G505)', () => {
     const s = textOf('spec-writer');
     assert.match(s, /\bspec\.md\b/);
-    assert.match(s, /\bfleet_ask\b/);
+    assert.match(s, /\bmcp__fleet__fleet_ask\b/);
   });
   it('card-writer: cards.json, card-<n>.md, delta.json (G475, G482)', () => {
     const s = textOf('card-writer');
@@ -211,7 +211,7 @@ describe('P6 the outputs each node produces', () => {
   });
   it('fact-gatherer: fleet_ask for what the code cannot answer; no fact-sheet.json (G473)', () => {
     const s = textOf('fact-gatherer');
-    assert.match(s, /\bfleet_ask\b/);
+    assert.match(s, /\bmcp__fleet__fleet_ask\b/);
     assert.doesNotMatch(s, /fact-sheet\.json/);
   });
   it('judge: a revision names the `revised` field (§4 Revisions)', () => {

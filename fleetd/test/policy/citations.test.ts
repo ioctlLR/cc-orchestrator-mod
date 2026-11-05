@@ -428,3 +428,19 @@ describe('artifact files read safely; control characters escaped (7a review)', (
   });
 });
 
+
+// 3l (the owner's ruling, 2026-11-05): with ctx.exchangeDir, what the agent was handed is citable too.
+describe('validate: the exchange dir (3l)', () => {
+  it('accepts a file under ctx.exchangeDir; refuses it without one, and refuses a symlink there that points out', () => {
+    const f = fixture();
+    const ex = join(f.base, 'ex');
+    mkdirSync(join(ex, '2'), { recursive: true });
+    writeFileSync(join(ex, '2', 'spec.md'), 's1\ns2\n');
+    symlinkSync(join(f.base, 'outside.txt'), join(ex, 'link.txt'));
+    accepted(v.validate(one(join(ex, '2', 'spec.md'), { lines: [[1, 2]] }), { ...ctxOf(f), exchangeDir: ex }));
+    accepted(v.validate(one(join(f.art, 'report.txt')), { ...ctxOf(f), exchangeDir: ex }));
+    refused(v.validate(one(join(ex, '2', 'spec.md')), ctxOf(f)), 'outside the worktree and artifact dir');
+    refused(v.validate(one(join(ex, 'link.txt')), { ...ctxOf(f), exchangeDir: ex }), 'outside the worktree, the artifact dir and the exchange dir');
+    refused(v.validate(one(join(f.base, 'outside.txt')), { ...ctxOf(f), exchangeDir: ex }), 'outside the worktree, the artifact dir and the exchange dir');
+  });
+});

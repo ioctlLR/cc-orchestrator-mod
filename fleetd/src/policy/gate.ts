@@ -322,14 +322,14 @@ export class PolicyGate {
     if (!empty && signal.aborted) return 'aborted';
     const r = this.#deps.citations.validate(groups, {
       tree,
-      artifactDir: ref.ctx.task.artifactDir,
+      artifactDir: ref.ctx.task.artifactDir, exchangeDir: ref.ctx.task.exchangeDir,
       headerWords: this.#deps.config().policy.citation_header_words,
       required: task.out_artifacts.length > 0,
     });
     if (!r.ok) return { allow: false, rule: 'gate.citations', reason: r.reason };
     if (revised.length > 0) {
       const rv = this.#deps.citations.validate(revised, {
-        tree, artifactDir: ref.ctx.task.artifactDir, headerWords: this.#deps.config().policy.citation_header_words, required: true,
+        tree, artifactDir: ref.ctx.task.artifactDir, exchangeDir: ref.ctx.task.exchangeDir, headerWords: this.#deps.config().policy.citation_header_words, required: true,
       });
       if (!rv.ok) return { allow: false, rule: 'gate.citations', reason: `revised: ${rv.reason}` };
     }
@@ -366,7 +366,7 @@ export class PolicyGate {
     for (const name of task.out_artifacts) {
       if (!name.endsWith('[]')) continue;
       const validate = (g: CitationGroup[]) => this.#deps.citations.validate(g, {
-        tree, artifactDir: dir, headerWords: policy.citation_header_words, required: true,
+        tree, artifactDir: dir, exchangeDir: ref.ctx.task.exchangeDir, headerWords: policy.citation_header_words, required: true,
       });
       if (round !== undefined && name === round.over) {
         const read = readJsonFile(join(dir, 'delta.json'));

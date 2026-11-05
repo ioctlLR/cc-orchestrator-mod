@@ -94,11 +94,11 @@ export const MAX_FRAMES = 2000;
 /** G458: stderr kept per session (redacted) for the attempt's log on a crash. */
 export const STDERR_KEEP = 64 * 1024;
 /** G435: the nudge turn's text for a producer and for a check. */
-export const NUDGE_PRODUCE = 'End with fleet_handoff (or fleet_ask or fleet_escalate): your turn ended with no outcome.';
-export const NUDGE_CHECK = 'End with fleet_verdict (or fleet_answer or fleet_escalate): your turn ended with no outcome.';
+export const NUDGE_PRODUCE = 'End with mcp__fleet__fleet_handoff (or mcp__fleet__fleet_ask or mcp__fleet__fleet_escalate): your turn ended with no outcome.';
+export const NUDGE_CHECK = 'End with mcp__fleet__fleet_verdict (or mcp__fleet__fleet_answer or mcp__fleet__fleet_escalate): your turn ended with no outcome.';
 /** G444: the handoff request written at priority "now", and the reason a pending call is denied with. */
-export const STOP_TURN = 'Stop now and call fleet_handoff with what you have done and what is left.';
-export const STOP_DENY = 'stop now and call fleet_handoff';
+export const STOP_TURN = 'Stop now and call mcp__fleet__fleet_handoff with what you have done and what is left.';
+export const STOP_DENY = 'stop now and call mcp__fleet__fleet_handoff';
 
 /** The deny a stop writes for a pending call (G444), naming its rule. */
 const STOP_REASON = `fleet: ${STOP_DENY} (claude.stop)`;

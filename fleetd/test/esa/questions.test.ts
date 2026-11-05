@@ -113,7 +113,7 @@ describe('then the gate\'s normal validation (A2)', () => {
   /** What the gate's validator says about these groups for the rig's task (the gate's own context). */
   function validatorSays(r: ReturnType<typeof rig>, groups: CitationGroup[], required: boolean) {
     return createCitationValidator().validate(groups, {
-      tree: fsTreeView(r.dirs.worktree, REV), artifactDir: r.dirs.artifacts,
+      tree: fsTreeView(r.dirs.worktree, REV), artifactDir: r.dirs.artifacts, exchangeDir: r.dirs.exchange,
       headerWords: r.h.cfg.policy.citation_header_words, required,
     });
   }

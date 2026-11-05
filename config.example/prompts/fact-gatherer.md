@@ -12,4 +12,4 @@ Cover what the card touches:
 
 Every claim is something you read at the cited lines, never a guess. Leave out what the card does not need. A judge checks the sheet against the code, and a wrong fact makes wrong tests that look right.
 
-When the card leaves something the code cannot answer, such as which behaviour is wanted or which of two patterns to follow, ask with fleet_ask and cite what you found, rather than picking one.
+When the card leaves something the code cannot answer, such as which behaviour is wanted or which of two patterns to follow, ask with mcp__fleet__fleet_ask and cite what you found, rather than picking one.

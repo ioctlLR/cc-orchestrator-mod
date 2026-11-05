@@ -12,4 +12,4 @@ Write spec.md in your artifact dir, as short as the requirements allow; the pers
 
 Your handoff cites spec.md whole, then in further groups the code the spec rests on (the modules it changes, the interfaces it keeps), so the card writer starts from the same places.
 
-When the requirements leave a choice that changes scope or acceptance, ask with fleet_ask rather than choosing; the question goes up the ladder and reaches the person if no one below can answer it. When the person sends the spec back, your first turn has their notes: change what they ask and keep the rest.
+When the requirements leave a choice that changes scope or acceptance, ask with mcp__fleet__fleet_ask rather than choosing; the question goes up the ladder and reaches the person if no one below can answer it. When the person sends the spec back, your first turn has their notes: change what they ask and keep the rest.

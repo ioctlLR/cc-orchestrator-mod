@@ -361,3 +361,58 @@ describe('7a review: clashes at the destination and a delivery budget', () => {
   });
 });
 
+
+// 3l (the owner's ruling, 2026-11-05): what a sender was handed (its own exchange dirs) is delivered too, and a
+// delivered JSON copy (a card list) names the copies of the files delivered with it, not the sender's dirs.
+describe('3l: exchange-dir citations and path rewriting in JSON copies', () => {
+  it('a citation under the sender\'s exchange dir is copied to <dir>/<sender>-exchange/<rel>; another task\'s is not', async () => {
+    const f = await fx();
+    const sendEx = ensureExchangeDir(f.p, SENDER, 3, 1);
+    fs.mkdirSync(path.join(sendEx, '2'));
+    fs.writeFileSync(path.join(sendEx, '2', 'spec.md'), 's1\ns2\n');
+    const otherEx = ensureExchangeDir(f.p, OTHER, 4, 1);
+    fs.writeFileSync(path.join(otherEx, 'x.md'), 'x\n');
+    const d = await deliver(f, [{ header: 'handed', citations: [
+      { path: path.join(sendEx, '2', 'spec.md'), lines: [[1, 2]] }, { path: path.join(otherEx, 'x.md') },
+    ] }]);
+    const copy = path.join(f.dir, `${SENDER}-exchange`, '3-1', '2', 'spec.md');
+    assert.deepEqual(d.groups, [{ header: 'handed', citations: [{ path: copy, lines: [[1, 2]] }] }]);
+    assert.deepEqual(d.undelivered.map((u) => u.path), [path.join(otherEx, 'x.md')]);
+    assert.equal(fs.readFileSync(copy, 'utf8'), 's1\ns2\n');
+  });
+
+  it('a delivered card list names the delivered card copies; paths not delivered and the sender\'s own file are untouched', async () => {
+    const f = await fx();
+    const card = path.join(f.send, 'card-0.md');
+    fs.writeFileSync(card, '# card\n');
+    const list = [{ input: [{ header: 'Card 0', citations: [{ path: card }] }, { header: 'code', citations: [{ path: 'a.ts' }] }],
+      deps: [], other: path.join(f.send, 'not-delivered.md') }];
+    fs.writeFileSync(path.join(f.send, 'cards.json'), JSON.stringify(list));
+    const d = await deliver(f, [
+      { header: 'the list', citations: [{ path: path.join(f.send, 'cards.json') }] },
+      { header: 'Card 0', citations: [{ path: card }] },
+    ]);
+    assert.deepEqual(d.undelivered, []);
+    const listCopy = path.join(f.dir, String(SENDER), 'cards.json');
+    const got = JSON.parse(fs.readFileSync(listCopy, 'utf8')) as typeof list;
+    assert.equal(got[0]!.input[0]!.citations[0]!.path, path.join(f.dir, String(SENDER), 'card-0.md'));
+    assert.equal(got[0]!.input[1]!.citations[0]!.path, 'a.ts');
+    assert.equal(got[0]!.other, path.join(f.send, 'not-delivered.md'));
+    assert.equal(fs.lstatSync(listCopy).mode & 0o777, 0o440, 'still a read-only copy');
+    assert.equal(fs.readFileSync(listCopy, 'utf8').split('\n').length, JSON.stringify(list).split('\n').length, 'the layout is kept');
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.send, 'cards.json'), 'utf8')), list, 'the sender\'s file is unchanged');
+  });
+
+  it('review: a sender artifact at exchange/<rel> and a handed file of the same <rel> land apart', async () => {
+    const f = await fx();
+    const sendEx = ensureExchangeDir(f.p, SENDER, 1, 1);
+    fs.writeFileSync(path.join(sendEx, 'x.json'), '"handed"');
+    fs.mkdirSync(path.join(f.send, 'exchange', '1-1'), { recursive: true });
+    fs.writeFileSync(path.join(f.send, 'exchange', '1-1', 'x.json'), '"own"');
+    const d = await deliver(f, [{ header: 'both', citations: [{ path: path.join(sendEx, 'x.json') }, { path: path.join(f.send, 'exchange', '1-1', 'x.json') }] }]);
+    const [a, b] = d.groups[0]!.citations.map((c) => c.path);
+    assert.notEqual(a, b);
+    assert.equal(fs.readFileSync(a!, 'utf8'), '"handed"');
+    assert.equal(fs.readFileSync(b!, 'utf8'), '"own"');
+  });
+});
