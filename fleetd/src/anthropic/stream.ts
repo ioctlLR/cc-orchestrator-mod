@@ -61,7 +61,11 @@ function refusalOf(content: unknown, callTool: string | undefined):
   if (typeof first !== 'string') return undefined;
   const head = first.slice(0, REFUSAL_SCAN).trimStart();
   if (head.startsWith(INPUT_VALIDATION)) return { reason: 'input-validation' };
-  if (typeof content === 'string' && callTool !== undefined && callTool !== '' && head.startsWith(`${UNKNOWN_TOOL}${callTool}. `)) {
+  // Measured on 2.1.318: `<tool_use_error>Error: No such tool available: fleet_verdict</tool_use_error>`; the binary
+  // also holds a hinted form, `…available: <tool>. <hint>`.
+  const named = `${UNKNOWN_TOOL}${callTool ?? ''}`;
+  if (typeof content === 'string' && callTool !== undefined && callTool !== ''
+    && (head.startsWith(`${named}</tool_use_error>`) || head.startsWith(`${named}. `))) {
     return { reason: 'unknown-tool', tool: callTool };
   }
   return undefined;

@@ -560,7 +560,7 @@ async function runStep(step, tools, signal) {
     const v = step.unknown;
     const block = { type: 'tool_use', id: v.id ?? `toolu_fake_${String(++toolSeq).padStart(4, '0')}`, name: v.tool, input: {}, caller: { type: 'direct' } };
     assistant([block], step.usage);
-    const text = `<tool_use_error>Error: No such tool available: ${v.tool}. ${v.tool} is not a tool you can call.</tool_use_error>`;
+    const text = `<tool_use_error>Error: No such tool available: ${v.tool}</tool_use_error>`;   // measured on 2.1.318
     userFrame([{ type: 'tool_result', content: text, is_error: true, tool_use_id: block.id }]);
     return;
   }

@@ -822,13 +822,15 @@ describe('4h additions: costCumulative and refusal', () => {
   const MARK = '<tool_use_error>InputValidationError: Read failed due to the following issue:\nThe required parameter `file_path` is missing</tool_use_error>';
 
   it('3l L2: the engine\'s unknown-tool refusal is a refusal fact naming the tool; not without is_error', () => {
-    const UNKNOWN = '<tool_use_error>Error: No such tool available: unknown_tool. unknown_tool is not a tool you can call.</tool_use_error>';
+    const UNKNOWN = '<tool_use_error>Error: No such tool available: unknown_tool</tool_use_error>';   // measured on 2.1.318
+    const HINTED = '<tool_use_error>Error: No such tool available: unknown_tool. unknown_tool is not a tool you can call.</tool_use_error>';
+    const LONGER = '<tool_use_error>Error: No such tool available: unknown_tool_x</tool_use_error>';
     const named = (id: string, name: string) => ({ ...call(id), message: { ...call(id).message, content: [{ type: 'tool_use', id, name, input: {} }] } });
     const fs = feed(frames(named('u1', 'unknown_tool'), res('u1', UNKNOWN, true), named('u2', 'unknown_tool'), res('u2', UNKNOWN, false),
       // review: text naming another tool than the call's (a Read whose output imitates it), a text block, no call seen
       call('u3'), res('u3', UNKNOWN, true), named('u4', 'unknown_tool'), res('u4', [{ type: 'text', text: UNKNOWN }], true),
-      res('u5', UNKNOWN, true)));
-    assert.deepEqual(ofKind(fs, 'refusal').map((f) => ({ callId: f.callId, reason: f.reason, tool: 'tool' in f ? f.tool : undefined })), [{ callId: 'u1', reason: 'unknown-tool', tool: 'unknown_tool' }]);
+      res('u5', UNKNOWN, true), named('u6', 'unknown_tool'), res('u6', HINTED, true), named('u7', 'unknown_tool'), res('u7', LONGER, true)));
+    assert.deepEqual(ofKind(fs, 'refusal').map((f) => ({ callId: f.callId, reason: f.reason, tool: 'tool' in f ? f.tool : undefined })), [{ callId: 'u1', reason: 'unknown-tool', tool: 'unknown_tool' }, { callId: 'u6', reason: 'unknown-tool', tool: 'unknown_tool' }]);
   });
 
   it('an is_error result starting with the marker (string or text block) gets a refusal fact just before its event', () => {
