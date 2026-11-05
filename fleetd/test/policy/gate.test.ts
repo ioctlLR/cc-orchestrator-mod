@@ -80,7 +80,8 @@
 //   tool_calls.rule: an evaluator deny's rule; a held call's ask rule however it settles (verdict allow on approve,
 //   deny with the person's reason, withdrawn); null for an allow with no ask in this check (a grant, a task approval
 //   and a replacement included, as evaluate allows those) and for G204's own-handoff allow. The gate's own denies:
-//   gate.check-only, gate.citations, gate.internal, gate.aborted. A needs-human verdict on a signal already aborted is
+//   gate.check-only, gate.citations, gate.internal, gate.aborted, and 3k's gate.revision-rung (a spec-revision verdict
+//   off an @escalation rung) and gate.revision-notes (a spec-revision with notes not { kind, text }). A needs-human verdict on a signal already aborted is
 //   recorded as a held call aborted a moment later would be, withdrawn with the ask's rule; gate.aborted is the abort
 //   while a result tool's tree was written, where no evaluator rule fired.
 
@@ -1117,6 +1118,33 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
       assert.deepEqual([row.verdict, row.rule, row.reason], ['deny', 'gate.check-only', reason]);
     });
 
+    // 3k: spec-revision is planned only on an escalation rung, and string notes would read as a clarification.
+    const REVISION_NOTES_OBJ = { kind: 'scope-change', text: 'acceptance 2 changes' };
+    it('gate.revision-rung: spec-revision at a gate, check-cards or a question rung is denied in-turn', async () => {
+      const reason = 'spec-revision is decided only on a rung deciding an escalation; here, escalate with notes saying what is wrong in the card or spec';
+      const c = call('fleet_verdict', { decision: 'spec-revision', notes: REVISION_NOTES_OBJ, citations: [] });
+      const gate = seedAttempt(h, { type: judge, node: 'judge-tests', fn: 'check' });
+      for (const ref of [gate, seedAttempt(h, { type: judge, node: 'check-cards', fn: 'check' }), seedAttempt(h, { type: judge, node: '@question', fn: 'check', root: rootOf(gate) })]) {
+        assert.deepEqual(await check(ref, c), { allow: false, rule: 'gate.revision-rung', reason });
+        const row = lastRow(ref);
+        assert.deepEqual([row.verdict, row.rule, row.reason], ['deny', 'gate.revision-rung', reason]);
+      }
+      // control: other decisions at a gate are untouched
+      assert.equal((await check(gate, call('fleet_verdict', { decision: 'escalate', notes: 'the card is wrong', citations: [] }))).allow, true);
+    });
+
+    it('gate.revision-notes: spec-revision on an escalation rung needs { kind, text } notes', async () => {
+      const reason = 'a spec-revision\'s notes are { "kind": "scope-change", "text": ... } when scope or acceptance changed (the person re-approves), or { "kind": "clarification", "text": ... } when it only clarifies';
+      const gate = seedAttempt(h, { type: judge, node: 'judge-tests', fn: 'check' });
+      const rung = seedAttempt(h, { type: judge, node: '@escalation', fn: 'check', root: rootOf(gate) });
+      assert.deepEqual(await check(rung, call('fleet_verdict', { decision: 'spec-revision', notes: 'scope changed', citations: [] })), { allow: false, rule: 'gate.revision-notes', reason });
+      const row = lastRow(rung);
+      assert.deepEqual([row.verdict, row.rule, row.reason], ['deny', 'gate.revision-notes', reason]);
+      for (const notes of [REVISION_NOTES_OBJ, { kind: 'clarification', text: 'wording only' }]) {
+        assert.equal((await check(rung, call('fleet_verdict', { decision: 'spec-revision', notes, citations: [] }))).allow, true, notes.kind);
+      }
+    });
+
     it('gate.citations: the validator\'s reason verbatim', async () => {
       const ref = seedAttempt(h);
       const groups = cite(LONG_HEADER);
@@ -1258,8 +1286,10 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
     await check(ref, call('Read', { file_path: 'src/a.ts' }));
     const rules = h.store.attempts.toolCalls(ref.attempt).map((r) => r.rule);
     assert.deepEqual(rules, ['gate.check-only', 'gate.citations', 'gate.aborted', 'gate.internal', 'tool.not-among', null]);
-    // gate.out-artifact (3c) fires in test/policy/gate-out-artifact.test.ts, which needs an artifact-dir fixture.
-    assert.deepEqual(ruleIds().filter((id) => id.startsWith('gate.') && id !== 'gate.out-artifact' && !rules.includes(id)), []);
+    // gate.out-artifact (3c) fires in test/policy/gate-out-artifact.test.ts, which needs an artifact-dir fixture;
+    // gate.revision-rung and gate.revision-notes (3k) fire in "the gate's own denies" above, on check nodes.
+    const elsewhere = ['gate.out-artifact', 'gate.revision-rung', 'gate.revision-notes'];
+    assert.deepEqual(ruleIds().filter((id) => id.startsWith('gate.') && !elsewhere.includes(id) && !rules.includes(id)), []);
   });
 
   it('the point of it: firings count per rule and type from the store (DESIGN §6)', async () => {

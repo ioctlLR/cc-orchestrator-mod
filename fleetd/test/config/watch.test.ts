@@ -257,6 +257,15 @@ describe('watchConfig: what a change carries', () => {
     assert.deepEqual(c.cfg.errors.map((e) => [e.file, e.kind]), [['policy.json', 'schema']]);
   });
 
+  it('G522: with a local_equivalent declared, deleting prompts/haiku.md reloads with the ref error', async () => {
+    const w = start({ agents: { 'fact-gatherer': { ...basicJson('agents/fact-gatherer.json'), local_equivalent: 'test-writer' } } });
+    assert.deepEqual(w.src.current().errors, []);
+    rmSync(join(w.dir, 'prompts', 'haiku.md'));
+    const c = await nextChange(w);
+    assert.deepEqual(c.files, ['prompts/haiku.md']);
+    assert.deepEqual(c.cfg.errors.map((e) => [e.file, e.kind]), [['agents/fact-gatherer.json', 'ref']]);
+  });
+
   it('deleting a file removes the entity', async () => {
     const w = start();
     rmSync(join(w.dir, 'agents', 'haiku.json'));

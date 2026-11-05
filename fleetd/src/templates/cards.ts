@@ -58,7 +58,7 @@ function firstGroupError(g: CitationGroup, artifactDir: string): string | undefi
   const c = g.citations[0]!;
   const whole = c.lines === undefined && c.seconds === undefined && c.region === undefined;
   if (g.citations.length !== 1 || !whole || !isAbsolute(c.path) || !normalize(c.path).startsWith(`${artifactDir}/`)) {
-    return 'its first group must cite exactly one file in your artifact dir, whole (the card\'s text, such as card-<n>.md), by absolute path';
+    return 'its first group must cite exactly one file in your artifact dir, whole, with no lines (the card\'s text, such as card-<n>.md), by absolute path';
   }
   return undefined;
 }

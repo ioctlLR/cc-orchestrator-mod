@@ -2,7 +2,8 @@
 // Synchronous and never fatal: every bad, missing or unreadable file becomes one ConfigError and the
 // rest still load. Rules the plan leaves open are pinned in the header of test/config/load.test.ts.
 //
-// Only the files named below are ever opened. router.key, tokens/ and accounts/<name>.{token,github}
+// Only the files named below are ever opened, plus the haiku type's prompt once any type declares local_equivalent
+// (G522). router.key, tokens/ and accounts/<name>.{token,github}
 // are not listed, let alone read (G28, §2b). A symbolic link is never followed (a link to router.key
 // would otherwise put its text into an error), and no ConfigError message carries file content: JSON
 // syntax errors are reduced to a position, and key names echoed by the schema are kept only when they
@@ -126,6 +127,7 @@ class Loader {
 		// agent types, then their references
 		const agents = this.named<Agent>('agents', 'agents', prev?.agents, true);
 		checkAgents(agents, esaProfiles, this.err);
+		this.checkHaiku(agents);
 
 		// templates: shape here, meaning in 4a's validator
 		const all = this.named<TemplateDef>('templates', 'templates', prev?.templates, true);
@@ -139,6 +141,20 @@ class Loader {
 			errors: this.errors,
 		};
 		return { cfg, texts: this.texts };
+	}
+
+	/** G522, G575: steering's type choice reads the haiku type's prompt, so a type declaring local_equivalent needs both;
+	 *  one ref error on each declaring type's file (read, not parse: an unreadable prompt is not also an io error). */
+	private checkHaiku(agents: ReadonlyMap<string, Agent>): void {
+		const declaring = [...agents].filter(([, a]) => a.local_equivalent !== undefined).map(([name]) => name);
+		if (declaring.length === 0) return;
+		const haiku = agents.get('haiku');
+		const text = haiku === undefined ? NO_FILE : this.read(haiku.system_prompt_file);
+		if (typeof text === 'string') return;
+		const why = haiku === undefined
+			? 'no haiku agent type is loaded'
+			: `the haiku type's prompt ${haiku.system_prompt_file} ${text === NO_FILE ? 'is missing' : 'cannot be read'}`;
+		for (const name of declaring) this.err(`agents/${name}.json`, 'ref', `local_equivalent needs the haiku type and its prompt for the type choice: ${why}`);
 	}
 
 	// ---- reading ----

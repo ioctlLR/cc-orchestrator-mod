@@ -45,6 +45,7 @@ import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
 import { ARTIFACT_NAME, readJsonFile } from '../ports/artifacts.ts';
 import { checkCards, REASON_MAX } from '../templates/cards.ts';
+import { ESCALATION_NODE } from '../templates/ladder.ts';
 import type { Clock } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import type { CitationValidator, TreeView } from './citations.ts';
@@ -105,6 +106,8 @@ export class GateError extends Error {
 const RESULT_TOOLS = new Set(['fleet_handoff', 'fleet_ask', 'fleet_verdict', 'fleet_answer', 'fleet_escalate', 'ask_parent']);
 /** Result tools only a check node (a gate or a ladder rung) may call (G19). */
 const CHECK_ONLY = new Set(['fleet_verdict', 'fleet_answer']);
+const REVISION_RUNG = 'spec-revision is decided only on a rung deciding an escalation; here, escalate with notes saying what is wrong in the card or spec';
+const REVISION_NOTES = 'a spec-revision\'s notes are { "kind": "scope-change", "text": ... } when scope or acceptance changed (the person re-approves), or { "kind": "clarification", "text": ... } when it only clarifies';
 
 const ABORTED = 'the call was aborted; its ask is withdrawn';
 const ABORTED_BEFORE = 'the call was aborted before it could be asked';
@@ -292,6 +295,15 @@ export class PolicyGate {
     const task = this.#task(ref.task);
     if (CHECK_ONLY.has(call.tool) && task.fn !== 'check') {
       return { allow: false, rule: 'gate.check-only', reason: `${call.tool} is for a check node only; this task's function is ${task.fn ?? 'none'}` };
+    }
+    // 3k: the engine throws on a spec-revision anywhere but an escalation rung, and reads string notes as a
+    // clarification (routing.ts, delta.ts planRevision), both after the call was allowed; so deny them in-turn.
+    if (call.tool === 'fleet_verdict' && call.input.decision === 'spec-revision') {
+      if (task.node !== ESCALATION_NODE) return { allow: false, rule: 'gate.revision-rung', reason: REVISION_RUNG };
+      const n = call.input.notes as { kind?: unknown } | undefined;
+      if (typeof n !== 'object' || n === null || (n.kind !== 'scope-change' && n.kind !== 'clarification')) {
+        return { allow: false, rule: 'gate.revision-notes', reason: REVISION_NOTES };
+      }
     }
     const groups = (call.input.citations ?? []) as CitationGroup[];
     // No citation groups: nothing to look up, so no tree is written for the call.

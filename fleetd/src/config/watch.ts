@@ -17,7 +17,7 @@ import type { ConfigSource, FleetConfig } from './types.ts';
 
 const DEFAULT_DEBOUNCE_MS = 200;
 const MAX_WAIT_FACTOR = 5;
-const FLAT_DIRS = ['accounts', 'agents', 'templates', 'skills'];   // directories the loader lists
+const FLAT_DIRS = ['accounts', 'agents', 'templates', 'skills', 'prompts'];   // directories the loader lists (prompts: the haiku prompt, G522)
 type Listener = (cfg: FleetConfig, changedFiles: string[]) => void;
 export type WatchDeps = LoadDeps & { clock: Clock; debounceMs?: number; maxWaitMs?: number };
 

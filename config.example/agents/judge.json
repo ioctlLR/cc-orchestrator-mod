@@ -2,10 +2,11 @@
   "name": "judge",
   "model": "opus",
   "system_prompt_file": "prompts/judge.md",
-  "tools": ["Read", "Grep", "Glob"],
+  "tools": ["Read", "Grep", "Glob", "Write"],
   "mcp": [],
-  "skills": ["review"],
+  "skills": ["review", "card-scoping"],
   "effort": "high",
   "git": true,
-  "scope": "project"
+  "scope": "project",
+  "max_turns": 50
 }

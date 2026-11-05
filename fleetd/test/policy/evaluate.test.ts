@@ -637,6 +637,8 @@ describe('rule ids (10a; DESIGN §6 Prose and guards)', () => {
     'fleet.unknown-tool', 'claude.unknown-callback', 'claude.outcome-recorded', 'claude.stop', 'claude.internal',
     // 3c: the producer's output check at the handoff and the write freeze.
     'gate.out-artifact', 'claude.write-in-flight',
+    // 3k: a spec-revision verdict only on an escalation rung, with { kind, text } notes.
+    'gate.revision-rung', 'gate.revision-notes',
   ];
   const whyOf = (command: string): string => {
     const r = splitBash(command);
