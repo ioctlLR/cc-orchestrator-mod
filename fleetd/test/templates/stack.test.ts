@@ -174,8 +174,8 @@ describe('the stack agent types: least privilege (DESIGN §3, §6)', () => {
     return [...a.tools].sort();
   };
 
-  it('judge and fable read only', () => {
-    for (const n of ['judge', 'fable']) assert.deepEqual(tools(n), READ_ONLY, n);
+  it('judge and fable read, and write only their artifact dir (the revised file; G472, 3k)', () => {
+    for (const n of ['judge', 'fable']) assert.deepEqual(tools(n), PRODUCER, n);
   });
 
   it('the Anthropic producers read and write only their output artifacts', () => {
