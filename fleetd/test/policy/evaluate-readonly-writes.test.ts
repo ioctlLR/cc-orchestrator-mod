@@ -198,3 +198,26 @@ describe('W7 earlier checks still win', () => {
   it('a path that is not a string → call.malformed', () =>
     assert.equal(ruleOf(verdict(writer, call('Write', { file_path: 7, content: 'x' }))), 'call.malformed'));
 });
+
+// Added by 3c's implementer (orchestrator ruling amending G527, 2026-11-05): a Claude producer's Write or Edit of
+// `<artifactDir>/<o>.json` for one of its task's NON-list outputs is denied at the call, `gate.out-artifact`
+// (ctx.task.outArtifacts); a list output's file is allowed.
+describe('G527 at write time: no <o>.json for a non-list output', () => {
+  const withOuts = (outArtifacts: string[]) => {
+    const ctx = makeCtx(writer);
+    return { ...ctx, task: { ...ctx.task, outArtifacts } };
+  };
+  const rule = (c: ReturnType<typeof call>, outs: string[]) => ruleOf(assertLabelled(evaluate(c, withOuts(outs), yesApprovals())));
+  it('Write fact-sheet.json on a fact-sheet task → gate.out-artifact', () =>
+    assert.equal(rule(W(join(A, 'fact-sheet.json')), ['fact-sheet']), 'gate.out-artifact'));
+  it('Edit spec.json on a task with cards[] and spec → gate.out-artifact', () =>
+    assert.equal(rule(E(join(A, 'spec.json')), ['cards[]', 'spec']), 'gate.out-artifact'));
+  it('through `..` that stays inside → gate.out-artifact', () =>
+    assert.equal(rule(W(`${A}/sub/../fact-sheet.json`), ['fact-sheet']), 'gate.out-artifact'));
+  it('control: cards.json on a cards[] task → allow', () =>
+    assert.equal(rule(W(join(A, 'cards.json')), ['cards[]']), undefined));
+  it('control: fact-sheet.md on a fact-sheet task → allow', () =>
+    assert.equal(rule(W(join(A, 'fact-sheet.md')), ['fact-sheet']), undefined));
+  it('control: fact-sheet.json under a subdir → allow (not the output\'s file)', () =>
+    assert.equal(rule(W(join(A, 'sub', 'fact-sheet.json')), ['fact-sheet']), undefined));
+});

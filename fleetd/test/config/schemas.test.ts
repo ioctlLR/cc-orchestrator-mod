@@ -92,6 +92,7 @@ const POLICY_DEFAULTS: PolicyConfig = {
   evidence_grace_days: 7,
   haiku: { input_tokens: 8000 },
   citation_header_words: 40,
+  max_cards: 20,   // 3c
   swap_quantum_ms: 10 * MIN,
   yield_min_hold_ms: 120_000,
   wait_classes: { urgent: { max_wait_ms: 5 * MIN }, patient: { max_wait_ms: 30 * MIN } },
@@ -400,9 +401,10 @@ describe('policy (§12, §4 Escalation, §5, §4a, G6, G30)', () => {
 
   it('accepts the fixture (every pre-item-4 field) unchanged, and fills in the item-4 defaults', () => {
     const given = fixture('policy.json');
-    const item4 = Object.keys(ITEM4_POLICY_DEFAULTS());
-    assert.deepEqual(Object.keys(given).sort(), Object.keys(POLICY_DEFAULTS).filter((k) => !item4.includes(k)).sort());
-    assert.deepEqual(accepts(PolicySchema, given), { ...given, ...ITEM4_POLICY_DEFAULTS() });
+    const filled = { ...ITEM4_POLICY_DEFAULTS(), max_cards: 20 };   // defaults the schema fills in (item 4; 3c's max_cards)
+    const later = Object.keys(filled);
+    assert.deepEqual(Object.keys(given).sort(), Object.keys(POLICY_DEFAULTS).filter((k) => !later.includes(k)).sort());
+    assert.deepEqual(accepts(PolicySchema, given), { ...given, ...filled });
   });
 
   it('executable_config is loaded as given, order kept, not merged with the default', () => {

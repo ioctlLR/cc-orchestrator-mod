@@ -30,6 +30,9 @@
 // name. An `mcp__fleet__` name outside the closed claude set is denied `fleet.unknown-tool` under the name as issued.
 // Nothing is stripped on 'esa'.
 //
+// 3c (G471, G475, G527; test/policy/gate-out-artifact.test.ts): after a done fleet_handoff's citations pass, its task's
+// declared outputs are checked in the writer's artifact dir (#outArtifacts), a failure denied gate.out-artifact.
+//
 // The streak lives in memory per attempts row; whoever ends an attempt calls attemptEnded(attempt)
 // to drop it. The gate starts no timers (sweep is driven by the daemon) and never writes tasks.state.
 
@@ -40,6 +43,8 @@ import type { AccountName, AttemptFailure, CitationGroup, TaskId } from '../doma
 import type { AskRow, AskScope } from '../store/asks.ts';
 import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
+import { ARTIFACT_NAME, readJsonFile } from '../ports/artifacts.ts';
+import { checkCards, REASON_MAX } from '../templates/cards.ts';
 import type { Clock } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import type { CitationValidator, TreeView } from './citations.ts';
@@ -300,7 +305,48 @@ export class PolicyGate {
       headerWords: this.#deps.config().policy.citation_header_words,
       required: task.out_artifacts.length > 0,
     });
-    return r.ok ? { allow: true, pinned: r.pinned } : { allow: false, rule: 'gate.citations', reason: r.reason };
+    if (!r.ok) return { allow: false, rule: 'gate.citations', reason: r.reason };
+    if (call.tool === 'fleet_handoff' && call.input.outcome === 'done') {
+      const why = this.#outArtifacts(ref, task, tree);
+      if (why !== undefined) {
+        return { allow: false, rule: 'gate.out-artifact', reason: why.length > REASON_MAX ? `${why.slice(0, REASON_MAX - 3)}...` : why };
+      }
+    }
+    return { allow: true, pinned: r.pinned };
+  }
+
+  /**
+   * 3c (G471, G475, G527): a done handoff's declared outputs, read now from the writer's own artifact dir. A list output
+   * `<n>[]` must be `<n>.json`, read without following links (readJsonFile) and passing checkCards; a non-list output
+   * `<o>` travels as the handoff's citations, so an `<o>.json` there in any form refuses the handoff. The reason, if any.
+   */
+  #outArtifacts(ref: AttemptRef, task: TaskRow, tree: TreeView): string | undefined {
+    const dir = ref.ctx.task.artifactDir;
+    const policy = this.#deps.config().policy;
+    for (const name of task.out_artifacts) {
+      if (!ARTIFACT_NAME.test(name)) return `the output ${JSON.stringify(name)} has no valid artifact name, so it cannot be checked`;
+      if (name.endsWith('[]')) continue;
+      try {
+        lstatSync(join(dir, `${name}.json`));
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        return `${name}.json in your artifact dir cannot be checked`;
+      }
+      // A Claude type is refused this write at the call (evaluate.ts readOnlyWrite); this catches a file planted another way.
+      return `remove ${name}.json from your artifact dir; non-list outputs such as ${name} travel as handoff citations`;
+    }
+    for (const name of task.out_artifacts) {
+      if (!name.endsWith('[]')) continue;
+      const file = `${name.slice(0, -2)}.json`;
+      const read = readJsonFile(join(dir, file));
+      if (!read.ok) return `${name}: ${file} in your artifact dir is ${read.why}; write it there as a JSON list, then hand off again`;
+      const validate = (g: CitationGroup[]) => this.#deps.citations.validate(g, {
+        tree, artifactDir: dir, headerWords: policy.citation_header_words, required: true,
+      });
+      const c = checkCards(read.value, validate, { artifactDir: dir, maxCards: policy.max_cards });
+      if (!c.ok) return `${name}: ${file} is not a valid card list: ${c.reason}. Fix ${file}, then hand off again`;
+    }
+    return undefined;
   }
 
   #hold(ref: AttemptRef, call: ToolCall, callId: string | undefined, v: { rule: RuleId; reason: string; scopeKey: string; inputKey: string },

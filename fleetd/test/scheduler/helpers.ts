@@ -174,7 +174,7 @@ export const SECOND = 'second';  // urgent
 export const POLICY: PolicyConfig = {
   ask_issue_after_ms: 3_600_000, attachment_expiry_polls: 3, poll_interval_ms: 5000, stop_ignored_denies: 3,
   defaults: { max_attempts: 2, rounds: { test: 3, review: 3, qa: 2 }, active_ms: 2_700_000, priority: 0 },
-  retention_days: 30, stale_days: 14, evidence_grace_days: 7, haiku: { input_tokens: 8000 }, citation_header_words: 40,
+  retention_days: 30, stale_days: 14, evidence_grace_days: 7, haiku: { input_tokens: 8000 }, citation_header_words: 40, max_cards: 20,
   swap_quantum_ms: 10 * MIN, yield_min_hold_ms: 120 * S,
   wait_classes: { urgent: { max_wait_ms: 5 * MIN }, patient: { max_wait_ms: 30 * MIN } },
   parcel_caps: { total_bytes: 1e8, file_bytes: 5e7, items: 100 }, token_expiry_warn_days: 30,

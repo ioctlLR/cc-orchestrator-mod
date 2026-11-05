@@ -1258,7 +1258,8 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
     await check(ref, call('Read', { file_path: 'src/a.ts' }));
     const rules = h.store.attempts.toolCalls(ref.attempt).map((r) => r.rule);
     assert.deepEqual(rules, ['gate.check-only', 'gate.citations', 'gate.aborted', 'gate.internal', 'tool.not-among', null]);
-    assert.deepEqual(ruleIds().filter((id) => id.startsWith('gate.') && !rules.includes(id)), []);
+    // gate.out-artifact (3c) fires in test/policy/gate-out-artifact.test.ts, which needs an artifact-dir fixture.
+    assert.deepEqual(ruleIds().filter((id) => id.startsWith('gate.') && id !== 'gate.out-artifact' && !rules.includes(id)), []);
   });
 
   it('the point of it: firings count per rule and type from the store (DESIGN §6)', async () => {

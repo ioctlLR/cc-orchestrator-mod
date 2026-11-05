@@ -214,7 +214,8 @@ describe('ClaudeBackend on the real line: bwrap, the fd-3 token, a live EgressPr
     const ev = path.join(w.p.tasks, String(task.id), 'evidence');
     const rel = path.join('claude', String(att.n), '1', slug, 'int-session-0001.jsonl.gz');
     const got = filesUnder(ev).map((f) => path.relative(ev, f)).sort();
-    assert.deepEqual(got, [rel, 'manifest.json'].sort(), 'C5: only the transcript (and the manifest)');
+    const prompt = path.join('claude', String(att.n), '1.prompt.md.gz');   // 3a, G502: the session's prompt file
+    assert.deepEqual(got, [prompt, rel, 'manifest.json'].sort(), 'C5: only the prompt file and the transcript (and the manifest)');
     assert.deepEqual(zlib.gunzipSync(fs.readFileSync(path.join(ev, rel))), fs.readFileSync(transcript), 'C5: byte-identical');
     const items = (JSON.parse(fs.readFileSync(path.join(ev, 'manifest.json'), 'utf8')) as { items: { source: string; path?: string; skipped?: boolean }[] }).items;
     assert.deepEqual(items.filter((i) => i.path === rel).map((i) => i.source), [transcript]);

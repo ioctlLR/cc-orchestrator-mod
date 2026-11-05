@@ -127,6 +127,7 @@ export const PolicySchema = z.strictObject({
 	stale_days: posInt.prefault(14),
 	evidence_grace_days: posInt.prefault(7),
 	haiku: z.strictObject({ input_tokens: posInt.prefault(8000) }).prefault({}),
+	max_cards: posInt.prefault(20),   // G475, G508
 	citation_header_words: posInt.prefault(40),
 	swap_quantum_ms: posInt.prefault(10 * 60_000),
 	yield_min_hold_ms: posInt.prefault(120_000),

@@ -47,6 +47,8 @@ export interface CallContext {
     artifactDir: string;
     /** Worktree-relative paths the card names (G16). */
     namedPaths: string[];
+    /** The task's declared outputs (out_artifacts); a non-list one's `<o>.json` is never written by a file tool (3c, G527). */
+    outArtifacts?: string[];
   };
   /** The global diagnostics set (§6), present only if the type declares diagnostics. */
   diagnosticsPrefixes: string[];
@@ -69,6 +71,7 @@ export const RULES = Object.freeze([
   'ask.executable-config', 'ask.bash-unparsable', 'ask.bash-grey', 'gate.check-only', 'gate.citations',
   'gate.internal', 'gate.aborted', 'esa.withdrawn', 'esa.stale', 'esa.citations', 'esa.internal',
   'fleet.unknown-tool', 'claude.unknown-callback', 'claude.outcome-recorded', 'claude.stop', 'claude.internal',
+  'gate.out-artifact', 'claude.write-in-flight',
 ] as const);
 export type RuleId = (typeof RULES)[number];
 export type Verdict =
@@ -229,7 +232,6 @@ function patternDeny(pattern: string, base: string, ctx: CallContext): Deny | un
 }
 
 function writeOutcome(tool: string, paths: string[], ctx: CallContext): Outcome {
-  if (ctx.readOnly) return deny('write.read-only', 'a read-only type writes no files');
   const asks: Ask[] = [];
   for (const p of paths) {
     const out = writeOne(tool, p, ctx);
@@ -244,6 +246,7 @@ function writeOne(tool: string, p: string, ctx: CallContext): Outcome {
   if (typeof real !== 'string') return real;
   const invariant = invariantDeny(real, ctx);
   if (invariant) return invariant;
+  if (ctx.readOnly) return readOnlyWrite(tool, real, ctx);
   const { worktree, exchangeDir, artifactDir } = ctx.task;
   if (inside(real, exchangeDir)) return deny('write.exchange-dir', `${p} is in the exchange dir, which is read-only`);
   if (inside(real, worktree)) return executableConfigAsk(tool, real, ctx);
@@ -251,6 +254,27 @@ function writeOne(tool: string, p: string, ctx: CallContext): Outcome {
   const bind = writableBindOf(real, ctx);
   if (bind !== undefined) return [{ rule: 'ask.home-bind',  scopeKey: `${tool}:${bind}`, reason: `${p} is in the writable home bind ${bind}` }];
   return deny('write.outside', `${p} is outside the worktree and the artifact dir`);
+}
+
+/**
+ * 3c (G471, G472, G515): a read-only Claude type holding Write or Edit (by name: never MultiEdit or NotebookEdit) may
+ * write strictly inside its own task's artifact dir, judged on the resolved path; anything else is write.read-only.
+ */
+function readOnlyWrite(tool: string, real: string, ctx: CallContext): Outcome {
+  if (ctx.backend !== 'claude' || (tool !== 'Write' && tool !== 'Edit')) return deny('write.read-only', 'a read-only type writes no files');
+  let dir: string;
+  try {
+    dir = ctx.realpath(ctx.task.artifactDir);   // compared resolved, as `real` is (a symlinked state dir still matches)
+  } catch {
+    return deny('write.read-only', 'a read-only type writes no files');
+  }
+  if (!real.startsWith(dir + '/')) return deny('write.read-only', 'a read-only type writes no files');
+  const out = (ctx.task.outArtifacts ?? []).find((o) => !o.endsWith('[]') && real === join(dir, `${o}.json`));
+  if (out !== undefined) {
+    return deny('gate.out-artifact', `${out} is not a list output: it travels as your handoff's citations, so write no ${out}.json; `
+      + `write a file such as ${out}.md and cite it`);
+  }
+  return [];
 }
 
 /** P7: fleetd's invariants (§4 Commits and snapshots), for every type and every card. */

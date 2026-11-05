@@ -85,44 +85,12 @@ export class DiskArtifacts implements ArtifactsPort {
         return undefined;
       }
     }
-    let fd: number | undefined;
-    try {
-      // O_NONBLOCK so a FIFO planted at the name cannot block the open (and the event loop);
-      // fstat then rejects it, and anything else not a regular file.
-      fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-      const st = fs.fstatSync(fd);
-      if (!st.isFile()) {
-        log('warn', 'readArtifact: not a regular file', { task: task.id, name });
-        return undefined;
-      }
-      if (st.size > ARTIFACT_MAX_BYTES) {
-        log('warn', 'readArtifact: file too large', { task: task.id, name, bytes: st.size, max: ARTIFACT_MAX_BYTES });
-        return undefined;
-      }
-      const text = readBounded(fd, ARTIFACT_MAX_BYTES);
-      if (text === undefined) {
-        log('warn', 'readArtifact: file grew too large while read', { task: task.id, name, max: ARTIFACT_MAX_BYTES });
-        return undefined;
-      }
-      try {
-        return JSON.parse(text);
-      } catch {
-        log('warn', 'readArtifact: not valid JSON', { task: task.id, name });
-        return undefined;
-      }
-    } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code;
-      log(code === 'ENOENT' ? 'debug' : 'warn', 'readArtifact: unreadable', { task: task.id, name, code });
+    const r = readJsonFile(file);
+    if (!r.ok) {
+      log(r.code === 'ENOENT' ? 'debug' : 'warn', `readArtifact: ${r.why}`, { task: task.id, name, ...(r.code !== undefined ? { code: r.code } : {}) });
       return undefined;
-    } finally {
-      if (fd !== undefined) {
-        try {
-          fs.closeSync(fd);
-        } catch {
-          // best-effort; the read already returned
-        }
-      }
     }
+    return r.value;
   }
 
   /** An effect: the file atomically, then its index row. Throws on a bad id, name or value, or an I/O failure. */
@@ -186,6 +154,34 @@ export class DiskArtifacts implements ArtifactsPort {
       return;
     }
     if (!st.isDirectory()) throw new Error(`writeArtifact: ${dir} is not a real directory (a symlink is not followed)`);
+  }
+}
+
+/**
+ * A JSON file a worker may have planted anything at, parsed: opened O_RDONLY | O_NOFOLLOW | O_NONBLOCK (a symlink is
+ * refused, a FIFO never blocks), fstat'd before any read (a regular file only), at most ARTIFACT_MAX_BYTES. Never throws.
+ */
+export function readJsonFile(file: string): { ok: true; value: unknown } | { ok: false; why: string; code?: string } {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return { ok: false, why: 'not a regular file' };
+    if (st.size > ARTIFACT_MAX_BYTES) return { ok: false, why: `over ${ARTIFACT_MAX_BYTES} bytes` };
+    const text = readBounded(fd, ARTIFACT_MAX_BYTES);
+    if (text === undefined) return { ok: false, why: `grew over ${ARTIFACT_MAX_BYTES} bytes while read` };
+    try {
+      return { ok: true, value: JSON.parse(text) };
+    } catch {
+      return { ok: false, why: 'not valid JSON' };
+    }
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return { ok: false, why: code === 'ENOENT' ? 'missing' : code === 'ELOOP' ? 'a symlink (not followed)' : 'unreadable', ...(typeof code === 'string' ? { code } : {}) };
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* best-effort; the read already returned */ }
+    }
   }
 }
 

@@ -152,6 +152,8 @@ export function createCitationValidator(): CitationValidator {
         return { ok: false, reason: `header of group ${n} has ${words} words, the cap is ${ctx.headerWords}` };
       if (g.citations.length === 0) return { ok: false, reason: `group ${n} has no citations` };
       const pc: Citation[] = [];
+      // 3c: a citation's failure names its group, so a reason over many groups (a card list) points at one.
+      const bad = (reason: string): Result => ({ ok: false, reason: `group ${n}: ${reason}` });
       for (const c of g.citations) {
         const p = c.path;
         let lineCount: number | null;
@@ -160,33 +162,33 @@ export function createCitationValidator(): CitationValidator {
           // by realpath, so a symlink under it cannot point out of it.
           const norm = normalize(p);
           if (norm !== art && !norm.startsWith(art + sep))
-            return { ok: false, reason: `citation path "${p}" is outside the worktree and artifact dir` };
+            return bad(`citation path "${p}" is outside the worktree and artifact dir`);
           let real: string;
           try {
             realArt ??= realpathSync(ctx.artifactDir);
             real = realpathSync(p);
           } catch {
-            return { ok: false, reason: `citation path "${p}" is not a file in the artifact dir` };
+            return bad(`citation path "${p}" is not a file in the artifact dir`);
           }
           if (real !== realArt && !real.startsWith(realArt + sep))
-            return { ok: false, reason: `citation path "${p}" is outside the worktree and artifact dir` };
+            return bad(`citation path "${p}" is outside the worktree and artifact dir`);
           const read = readArtifactFile(real);
-          if (read.kind === 'none') return { ok: false, reason: `citation path "${p}" is not a file in the artifact dir` };
+          if (read.kind === 'none') return bad(`citation path "${p}" is not a file in the artifact dir`);
           if (read.kind === 'big' && c.lines !== undefined) {
-            return { ok: false, reason: `citation path "${p}" is over ${ARTIFACT_COUNT_CAP_BYTES} bytes and cannot be cited by lines` };
+            return bad(`citation path "${p}" is over ${ARTIFACT_COUNT_CAP_BYTES} bytes and cannot be cited by lines`);
           }
           lineCount = read.kind === 'file' ? read.lines : null;
         } else {
           // Relative: the worktree tree, normalized; one that escapes it is outside.
           const norm = normalize(p);
           if (norm === '..' || norm.startsWith('../'))
-            return { ok: false, reason: `citation path "${p}" is outside the worktree and artifact dir` };
+            return bad(`citation path "${p}" is outside the worktree and artifact dir`);
           if (ctx.tree.blob(norm) === null)
-            return { ok: false, reason: `citation path "${p}" is not in the tree` };
+            return bad(`citation path "${p}" is not in the tree`);
           lineCount = ctx.tree.lineCount(norm);
         }
         const rr = rangeReason(c, lineCount, p);
-        if (rr !== null) return { ok: false, reason: rr };
+        if (rr !== null) return bad(rr);
         pc.push(pin(c, ctx.tree.rev));
       }
       pinned.push({ header: g.header, citations: pc });

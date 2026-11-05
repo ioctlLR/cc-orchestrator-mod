@@ -115,7 +115,7 @@ describe('loadConfig: the basic tree', () => {
     assert.deepEqual(cfg.endpoints, basicJson('endpoints.json'));
     assert.deepEqual(cfg.loops, basicJson('loops.json'));
     assert.deepEqual(cfg.policy, {
-      evidence_grace_days: 7, ...(basicJson('policy.json') as object),
+      evidence_grace_days: 7, max_cards: 20, ...(basicJson('policy.json') as object),
       // item 4's keys (4f), absent from the fixture, at their defaults
       anthropic_levers: { slow: 0.8, steer: 0.9, cap: 1.0 }, anthropic_max_turns: 100, stop_turn_grace_ms: 30_000, handoff_deadline_ms: 120_000,
     });

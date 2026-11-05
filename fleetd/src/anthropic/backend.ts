@@ -103,6 +103,8 @@ const STOP_REASON = `fleet: ${STOP_DENY} (claude.stop)`;
 const KEPT_BY_STOP: ReadonlySet<string> = new Set(['fleet_handoff', 'fleet_escalate']);
 /** The stubs whose allowed call is an outcome at its tool_result (G435, G448). */
 const RESULT_TOOLS: ReadonlySet<string> = new Set(['fleet_verdict', 'fleet_handoff', 'fleet_escalate', 'fleet_ask', 'fleet_answer']);
+/** The engine's file-write tools (policy/classify.ts' file-write kind on 'claude'): frozen around a result tool (3c). */
+const FILE_WRITES: ReadonlySet<string> = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const REASON_ENDED = 'fleet: this attempt has ended; stop now (claude.unknown-callback)';
 const REASON_NOT_OFFERED = 'fleet: this tool was not offered to this agent; denied (claude.unknown-callback)';
 const REASON_INTERNAL = 'fleet: internal error checking this call; denied (claude.internal)';
@@ -332,7 +334,7 @@ export class ClaudeBackend implements AgentBackend {
       reader: new StreamReader({ attemptId: spec.attemptId, session: o.seq, clock: this.#d.clock, secrets: o.secrets }),
       host: undefined as unknown as ControlHost,
       loops: this.#detector(spec),
-      calls: new Map(), byRequest: new Map(), hooked: new Map(), refused: new Set(), endingSent: false, stoppedCalls: new Set(), frames: [],
+      calls: new Map(), byRequest: new Map(), hooked: new Map(), refused: new Set(), results: new Map(), writes: new Map(), endingSent: false, stoppedCalls: new Set(), frames: [],
       stderr: '', stderrCut: false, costCharged: 0, turnRetried: false, turnRejected: undefined,
       outcomeTool: undefined, concluded: false, question: 'none', waiting: false, nudged: false, held: false,
       ended: false, gone: false, goneP, goneResolve, eof: false, killedByUs: false, termSent: false, cancelled: false,
@@ -413,6 +415,8 @@ export class ClaudeBackend implements AgentBackend {
         if (run.ended || run.gone) return;
         run.question = 'none';
         run.waiting = false;
+        // A question is no outcome: its write freeze ends with the answer (3c, the ruling amending G513).
+        for (const [callId, tool] of run.results) if (tool === 'fleet_ask') run.results.delete(callId);
         try {
           run.host.turn(typeof text === 'string' ? text : String(text), 'next');
         } catch (e) {
@@ -447,7 +451,8 @@ export class ClaudeBackend implements AgentBackend {
         backend: 'claude',
         type: s.type,
         readOnly: true,
-        task: { id: s.task.id, worktree: s.worktree, exchangeDir: s.exchangeDir, artifactDir: s.artifactDir, namedPaths: s.namedPaths ?? [] },
+        task: { id: s.task.id, worktree: s.worktree, exchangeDir: s.exchangeDir, artifactDir: s.artifactDir, namedPaths: s.namedPaths ?? [],
+          ...(s.task.out_artifacts.length > 0 ? { outArtifacts: s.task.out_artifacts } : {}) },
         diagnosticsPrefixes: s.type.diagnostics === true ? [...DIAGNOSTICS] : [],
         executableConfig: this.#d.config().policy.executable_config,
         stopping: (run.stop !== undefined && run.stop.mode === 'model') || run.trip !== undefined,
@@ -465,6 +470,8 @@ export class ClaudeBackend implements AgentBackend {
     capMap(run.calls);
     run.byRequest.set(call.requestId, id);
     capMap(run.byRequest);
+    /** A denied call neither freezes writes nor holds a result tool back (3c). */
+    const forget = (): void => { run.results.delete(id); run.writes.delete(id); };
     const deny = (rule: RuleId, reason: string): HookAnswer => {
       rec.denied = true;
       this.#denyRow(run, id, rec, rule, reason);
@@ -478,18 +485,40 @@ export class ClaudeBackend implements AgentBackend {
         return deny('claude.outcome-recorded', `fleet: your ${run.outcomeTool} was recorded; end the turn (claude.outcome-recorded)`);
       }
       if (!this.#current(run)) return deny('claude.unknown-callback', REASON_ENDED);
+      // 3c (G513, G514): the file the gate checks at a result tool cannot change under it or after it.
+      const frozenBy = run.results.values().next().value;
+      if (FILE_WRITES.has(name) && frozenBy !== undefined) {
+        return deny('claude.outcome-recorded', `fleet: your ${frozenBy} is being recorded; no file is written after it (claude.outcome-recorded)`);
+      }
       if (name === 'fleet_ask' && run.question !== 'none') {
         return deny('claude.outcome-recorded', 'fleet: a question is already open; end the turn and wait for its answer (claude.outcome-recorded)');
       }
       if (name === 'fleet_ask') run.question = 'asking';
-      const r = await this.#d.gate.check(this.#ref(run), { tool: call.tool, input: call.input }, { signal, callId: id });
+      if (RESULT_TOOLS.has(name)) {
+        // Recorded first, so a write arriving from here on is frozen; then the writes still at the gate are decided
+        // (a denied one never holds this back), and any allowed one without its tool_result refuses this call (G514).
+        run.results.set(id, name);
+        const undecided = [...run.writes.values()].filter((p) => p !== undefined);
+        if (undecided.length > 0) await Promise.allSettled(undecided);
+        if (run.writes.size > 0) {
+          forget();
+          if (name === 'fleet_ask' && run.question === 'asking') run.question = 'none';
+          return deny('claude.write-in-flight', `fleet: a file write is still running; call ${name} again once it has finished (claude.write-in-flight)`);
+        }
+      }
+      const checked = this.#d.gate.check(this.#ref(run), { tool: call.tool, input: call.input }, { signal, callId: id });
+      if (FILE_WRITES.has(name)) run.writes.set(id, checked);
+      const r = await checked;
+      if (r.allow && run.writes.has(id)) run.writes.set(id, undefined);   // decided: in flight until its tool_result
       if (run.stoppedCalls.has(id)) {
         // Denied by a stop while the gate decided: its row is the stop's (one row, G466(2)); the host drops this.
         this.#markStopped(run, id, rec);
+        forget();
         if (name === 'fleet_ask' && run.question === 'asking') run.question = 'none';
         return { allow: false, reason: STOP_REASON };
       }
       if (!r.allow) {
+        forget();
         if (name === 'fleet_ask' && run.question === 'asking') run.question = 'none';
         rec.denied = true;
         this.#ignored(run);
@@ -500,6 +529,7 @@ export class ClaudeBackend implements AgentBackend {
       return { allow: true };
     } catch (e) {
       run.log('error', 'claude: the policy hook failed; denying', { attempt: run.spec.attemptId, rule: 'claude.internal', error: errText(e) });
+      forget();
       if (name === 'fleet_ask' && run.question === 'asking') run.question = 'none';
       return deny('claude.internal', REASON_INTERNAL);
     }
@@ -650,6 +680,7 @@ export class ClaudeBackend implements AgentBackend {
       run.log('info', 'claude: the engine refused a call\'s input before the hook', { attempt: run.spec.attemptId, tool: e.tool });
     }
     run.refused.delete(id);
+    run.writes.delete(id);
     const c = run.calls.get(id);
     run.calls.delete(id);
     const allowed = c?.allowed === true && !run.stoppedCalls.has(id);
@@ -884,6 +915,8 @@ export class ClaudeBackend implements AgentBackend {
     for (const c of run.host.pending()) {
       if (keep(c)) continue;
       run.stoppedCalls.add(c.toolUseId);
+      run.writes.delete(c.toolUseId);
+      run.results.delete(c.toolUseId);
       this.#markStopped(run, c.toolUseId, { name: bareName(c.tool), input: c.input });
     }
     run.host.denyPending(STOP_REASON, keep);
@@ -1219,6 +1252,13 @@ interface Run {
   hooked: Map<string, string>;
   /** tool_use ids the engine refused on their input before any hook (the `refusal` fact). */
   refused: Set<string>;
+  /** 3c (G513): result-tool calls from their hook's arrival, unless denied; a fleet_ask's until its answer. While any
+   *  is here every file-write callback is denied claude.outcome-recorded. */
+  results: Map<string, string>;
+  /** 3c (G514): file-write calls from their hook's arrival to their tool_result, unless denied; the value is the gate's
+   *  pending check until it is decided. A result-tool callback waits for the pending checks, then is denied
+   *  claude.write-in-flight while any is still here. */
+  writes: Map<string, Promise<unknown> | undefined>;
   /** An ending went to the engine (at most one per launch, G435). */
   endingSent: boolean;
   /** Calls a stop denied (their row is the stop's, G466(2)). */

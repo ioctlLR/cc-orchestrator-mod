@@ -319,13 +319,15 @@ describe('read-only types (G11; §6 Read-only types, Grey zone)', () => {
     ['Edit', { file_path: 'src/a.ts', old_string: 'a', new_string: 'b' }],
     ['MultiEdit', { file_path: 'src/a.ts', edits: [] }],
     ['NotebookEdit', { notebook_path: 'nb.ipynb', new_source: '' }],
-    ['Write', { file_path: join(t.artifacts, 'x.md'), content: 'x' }],
     ['Write', { file_path: 'CLAUDE.md', content: 'x' }],
   ];
   for (const [tool, input] of writes) {
     it(`a read-only type's ${tool} ${JSON.stringify(input)} → deny, even with every approval`, () =>
       assert.equal(ruleOf(expectV(judgeWriter, tool, input, 'deny', {}, yesApprovals())), 'write.read-only'));
   }
+  // 3c (G471, G472): a read-only Claude type holding Write writes its own artifact dir (evaluate-readonly-writes.test.ts).
+  it('a read-only claude type\'s Write in its artifact dir → allow', () =>
+    void expectV(judgeWriter, 'Write', { file_path: join(t.artifacts, 'x.md'), content: 'x' }, 'allow'));
   it('a read-only pi type (readOnly forced) write → deny', () =>
     void expectV(implementer, 'write', { path: 'src/a.ts', content: 'x' }, 'deny', { readOnly: true }));
 
@@ -633,6 +635,8 @@ describe('rule ids (10a; DESIGN §6 Prose and guards)', () => {
     'esa.withdrawn', 'esa.stale', 'esa.citations', 'esa.internal',
     // Item 4 (4d): fleet.unknown-tool fires at the gate's entry and in evaluate() (the 4d describe below); claude.* in the claude backend (4h).
     'fleet.unknown-tool', 'claude.unknown-callback', 'claude.outcome-recorded', 'claude.stop', 'claude.internal',
+    // 3c: the producer's output check at the handoff and the write freeze.
+    'gate.out-artifact', 'claude.write-in-flight',
   ];
   const whyOf = (command: string): string => {
     const r = splitBash(command);
