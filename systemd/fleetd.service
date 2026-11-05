@@ -1,0 +1,18 @@
+[Unit]
+Description=fleetd, the fleet daemon (DESIGN §2b Service)
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/fleet/current/bin/fleetd
+Environment=PATH=/usr/bin:/bin
+UMask=0027
+MemoryMax=24G
+CPUQuota=1600%
+TasksMax=4096
+Restart=on-failure
+RestartSec=10s
+RestartPreventExitStatus=2 75 78
+TimeoutStopSec=90s
+
+[Install]
+WantedBy=default.target
