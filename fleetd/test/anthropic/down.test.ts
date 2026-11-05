@@ -4,10 +4,15 @@
 // `up` when the API answers for an account (proposed: at each usage fact the meter records for it).
 //
 // Rules pinned here [sources]:
-//   D1 api (G439, G436 "is_error after api_retry frames → outage, the account down api"): the n-th consecutive api
-//      report holds launches for apiBackoffMs(n) = 1, 2, 4, 8, 16, then 30 min (capped); once it elapses state() is
-//      undefined (the next launch is the probe); another api report doubles the wait; up(account) clears it and
-//      resets the count, so the next report waits 1 min again.
+//   D1 api (G439, G436 "is_error after api_retry frames → outage, the account down api"): the n-th probe round's
+//      api report holds launches for apiBackoffMs(n) = 1, 2, 4, 8, 16, then 30 min (capped); once it elapses state()
+//      is undefined (the next launch is the probe); an api report after that doubles the wait; up(account) clears it
+//      and resets the count, so the next report waits 1 min again.
+//      3b, G469 (a), G498 (STEP-3-PLAN §3 3b, §6): one backoff step per probe round, not per report. An api report
+//      while the account is already down for api (its `until` not yet reached) changes neither the step nor `until`
+//      (N agents failing in one outage wait 1 min, not 2^N), whether or not state() was read in between; a report
+//      at or after `until` (now >= until, as state() reads it) is the next round's (it steps). An api report while
+//      down another way (rate, auth, config) is not a repeat: it replaces the state (D4) at the account's next step.
 //   D2 rate (A-S2, G460): held until `until`; cleared at it. A later rate report replaces the time. `until` may be
 //      Infinity (G460's "never open", G467's note): held in memory; its reason says "until a restart or a later
 //      rate event" and no state or reason text carries "Infinity", "null" or "NaN"; a restart (a new
@@ -96,12 +101,49 @@ describe('D1: api backoff and the probe', () => {
 
   it('up() clears an api down and resets the backoff', () => {
     const { d, clock } = downs();
-    for (let i = 0; i < 4; i++) d.report('owner', { kind: 'api', reason: 'down' });
+    for (let i = 0; i < 4; i++) {   // four probe rounds: each report after the previous wait elapsed
+      clock.advance(30 * MIN);
+      d.report('owner', { kind: 'api', reason: 'down' });
+    }
     assert.equal(d.state('owner')?.until, clock.now() + 8 * MIN);
     d.up('owner');
     assert.equal(d.state('owner'), undefined);
     d.report('owner', { kind: 'api', reason: 'down' });
     assert.equal(d.state('owner')?.until, clock.now() + MIN, 'back to 1 min');
+  });
+});
+
+describe('D1: one backoff step per probe round (3b, G469 (a), G498)', () => {
+  it('many api reports in one outage: one step, and the probe time does not move', () => {
+    const { d, clock } = downs();
+    d.report('owner', { kind: 'api', reason: 'the Anthropic API could not be reached' });
+    for (let i = 0; i < 5; i++) {   // five more agents fail in the same outage, some seconds apart
+      clock.advance(5_000);
+      d.report('owner', { kind: 'api', reason: 'the Anthropic API could not be reached' });
+      assert.equal(d.state('owner')?.until, T0 + MIN, `report ${i + 2}: still the first round's probe time`);
+    }
+    clock.advance(T0 + MIN - clock.now());
+    assert.equal(d.state('owner'), undefined, 'the probe is due at the first round\'s time');
+    d.report('owner', { kind: 'api', reason: 'the probe failed' });
+    assert.equal(d.state('owner')?.until, clock.now() + 2 * MIN, 'the second round waits 2 min, not 2^6');
+  });
+
+  it('repeat reports with no state() read in between do not step either', () => {
+    const { d, clock } = downs();
+    for (let i = 0; i < 4; i++) d.report('owner', { kind: 'api', reason: 'down' });
+    clock.advance(MIN);   // the probe is due; nothing read state() since the first report
+    d.report('owner', { kind: 'api', reason: 'the probe failed' });
+    assert.equal(d.state('owner')?.until, clock.now() + 2 * MIN, 'a report after the wait elapsed is round 2');
+    d.report('owner', { kind: 'api', reason: 'down' });
+    assert.equal(d.state('owner')?.until, clock.now() + 2 * MIN, 'and a repeat in round 2 does not step');
+  });
+
+  it('an api report while down for rate is not a repeat: it replaces the state', () => {
+    const { d } = downs();
+    d.report('owner', { kind: 'rate', until: T0 + 90 * MIN });
+    d.report('owner', { kind: 'api', reason: 'down' });
+    assert.equal(d.state('owner')?.kind, 'api');
+    assert.equal(d.state('owner')?.until, T0 + MIN);
   });
 });
 

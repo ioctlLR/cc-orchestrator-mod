@@ -32,6 +32,9 @@
 //      log line saying "re-check DESIGN §13". [G442] Where a refusal ranks (proposed, 4k test review): right after
 //      the token check, folded into the scheduler's anthropicDown: with no token the no-token reason shows; with a
 //      token, the version reason, ahead of any other down state and canStart.
+//      3b, G523 (orchestrator's ruling): while refused, `status`'s `anthropic` lists every account whose config has
+//      `anthropic`, each down { kind: 'config', reason } with no `until`, the reason the same text the scheduler
+//      shows (naming the version found and 2.1.318); an allowed version shows no down.
 //   K1 parts: one AnthropicMeter, one ClaudeBackend, one AnthropicDowns; haikuDeps is built from the same parts:
 //      paths, meter and egress are parts' own, claudeBin is the realpath of --claude-bin, spawn is claudeSpawn when
 //      given, down reports into parts.downs, config is the live config. [§3 4k bullet 1; 4i "exported for step 3"]
@@ -265,6 +268,16 @@ describe('V2: the version check (G442)', () => {
 });
 
 // =================================================================================================================
+/** G523: the `anthropic` list of `status`, as the owner's chat sees it. */
+async function statusAnthropic(w: W): Promise<{ account: string; down?: { kind?: unknown; reason?: unknown } }[]> {
+  const a = await call(w.p.socket, 'attach', { session_id: `wiring-3b-status-${Math.random()}`, cwd: w.root, account: 'owner', protocol: PROTOCOL });
+  assert.equal(a.status, 200, a.text);
+  const r = await call(w.p.socket, 'status', { attachment: a.json.data.attachment });
+  assert.equal(r.status, 200, r.text);
+  assert.ok(Array.isArray(r.json.data.anthropic), `status has anthropic: ${r.text}`);
+  return r.json.data.anthropic;
+}
+
 describe('V3: the version at start (G442)', () => {
   it('2.1.318: checked once at start on the realpath of --claude-bin, under an empty environment', async () => {
     const w = await world();
@@ -298,10 +311,40 @@ describe('V3: the version at start (G442)', () => {
     tokenSweep(w);
   });
 
+  it('G523 (3b): status shows the refusal as every Anthropic account\'s config down, with the scheduler\'s text', async () => {
+    // --dev only so the test's uid (fleetd's own here) may attach; the stack config's scripted facts file goes, so
+    // the token path runs (loop-anthropic B6, as K3 does).
+    const w = await world({ dev: true, token: true, version: '2.1.300 (Claude Code)' });
+    fs.rmSync(path.join(w.args.configDir, 'scripted', 'fact-gatherer.json'));
+    await w.d.start();
+    const root = assignCard(w);
+    part(w, 'scheduler').kick();
+    const facts = await until('facts waiting with the version reason', () => {
+      const t = factsOf(w, root);
+      return t?.state === 'ready' && /2\.1\.300/.test(t.state_reason ?? '') ? t : undefined;
+    }, 10_000);
+    const want = [...part(w, 'haikuDeps').config().accounts.values()].filter((a) => a.anthropic != null)   // the live config (K1)
+      .map((a) => a.name).sort();
+    assert.ok(want.length > 0, 'harness: the stack config has Anthropic accounts');
+    const anthropic = await statusAnthropic(w);
+    assert.deepEqual(anthropic.map((x) => x.account), want);
+    for (const x of anthropic) {
+      assert.deepEqual(Object.keys(x.down ?? {}).sort(), ['kind', 'reason'], JSON.stringify(x));
+      assert.equal(x.down?.kind, 'config');
+      assert.match(String(x.down?.reason), /2\.1\.300/);
+      assert.match(String(x.down?.reason), /2\.1\.318/);
+      assert.equal(x.down?.reason, facts.state_reason, 'the same text the scheduler shows');
+    }
+    tokenSweep(w);
+  });
+
   it('a version other than 2.1.318 is allowed and logged "re-check DESIGN §13"', async () => {
-    const w = await world({ version: '2.1.320 (Claude Code)' });
+    const w = await world({ dev: true, version: '2.1.320 (Claude Code)' });   // --dev: the test's uid may attach
     await w.d.start();
     assert.deepEqual(part(w, 'claudeVersion'), { ok: true, version: '2.1.320', measured: false });
+    const anthropic = await statusAnthropic(w);   // G523's control: an allowed version is no down
+    assert.ok(anthropic.length > 0, 'harness: Anthropic accounts listed');
+    assert.ok(anthropic.every((x) => x.down === undefined), JSON.stringify(anthropic));
     assert.ok(stderr.some((l) => l.includes('re-check DESIGN §13') && l.includes('2.1.320')), 'the log line');
     assert.equal(open(part(w, 'store'), 'owner', VERSION_ISSUE_KEY).length, 0);
   });

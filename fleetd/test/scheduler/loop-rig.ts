@@ -238,6 +238,8 @@ export interface Rig {
   claude: FakeClaudeBackend | undefined; meter: FakeMeter; downs: Map<AccountName, string>;
   /** Every reportDown(account, why) the loop made, in order; each also sets `downs` (as AnthropicDowns would). */
   reported: { account: AccountName; why: AnthropicDown }[];
+  /** 3b: the loop's `tokenRefused` (a present token file fleetd refuses), per account; given with SetupOpts.claude. */
+  refused: Map<AccountName, string>;
   /** Every SchedInput the loop planned with (structuredClone at the call). */
   inputs: SchedInput[];
   /** Every Decision the plan returned. */
@@ -264,7 +266,8 @@ export interface SetupOpts {
   /** The planner; default 8a's plan(). The loop's input and the decision are recorded either way. */
   plan?: (i: SchedInput) => Decision;
   /** 4k: give the loop a FakeClaudeBackend whose accounts with a token are `tokens`, the FakeMeter and the down
-   *  reasons (rig.downs, rig.reported) as `claude`, `meter`, `anthropicDown` and `reportDown`. Absent: none of the three (8b's tests). */
+   *  reasons (rig.downs, rig.reported, rig.refused) as `claude`, `meter`, `anthropicDown`, `reportDown` and
+   *  `tokenRefused`. Absent: none of them (8b's tests). */
   claude?: { tokens: AccountName[] };
 }
 
@@ -303,6 +306,7 @@ function build(b: Base, o: SetupOpts): Rig {
   const meter = new FakeMeter();
   const downs = new Map<AccountName, string>();
   const reported: { account: AccountName; why: AnthropicDown }[] = [];
+  const refused = new Map<AccountName, string>();
   const reportDown = (account: AccountName, why: AnthropicDown): void => {
     reported.push({ account, why: structuredClone(why) });
     downs.set(account, `Anthropic account ${account} is down: ${'reason' in why ? why.reason : 'rate limited'}`);
@@ -336,12 +340,12 @@ function build(b: Base, o: SetupOpts): Rig {
   const scripts = o.scripts ?? {};
   const s = new Scheduler({
     store: b.store, engine: b.engine, monitor, leases, esa, ...(scripted ? { scripted } : {}), scripts, launchSpec,
-    ...(claude ? { claude, meter, anthropicDown: (a: AccountName) => downs.get(a), reportDown } : {}),
+    ...(claude ? { claude, meter, anthropicDown: (a: AccountName) => downs.get(a), reportDown, tokenRefused: (a: AccountName) => refused.get(a) } : {}),
     config: () => b.cfg, paths: b.paths, clock: b.clock, dev: o.dev ?? false, plan,
   });
   let closed = false;
   const r: Rig = {
-    ...b, esa, scripted, claude, meter, downs, reported, monitor, leases, inputs, decisions, specInputs, scripts, s, specError: undefined,
+    ...b, esa, scripted, claude, meter, downs, reported, refused, monitor, leases, inputs, decisions, specInputs, scripts, s, specError: undefined,
     restart: async (o2 = {}) => {
       await s.close();
       const next = build(b, o2);

@@ -50,6 +50,19 @@
 //          silently spends tokens on a real model.
 //      This replaces B1(a)'s "under --dev a token wins over ScriptedBackend", which still holds when no file lists
 //      the node (its test is kept, and has no file).
+//   B7 3b, G469 (b) (STEP-3-PLAN §3 3b): the loop's tests that 4k left out; both rules are built (loop.ts header),
+//      so these pass today and pin them.
+//      (a) a token file present but refused by 4f's file checks (hasToken false, tokenRefused(account) defined:
+//          link, type, owner, mode) waits ready with tokenRefused's string as its state_reason, no attempts row,
+//          canStart not asked; not ScriptedBackend even under --dev with one ("a present file fleetd will not use:
+//          fixed by the person, never scripted"); the no-token reason is not shown for it.
+//      (b) a canStart refusal with no `until` for an account with no `anthropic` config raises no
+//          `anthropic-cap:<account>` issue (the meter refuses it fail-closed: a config fix, not a cap; G460's
+//          follow-up as built); the task still waits with the refusal as its reason. B4 is the control.
+//   B8 3b, G469 (c), G499 (STEP-3-PLAN §6): each tick, an open engineer issue `anthropic-mcp:<type>` whose type no
+//      longer declares `mcp` (absent or empty) or no longer exists is resolved, whether or not a task of the type is
+//      ready (the scan is of open issues, not of the launch path); one whose type still declares `mcp` stays open;
+//      a task of the type then launches. Other open issues are untouched.
 //
 // Proposed here (gaps): the issue key in B4 and the engineer as its recipient; B2's kind 'auth' for a refused file.
 
@@ -436,5 +449,86 @@ describe('B6: under --dev a scripted file wins over a token (3a, G470 Gap A, G50
     await tick(r);
     assert.deepEqual(r.scripted!.specs.map((s) => s.task.id), [fg]);
     assert.equal(r.claude!.specs.length, 0);
+  });
+});
+
+describe('B7: the token and cap rules 4k left untested (3b, G469 (b))', () => {
+  const why = 'the token file for owner is refused (mode 644, not 600): fix it or run `fleet token set owner`';
+
+  it('(a) a present but refused token file: its reason, no attempt, no canStart, no ScriptedBackend under --dev', async () => {
+    const r = setup({ dev: true, scripted: true, claude: { tokens: [] } });
+    r.refused.set('owner', why);
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    await tick(r);
+    await tick(r);
+    assertWaiting(r, fg, why);
+    assert.equal(r.scripted!.specs.length, 0, 'never scripted (B1(b) would script it with no refusal)');
+    assert.equal(r.claude!.specs.length, 0);
+    assert.deepEqual(r.meter.calls, []);
+    r.refused.delete('owner');   // control: the same rig with the file fixed (still no token) goes to ScriptedBackend
+    await tick(r);
+    assert.deepEqual(r.scripted!.specs.map((s) => s.task.id), [fg]);
+  });
+
+  it('(a) without --dev: the refusal, not the no-token reason', async () => {
+    const r = setup({ claude: { tokens: [] } });
+    r.refused.set('owner', why);
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    await tick(r);
+    assertWaiting(r, fg, why);
+  });
+
+  it('(b) a hard cap with no clear time on an account with no anthropic config raises no cap issue', async () => {
+    const r = setup({ claude: { tokens: ['second'] } });
+    assert.notEqual(r.cfg.accounts.get('second')!.anthropic, undefined, 'harness: configured by the fixture');
+    delete (r.cfg.accounts.get('second') as { anthropic?: unknown }).anthropic;
+    const refusal = 'Anthropic account second has no anthropic config';
+    r.meter.answer = () => ({ ok: false, reason: refusal });   // no until: B4 would raise the cap issue
+    await r.s.start();
+    const hers = direct(r, 'fact-gatherer', { account: 'second' });
+    await tick(r);
+    await tick(r);
+    assertWaiting(r, hers, refusal);
+    assert.deepEqual(r.store.issues.open('owner').filter((i) => i.standalone_key === 'anthropic-cap:second'), []);
+  });
+});
+
+describe('B8: the anthropic-mcp issue resolves itself (3b, G469 (c), G499)', () => {
+  const mcpKey = (type: string): string => `anthropic-mcp:${type}`;
+  const openKeys = (r: Rig): string[] => r.store.issues.open('owner').map((i) => i.standalone_key ?? '').sort();
+  const seed = (r: Rig, key: string): void => {
+    r.store.issues.raise({ account: 'owner', kind: key.split(':')[0]!, standalone_key: key, title: key, text: key });
+  };
+
+  it('the type drops mcp: the next tick resolves the issue and its waiting task launches', async () => {
+    const r = setup({ claude: { tokens: ['owner'] } });
+    const fgType = r.cfg.agents.get('fact-gatherer')!;
+    fgType.mcp = ['search:query'];
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    await tick(r);
+    await tick(r);
+    assert.deepEqual(openKeys(r).filter((k) => k.startsWith('anthropic-mcp:')), [mcpKey('fact-gatherer')], 'harness: B5 raised it');
+    delete (fgType as { mcp?: unknown }).mcp;
+    await tick(r);
+    assert.deepEqual(openKeys(r).filter((k) => k.startsWith('anthropic-mcp:')), [], 'resolved');
+    assert.equal(task(r, fg).state, 'running');
+  });
+
+  it('with no task of the type ready: an empty mcp, or a type that no longer exists, resolves; a declared mcp stays', async () => {
+    const r = setup({ claude: { tokens: ['owner'] } });
+    r.cfg.agents.get('fact-gatherer')!.mcp = [];
+    r.cfg.agents.get('judge')!.mcp = ['search:query'];
+    seed(r, mcpKey('fact-gatherer'));
+    seed(r, mcpKey('judge'));
+    seed(r, mcpKey('no-such-type'));
+    seed(r, 'anthropic-cap:second');   // another engineer issue: not this rule's
+    await r.s.start();
+    await tick(r);
+    assert.deepEqual(openKeys(r), ['anthropic-cap:second', mcpKey('judge')].sort());
+    await tick(r);
+    assert.deepEqual(openKeys(r), ['anthropic-cap:second', mcpKey('judge')].sort(), 'stable over ticks');
   });
 });

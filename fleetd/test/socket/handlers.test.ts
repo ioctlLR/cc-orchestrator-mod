@@ -99,6 +99,19 @@
 //   counts.queued; asks_pending = store.asks.pending(account).length (asks on the second person's
 //   pipelines are routed to the owner, so hers stay 0); endpoint = the llama-router health exactly
 //   as `endpoints` gives this peer (below); dev = deps.dev.
+//   3b, G469 (d), G500 (STEP-3-PLAN §3 3b, §6; G439): HandlerDeps gains
+//     anthropicState?: (account: AccountName) => DownState | undefined
+//   (not the scheduler's `anthropicDown`, which is the reason string). wire.ts composes it beside anthropicDown
+//   (orchestrator's ruling G523): a refused `claude` version (G442) is { kind: 'config', reason: <the same text
+//   wire.ts's anthropicDown gives> } with no `until`, for every account; otherwise AnthropicDowns.state (down.ts).
+//   That composition is pinned end to end in test/daemon/wiring-anthropic.test.ts V3. Without the dep, status
+//   has no `anthropic` key. With it, status gains `anthropic: { account, down?: { kind, reason, until? } }[]`: one
+//   entry per configured account whose config has `anthropic`, sorted by name (as `token` sorts); `down` absent
+//   while its launches may go, else exactly { kind, reason, until? } (no `since`); `until` a finite Unix ms time (api:
+//   the probe; rate: its clear time) or absent: a rate with until Infinity has no `until` key and its reason says
+//   "until a restart or a later … event"; auth and config have none. Never a serialised Infinity (JSON's `null`).
+//   Proposed here (G524, not G500's text): every attachment's status lists every Anthropic account, so the second
+//   account's chat sees the owner's down too (a down is no secret, and a shared account cap affects both).
 // - endpoints {} → monitor.view() (G10). For an allowlisted peer (ctx.actingAccount set): the view
 //   verbatim plus `key`: keyStatus() without the key itself ({ ok: true } or { ok: false, reason,
 //   message }). For any other peer (the fleet uid): no `key` field, and a
@@ -113,6 +126,7 @@ import { SocketServer } from '../../src/socket/server.ts';
 import { ACTING_CALLS, LATER_CALLS, type CallSpec } from '../../src/socket/protocol.ts';
 import { TASK_STATES } from '../../src/domain.ts';
 import { RETRYABLE_STATES } from '../../src/templates/states.ts';
+import { AnthropicDowns } from '../../src/anthropic/down.ts';
 import { FakeClock } from '../helpers/clock.ts';
 import { T0, memoryStore } from '../helpers/store.ts';
 import { removeTree } from '../helpers/tmp.ts';
@@ -1094,6 +1108,80 @@ describe('status (status.ts)', () => {
   it('an unknown key → 400', async () => {
     const h = await start();
     refused(await h.callAs(await h.attach(), 'status', { verbose: true }), 400, 'bad_request');
+  });
+
+  describe('anthropic: each Anthropic account\'s down state (3b, G469 (d), G500)', () => {
+    /** A harness whose status reads a real AnthropicDowns (down.ts) on the harness clock. */
+    async function withDowns(): Promise<{ h: HandlerHarness; downs: AnthropicDowns }> {
+      let downs!: AnthropicDowns;
+      const h = await start({
+        calls: (d) => {
+          downs = new AnthropicDowns({ clock: d.store.clock, config: d.config, issues: { raiseIssue: () => {} }, tokenSetAt: () => undefined });
+          return [factory()(Object.assign({}, d, { anthropicState: (a: string) => downs.state(a) }))];
+        },
+      });
+      return { h, downs };
+    }
+
+    it('nothing down: every Anthropic account, sorted, with no down', async () => {
+      const { h } = await withDowns();
+      assert.deepEqual(ok(await h.callAs(await h.attach(), 'status', {})).anthropic, [{ account: 'owner' }, { account: 'second' }]);
+    });
+
+    it('sorted by name, not config order', async () => {
+      const { h } = await withDowns();
+      const owner = h.cfg.accounts.get('owner')!;
+      h.cfg.accounts.set('alice', { ...structuredClone(owner), name: 'alice', engineer: undefined });   // last in the map
+      assert.deepEqual(ok(await h.callAs(await h.attach(), 'status', {})).anthropic.map((x: { account: string }) => x.account),
+        ['alice', 'owner', 'second']);
+    });
+
+    it('without the anthropicState dep: no anthropic key', async () => {
+      const h = await start();
+      const data = ok(await h.callAs(await h.attach(), 'status', {}));
+      assert.equal(Object.hasOwn(data, 'anthropic'), false);
+      assert.equal(data.account, 'owner', 'harness: the rest of status is there');
+    });
+
+    it('api: kind, reason and the probe time; another account unaffected; the second account\'s chat sees it too (G524)', async () => {
+      const { h, downs } = await withDowns();
+      downs.report('owner', { kind: 'api', reason: 'the Anthropic API could not be reached' });
+      const want = [
+        { account: 'owner', down: { kind: 'api', reason: downs.reason('owner'), until: h.clock.now() + 60_000 } },
+        { account: 'second' },
+      ];
+      assert.deepEqual(ok(await h.callAs(await h.attach(), 'status', {})).anthropic, want);
+      assert.deepEqual(ok(await h.callAs(await h.attach({ account: 'second' }, PEERS.second), 'status', {}, PEERS.second)).anthropic, want);
+    });
+
+    it('rate until Infinity: no until key, the reason says until a restart, never Infinity or null on the wire', async () => {
+      const { h, downs } = await withDowns();
+      downs.report('second', { kind: 'rate', until: Infinity });
+      const r = await h.callAs(await h.attach(), 'status', {});
+      const entry = (ok(r).anthropic as { account: string; down?: Record<string, unknown> }[]).find((x) => x.account === 'second');
+      assert.deepEqual(Object.keys(entry?.down ?? {}).sort(), ['kind', 'reason'], `no until key: ${JSON.stringify(entry)}`);
+      assert.equal(entry?.down?.kind, 'rate');
+      assert.match(String(entry?.down?.reason), /until a restart or a later .*event/);
+      assert.doesNotMatch(JSON.stringify(entry), /Infinity|null/);
+      downs.report('second', { kind: 'rate', until: h.clock.now() + 600_000 });   // control: a finite time is shown
+      const again = (ok(await h.callAs(await h.attach(), 'status', {})).anthropic as { account: string; down?: { until?: number } }[]);
+      assert.equal(again.find((x) => x.account === 'second')?.down?.until, h.clock.now() + 600_000);
+    });
+
+    for (const kind of ['auth', 'config'] as const) {
+      it(`${kind}: kind and reason, no until`, async () => {
+        const { h, downs } = await withDowns();
+        downs.report('owner', { kind, reason: 'the API refused the token' });
+        const data = ok(await h.callAs(await h.attach(), 'status', {}));
+        assert.deepEqual(data.anthropic[0], { account: 'owner', down: { kind, reason: downs.reason('owner') } });
+      });
+    }
+
+    it('an account with no anthropic config is not listed', async () => {
+      const { h } = await withDowns();
+      delete (h.cfg.accounts.get('second') as { anthropic?: unknown }).anthropic;
+      assert.deepEqual(ok(await h.callAs(await h.attach(), 'status', {})).anthropic, [{ account: 'owner' }]);
+    });
   });
 });
 
