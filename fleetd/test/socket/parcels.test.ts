@@ -14,8 +14,8 @@
 //     git: ParcelGit;                            // import only: send, list and read never run git
 //   }
 //   export function parcelCalls(deps: ParcelDeps): CallSpec<any, any>[]   // parcel_send, parcel_list, parcel_read
-//   All are acting: false and act for the ATTACHMENT's account (the fleet uid attaches
-//   for a named account). Not in handlers/index.ts buildCalls (handlers.test.ts pins its ten); main.ts
+//   All are acting: false and act for the ATTACHMENT's account (an account's uid attaches
+//   for its own account). Not in handlers/index.ts buildCalls (handlers.test.ts pins its ten); main.ts
 //   adds them. The four parcel names leave LATER_CALLS in protocol.ts (the server refuses a call
 //   table repeating one), and protocol.test.ts's `listed` loses them: an orchestrator edit.
 //   Errors via common.ts (CallError; guard/mapError). No raw SQL in the handler: add ParcelRepo
@@ -182,9 +182,9 @@ describe('parcel_send', () => {
     for (const to of ['Andrew', 'andy', 'owner']) refused(await e.send({ to, note: 'n' }), 400, 'bad_request', `to ${to}`);
     const back = ok(await e.send({ note: 'n' }, 'second'));
     assert.deepEqual([e.h.store.parcels.get(back.parcel)!.sender, e.h.store.parcels.get(back.parcel)!.recipient], ['second', 'owner']);
-    // The fleet uid, attached for her, sends as her.
-    const chat = await e.h.attach({ account: 'second' }, PEERS.fleet);
-    const fromChat = ok(await e.h.callAs(chat, 'parcel_send', { note: 'from my phone' }, PEERS.fleet));
+    // Her own chat, attached for her, sends as her.
+    const chat = await e.h.attach({ account: 'second' }, PEERS.second);
+    const fromChat = ok(await e.h.callAs(chat, 'parcel_send', { note: 'from my phone' }, PEERS.second));
     assert.deepEqual([e.h.store.parcels.get(fromChat.parcel)!.sender, e.h.store.parcels.get(fromChat.parcel)!.recipient], ['second', 'owner']);
   });
 

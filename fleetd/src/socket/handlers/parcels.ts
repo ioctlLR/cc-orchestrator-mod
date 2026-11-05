@@ -3,8 +3,8 @@
 // for human review: a note plus text, link, file and git items. The rules are pinned in the
 // header of test/socket/parcels.test.ts. Import (parcel_import) is a separate file.
 //
-// All three are non-acting and act for the ATTACHMENT's account (the fleet uid attaches
-// for a named account). send resolves the recipient per G69, writes the file/git bytes under
+// All three are non-acting and act for the ATTACHMENT's account (under --dev the fleet uid
+// attaches for a named account). send resolves the recipient per G69, writes the file/git bytes under
 // <parcelsDir>/<id>/ (mode 0o600, the dir 0o700) and, in one transaction, stores the parcel and
 // raises the recipient's arrival issue (standalone_key `parcel:<id>`, naming only the sender).
 // list and read answer from the store alone: read gives the note and item metadata, never

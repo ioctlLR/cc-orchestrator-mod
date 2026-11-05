@@ -66,6 +66,10 @@ export function attachCall(deps: BuiltinDeps): BuiltinSpec<AttachBody, AttachRes
     handler: (req, ctx) => {
       const cfg = deps.config.current();
       const fleet = ctx.peer.uid === deps.fleetUid;
+      // Rule 0 (owner, 2026-11-05): fleetd's own uid attaches only under --dev; issue chats were its only other client.
+      if (fleet && !deps.dev) {
+        throw new CallError('forbidden_peer', "fleetd's own uid may attach only under --dev", { reason: 'fleet-uid' });
+      }
       // Rule 5 first: a uid that is neither an account nor fleetd's, whatever the body names.
       if (!fleet && ctx.actingAccount === undefined) {
         throw new CallError('forbidden_peer', 'this uid is not an account of this fleet', { reason: 'not-an-account' });

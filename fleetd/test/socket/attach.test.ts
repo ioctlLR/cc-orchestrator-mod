@@ -153,14 +153,26 @@ describe('attach', () => {
     }
   });
 
-  it("the fleet uid attaches for a named account, and the row keeps the peer's credentials", async () => {
-    const h = await startTestServer();
+  it("under --dev the fleet uid attaches for a named account, and the row keeps the peer's credentials", async () => {
+    const h = await startTestServer({ dev: true });
     const r = await h.call('attach', attachBody({ account: 'second' }), PEERS.fleet);
     assert.equal(r.status, 200, r.text);
     const row = h.store.attachments.get(r.json.data.attachment);
     assert.ok(row);
     assert.equal(row.account, 'second');
     assert.equal(row.peer_uid, PEERS.fleet.uid);
+  });
+
+  it("without --dev the fleet uid may not attach, named account or not: 403 fleet-uid, no row, before the other rules", async () => {
+    const h = await startTestServer();
+    for (const over of [{ account: 'second' }, { account: 'owner' }, { account: undefined }, { account: 'mallory' }]) {
+      const body = attachBody(over);
+      for (const k of Object.keys(body)) if (body[k] === undefined) delete body[k];
+      const r = await h.call('attach', body, PEERS.fleet);
+      assertErr(r, 403, 'forbidden_peer');
+      assert.equal(r.json.error.reason, 'fleet-uid', JSON.stringify(over));
+    }
+    assert.equal(rowCount(h), 0);
   });
 
   for (const [what, over] of [
@@ -178,10 +190,10 @@ describe('attach', () => {
     ['a fractional protocol', { protocol: 1.5 }],
   ] as const) {
     it(`${what} → 400 bad_request, no row`, async () => {
-      const h = await startTestServer();
+      const h = await startTestServer({ dev: true });
       const body = attachBody(over as Record<string, unknown>);
       for (const k of Object.keys(body)) if (body[k] === undefined) delete body[k];
-      // From the fleet uid, which may attach for any account, so only the body is in question.
+      // From the fleet uid under --dev, which may attach for any account, so only the body is in question.
       assertErr(await h.call('attach', body, PEERS.fleet), 400, 'bad_request');
       assert.equal(rowCount(h), 0);
     });
@@ -306,8 +318,8 @@ describe('envelope bound to the attaching uid (implementation review)', () => {
     assert.equal(h.store.attachments.get(id)?.detached_at, null);
   });
 
-  it("the fleet uid uses its own attachments, and not an account uid's", async () => {
-    const h = await startTestServer();
+  it("under --dev the fleet uid uses its own attachments, and not an account uid's", async () => {
+    const h = await startTestServer({ dev: true });
     const forSecond = await h.attach({ account: 'second' }, PEERS.fleet);
     const chat = await h.attach({}, PEERS.owner);
     assert.equal((await h.call('poll_wakes', { attachment: forSecond }, PEERS.fleet)).status, 200);

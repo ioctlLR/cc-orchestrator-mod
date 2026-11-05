@@ -298,13 +298,13 @@ describe('peer credentials', () => {
     const h = await startTestServer();
     // Each peer on its own attachment: an attachment is bound to the uid that attached it.
     const mine = await h.attach({}, PEERS.owner);
-    const fleets = await h.attach({ account: 'owner' }, PEERS.fleet);
+    const hers = await h.attach({ account: 'second' }, PEERS.second);
     const before = h.peerReads;
     assert.equal((await h.call('status', { attachment: mine }, PEERS.owner)).status, 200);
-    assert.equal((await h.call('status', { attachment: fleets }, PEERS.fleet)).status, 200);
+    assert.equal((await h.call('status', { attachment: hers }, PEERS.second)).status, 200);
     assert.equal(h.peerReads - before, 2);
     const s = h.seen.filter((x) => x.name === 'status');
-    assert.deepEqual(s.map((x) => x.peer.uid), [PEERS.owner.uid, PEERS.fleet.uid]);
+    assert.deepEqual(s.map((x) => x.peer.uid), [PEERS.owner.uid, PEERS.second.uid]);
   });
 
   it('a peerCred that throws destroys the connection and runs no handler; others are still served', async () => {
@@ -345,7 +345,7 @@ describe('handlers', () => {
   });
 
   it('a non-acting call carries actingAccount for an allowlisted peer and none otherwise', async () => {
-    const h = await startTestServer();
+    const h = await startTestServer({ dev: true }); // the fleet uid attaches only under --dev
     // Each peer on an attachment it made (the fleet uid's claims `owner`); a uid that is neither
     // an account nor fleetd's cannot attach at all (allowlist.test.ts), so it never reaches status.
     for (const [peer, account, want] of [[PEERS.owner, 'owner', 'owner'], [PEERS.second, 'second', 'second'], [PEERS.fleet, 'owner', undefined]] as const) {

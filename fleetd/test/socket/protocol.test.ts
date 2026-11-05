@@ -208,7 +208,7 @@ describe('calls registered for a later step', () => {
 
   it('the token call (acting) is refused to the fleet uid', async () => {
     const h = await startTestServer(served);
-    const id = await h.attach({}, PEERS.fleet);
+    const id = await h.attach({}, PEERS.owner); // the fleet uid cannot attach; the refusal comes before the envelope
     const r = await h.call('token', { attachment: id }, PEERS.fleet);
     assertErr(r, 403, 'forbidden_peer');
     assert.equal(r.json.error.reason, 'fleet-uid');

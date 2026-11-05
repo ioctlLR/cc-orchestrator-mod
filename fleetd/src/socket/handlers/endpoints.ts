@@ -1,6 +1,6 @@
 // endpoints (STEP-1-PLAN §2.6, §3 6c; G10). Not acting, but the PEER decides what it sees: an
 // allowlisted peer (ctx.actingAccount set) gets the monitor's view verbatim plus the key status
-// without the key itself; any other peer (the fleet uid) gets the view with no key
+// without the key itself; any other peer (the fleet uid, under --dev only) gets the view with no key
 // field and a config_error health reduced to { state: 'config_error' } (its reason and message
 // are the key's status). The key's bytes never appear in any answer.
 // Rules: describe('endpoints (endpoints.ts)') in test/socket/handlers.test.ts.

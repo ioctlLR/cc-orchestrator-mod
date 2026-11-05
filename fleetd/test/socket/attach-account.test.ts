@@ -12,11 +12,12 @@
 //
 // Pinned here:
 // - Which account (G62):
-//   1. a given `account` is checked against the peer as in step 1 (G9): fleetd's uid is accepted
-//      for any configured account; an account's uid only for its own (403 otherwise).
+//   0. fleetd's uid is refused 403 (reason fleet-uid) unless --dev (owner, 2026-11-05; attach.test.ts).
+//   1. a given `account` is checked against the peer as in step 1 (G9): fleetd's uid (under --dev) is
+//      accepted for any configured account; an account's uid only for its own (403 otherwise).
 //   2. no `account`: the account authorizePeer accepts for the peer (ctx.actingAccount): an
 //      account's own uid, or fleetd's uid under --dev.
-//   3. else, for fleetd's uid (non-dev) with no `account` → 400 bad_request whose message names
+//   3. else, for fleetd's uid (under --dev, with no account's uid) with no `account` → 400 bad_request whose message names
 //      `account`, no row.
 //   4. a uid that is neither an account nor fleetd's → 403 forbidden_peer, reason not-an-account,
 //      no row (as with an account given), checked first.
@@ -87,8 +88,8 @@ describe('attach with no account (G62)', () => {
     assert.equal(rowCount(h), 0);
   });
 
-  it("fleetd's uid with no account resolves nothing → 400 naming account, no row", async () => {
-    const h = await startTestServer();
+  it("under --dev, fleetd's uid with no account resolves nothing → 400 naming account, no row", async () => {
+    const h = await startTestServer({ dev: true });
     const r = await h.call('attach', body(), PEERS.fleet);
     assertErr(r, 400, 'bad_request');
     assert.match(r.json.error.message, /account/);
@@ -120,8 +121,8 @@ describe('attach with no account (G62)', () => {
     assert.equal(h.store.attachments.get(d.attachment)?.account, 'owner');
   });
 
-  it("fleetd's uid names an account: the envelope accepts the attachment from its uid, acting for that account", async () => {
-    const h = await startTestServer();
+  it("under --dev, fleetd's uid names an account: the envelope accepts the attachment from its uid, acting for that account", async () => {
+    const h = await startTestServer({ dev: true });
     const d = ok(await h.call('attach', body({ account: 'second' }), PEERS.fleet));
     assert.equal((await h.call('poll_wakes', { attachment: d.attachment }, PEERS.fleet)).status, 200);
     assert.equal((await h.call('status', { attachment: d.attachment }, PEERS.fleet)).status, 200);
@@ -162,7 +163,7 @@ describe('project_target in the reply (G63)', () => {
 
   it("is null when the cwd maps to no project", async () => {
     const h = await startTestServer({ overlay });
-    for (const [b, p] of [[body({ account: 'owner', cwd: '/' }), PEERS.owner], [body({ account: 'second', cwd: '/home/sam/fleet' }), PEERS.fleet]] as const) {
+    for (const [b, p] of [[body({ account: 'owner', cwd: '/' }), PEERS.owner], [body({ account: 'second', cwd: '/home/sam/fleet' }), PEERS.second]] as const) {
       const d = ok(await h.call('attach', b, p));
       assert.equal(d.project, null);
       assert.ok(Object.hasOwn(d, 'project_target'), 'present, as null');

@@ -154,8 +154,9 @@ describe('the server, with an injected peerCred', () => {
 
     it(`${name} from fleetd's uid → 403 fleet-uid, no handler`, async () => {
       const h = await startTestServer();
-      const id = await h.attach({ account: 'owner' }, PEERS.fleet);
+      const id = await h.attach({}, PEERS.owner); // the fleet uid cannot attach; the refusal comes before the envelope
       assertRefused(await h.call(name, { attachment: id, ...ACTING_BODIES[name] }, PEERS.fleet), 'fleet-uid');
+      assertRefused(await h.call(name, { ...ACTING_BODIES[name] }, PEERS.fleet), 'fleet-uid');
       assert.equal(h.seen.length, 0);
     });
 
@@ -180,9 +181,9 @@ describe('the server, with an injected peerCred', () => {
 
   it("an acting call on another uid's attachment is 410, not a way to act through it", async () => {
     const h = await startTestServer();
-    const forSecond = await h.attach({ account: 'second' }, PEERS.fleet);
+    const forSecond = await h.attach({ account: 'second' }, PEERS.second);
     const forOwner = await h.attach({}, PEERS.owner);
-    for (const [id, p] of [[forSecond, PEERS.owner], [forOwner, PEERS.second], [forSecond, PEERS.second]] as const) {
+    for (const [id, p] of [[forSecond, PEERS.owner], [forOwner, PEERS.second]] as const) {
       const r = await h.call('approve', { attachment: id, ask: 1 }, p);
       assert.equal(r.status, 410, `uid ${p.uid}: ${r.text}`);
       assert.equal(r.json?.error?.code, 'reattach');
@@ -204,20 +205,21 @@ describe('the server, with an injected peerCred', () => {
     }
   });
 
-  it("without --dev, the owner's uid as fleetd's uid is refused as fleet-uid", async () => {
+  it("without --dev, the owner's uid as fleetd's uid is refused as fleet-uid, attaching and acting alike", async () => {
     // The loader refuses the owner's uid without --dev (G9); the server refuses on its own too:
     // load the config as --dev would, then run the server without it.
     for (const loaderDev of [false, true]) {
       const h = await startTestServer({ fleetUid: OWNER_UID, dev: false, loaderDev });
-      const id = await h.attach({ account: 'owner' }, PEERS.owner);
-      assertRefused(await h.call('approve', { attachment: id, ask: 1 }, PEERS.owner), 'fleet-uid');
+      assertRefused(await h.call('attach', { session_id: newSessionId(), cwd: '/', account: 'owner', protocol: PROTOCOL }, PEERS.owner), 'fleet-uid');
+      assert.equal(rowCount(h), 0);
+      assertRefused(await h.call('approve', { attachment: 'x', ask: 1 }, PEERS.owner), 'fleet-uid');
       assert.equal(h.seen.length, 0, `loaderDev ${loaderDev}`);
       await closeAll();
     }
   });
 
-  it('non-acting calls from the fleet uid are accepted (the fleet uid uses the fleet_* tools)', async () => {
-    const h = await startTestServer();
+  it('under --dev, non-acting calls from the fleet uid are accepted (the fleet uid uses the fleet_* tools)', async () => {
+    const h = await startTestServer({ dev: true });
     const a = await h.call('attach', { session_id: newSessionId(), cwd: '/', account: 'owner', protocol: PROTOCOL }, PEERS.fleet);
     assert.equal(a.status, 200, a.text);
     const b = await h.call('attach', { session_id: newSessionId(), cwd: '/', account: 'second', protocol: PROTOCOL }, PEERS.fleet);
@@ -362,7 +364,7 @@ describe('end to end with real credentials (two uids, one login)', () => {
     })().catch((e) => { process.stderr.write(String(e && e.stack || e)); process.exit(2); });
   `;
 
-  it("a fleet-uid peer is refused and an account's unix_user is accepted", { skip, timeout: 60_000 }, async () => {
+  it("a fleet-uid peer is refused (attach included) and an account's unix_user is accepted", { skip, timeout: 60_000 }, async () => {
     const dir = worldDir();
     const fleetUid = await probeSecondUid(dir);
     const me = process.getuid!();
@@ -383,21 +385,17 @@ describe('end to end with real credentials (two uids, one login)', () => {
     type Res = { status: number; body: string };
     const res = JSON.parse(out.stdout) as { uid: number; attach: Res; approve: Res; approveBare: Res };
 
-    // Its non-acting attach is accepted, and recorded with its real (outer) uid.
-    assert.equal(res.attach.status, 200, res.attach.body);
-    const theirs = JSON.parse(res.attach.body).data.attachment as string;
-    assert.equal(h.store.attachments.get(theirs)?.peer_uid, fleetUid);
-    // Its approve is refused as the fleet uid, with and without an attachment.
-    for (const r of [res.approve, res.approveBare]) {
+    // Its attach (no --dev) and its approve are refused as the fleet uid, with and without an attachment; no row is written.
+    for (const r of [res.attach, res.approve, res.approveBare]) {
       assert.equal(r.status, 403, r.body);
       const j = JSON.parse(r.body);
       assert.equal(j.error.code, 'forbidden_peer');
       assert.equal(j.error.reason, 'fleet-uid');
     }
     assert.equal(h.seen.length, 0, 'no handler ran for the second uid');
+    assert.equal(rowCount(h), 0, 'the second uid left no attachment');
 
-    // The test's own process (the owner's unix_user) reaches the handler on its own attachment;
-    // on the second uid's it is told to reattach (an attachment is bound to its uid).
+    // The test's own process (the owner's unix_user) reaches the handler on its own attachment.
     const mine = await call(h.socket, 'attach', { session_id: newSessionId(), cwd: '/', account: 'owner', protocol: PROTOCOL });
     assert.equal(mine.status, 200, mine.text);
     const r = await call(h.socket, 'approve', { attachment: mine.json.data.attachment as string, ask: 1 });
@@ -407,9 +405,6 @@ describe('end to end with real credentials (two uids, one login)', () => {
     assert.equal(s?.actingAccount, 'owner');
     assert.equal(s?.peer.uid, me);
     assert.equal(s?.peer.pid, process.pid);
-    const onTheirs = await call(h.socket, 'approve', { attachment: theirs, ask: 1 });
-    assert.equal(onTheirs.status, 410, onTheirs.text);
-    assert.equal(onTheirs.json?.error?.code, 'reattach');
     assert.equal(h.seen.length, 1);
   });
 });

@@ -120,7 +120,7 @@ describe('token (token.ts)', () => {
 
   it("a fleet-uid peer is refused 403 and no status is read", async () => {
     const { h, asked } = await start();
-    const a = await h.attach({ account: 'owner' }, PEERS.fleet);
+    const a = await h.attach({ account: 'owner' }); // the fleet uid cannot attach; the refusal comes before the envelope
     refused(await h.callAs(a, AS, {}, PEERS.fleet), 403, 'forbidden_peer');
     assert.deepEqual(asked, []);
   });

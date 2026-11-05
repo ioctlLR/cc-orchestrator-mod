@@ -23,7 +23,7 @@
 //   status gains one field (G3: "every error is listed in status"):
 //     config_errors: ConfigError[]   // source.current().errors, { file, kind, message } each
 //   shown only to an allowlisted peer (ctx.actingAccount set), like the router key status (G10):
-//   a fleet-uid peer's status (the fleet uid's view) has no config_errors key at all.
+//   a fleet-uid peer's status (the fleet uid's view, only under --dev) has no config_errors key at all.
 //
 // Preflight (the whole file skips with the reason otherwise): os.userInfo() works and
 // `getent passwd <name>` gives this process's uid; the socket path (<tmpdir>/fe2e-XXXXXX/run/
@@ -47,8 +47,8 @@
 // - SIGTERM → exit 0, socket file gone.
 // - The router key never appears on stdout, stderr or in any answer.
 // - Without --dev (fleetd's uid is the test's, so the peer is the fleet uid): the owner is a
-//   'rejected' config error and has no uid, attach as the fleet uid for 'owner' still works (issue
-//   chats, G9), and that peer's status has no config_errors and its endpoints no key.
+//   'rejected' config error and has no uid, and the fleet uid's attach is refused 403 fleet-uid (owner,
+//   2026-11-05: it attaches only under --dev, the issue chats having gone with D-P8).
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -289,7 +289,7 @@ describe('fleetd end to end (G5): a dev daemon on a temp state and config dir wi
   });
 });
 
-describe('fleetd without --dev: the peer is the fleet uid (the fleet uid\'s view)', { skip: SKIP }, () => {
+describe('fleetd without --dev: the peer is the fleet uid (its attach is refused)', { skip: SKIP }, () => {
   let w: World;
   let proc: Proc;
 
@@ -305,18 +305,14 @@ describe('fleetd without --dev: the peer is the fleet uid (the fleet uid\'s view
     if (w) removeTree(w.root);
   });
 
-  it('attach for owner works; status shows no config_errors and endpoints no key to this peer', async () => {
-    const a = ok(await call(w.dirs.socket, 'attach', {
+  it('attach as the fleet uid is refused 403 fleet-uid, and no attachment can reach status or endpoints', async () => {
+    const r = await call(w.dirs.socket, 'attach', {
       session_id: 'e2e-fleet-uid', cwd: w.checkout, account: 'owner', protocol: PROTOCOL,
-    }), 'attach as the fleet uid');
-    const st = await call(w.dirs.socket, 'status', { attachment: a.attachment });
-    const d = ok(st, 'status');
-    assert.equal(d.account, 'owner');
-    assert.equal(d.dev, false);
-    assert.equal('config_errors' in d, false, `a fleet-uid peer sees no config_errors: ${st.text}`);
-    const ep = await call(w.dirs.socket, 'endpoints', { attachment: a.attachment });
-    assert.equal('key' in ok(ep, 'endpoints'), false, ep.text);
-    assertNoKey(st.text + ep.text, 'an answer');
+    });
+    assert.equal(r.status, 403, r.text);
+    assert.equal(r.json.error.code, 'forbidden_peer');
+    assert.equal(r.json.error.reason, 'fleet-uid');
+    assertNoKey(r.text, 'an answer');
     assert.ok(proc.child.kill('SIGTERM'));
     assert.equal((await waitExit(proc, 10_000)).code, 0, proc.stderr());
     assertNoKey(proc.stdout() + proc.stderr(), 'the output');
