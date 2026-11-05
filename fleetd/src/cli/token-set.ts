@@ -61,7 +61,11 @@ function knownAccounts(accountsDir: string): string[] {
   }
 }
 
-export async function tokenSet(args: string[]): Promise<void> {
+/** What tokenSet stores: the Anthropic token (the default) or, for `fleet github-token set`, the GitHub token. */
+export interface TokenKind { suffix: '.token' | '.github'; what: string; command: string }
+const ANTHROPIC: TokenKind = { suffix: '.token', what: 'Anthropic token', command: 'token set' };
+
+export async function tokenSet(args: string[], kind: TokenKind = ANTHROPIC): Promise<void> {
   let configDir: string | undefined;
   let account: string | undefined;
   for (let i = 0; i < args.length; i++) {
@@ -78,10 +82,10 @@ export async function tokenSet(args: string[]): Promise<void> {
     } else if (account === undefined) {
       account = a;
     } else {
-      throw new UsageError('token set takes one account name; the token is read from stdin, never given as an argument');
+      throw new UsageError(`${kind.command} takes one account name; the token is read from stdin, never given as an argument`);
     }
   }
-  if (account === undefined) throw new UsageError('token set needs an account name');
+  if (account === undefined) throw new UsageError(`${kind.command} needs an account name`);
   if (!ACCOUNT_NAME.test(account)) {
     throw new UsageError("the account name may hold only letters, digits, '.', '_' and '-', and may not start with '.'");
   }
@@ -95,7 +99,7 @@ export async function tokenSet(args: string[]): Promise<void> {
   }
 
   const raw = process.stdin.isTTY
-    ? await readTty(`Anthropic token for ${account} (input hidden): `, 'token')
+    ? await readTty(`${kind.what} for ${account} (input hidden): `, 'token')
     : await readAll(process.stdin, 'token');
   const token = raw.trim();
   if (token === '') throw new Refusal('no token given; nothing written');
@@ -104,7 +108,7 @@ export async function tokenSet(args: string[]): Promise<void> {
     throw new Refusal('the token must be printable ASCII with no spaces or control characters; nothing written');
   }
 
-  const file = path.join(accountsDir, `${account}.token`);
+  const file = path.join(accountsDir, `${account}${kind.suffix}`);
   atomicWrite(file, token + '\n', 0o600);
-  process.stdout.write(`token for ${account} written to ${file}\n`);
+  process.stdout.write(`${kind === ANTHROPIC ? 'token' : kind.what} for ${account} written to ${file}\n`);
 }

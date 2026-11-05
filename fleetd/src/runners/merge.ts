@@ -40,7 +40,7 @@ import type { Ports } from '../templates/ports.ts';
 import type { Clock, TimerHandle } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import type { WakeQueue } from '../wakes/queue.ts';
-import { cloneOf, engineerOf, errText, gh, githubTokenFile, readGithubToken, repoOf, writeReport } from './forge.ts';
+import { cloneOf, engineerOf, errText, gh, githubToken, repoOf, writeReport } from './forge.ts';
 import type { ScriptRunner } from './run.ts';
 
 export type MergeOutcome =
@@ -207,12 +207,13 @@ export class Merge {
 
   async #pr(task: TaskRow, w: Where, branch: string, env: GitEnv, fail: (t: string) => MergeOutcome): Promise<MergeOutcome> {
     const p = this.#d.paths;
-    const token = readGithubToken(p, w.account);
-    if (token === undefined) {
-      const text = `project ${w.key} merges by pr with the ${w.account} account's GitHub token, but accounts/${w.account}.github (${githubTokenFile(p, w.account)}) is missing or empty`;
+    const got = githubToken(p, w.account);
+    if ('why' in got) {
+      const text = `project ${w.key} merges by pr with the ${w.account} account's GitHub token, but ${got.why}`;
       this.#d.issues.raiseIssue({ account: engineerOf(this.#d.config()), kind: 'github-token', root: w.root, title: `merge of spec ${w.root} cannot run`, text });
       return fail(text);
     }
+    const token = got.token;
     const spec = await commitOf(env, `refs/heads/${branch}`);
     if (spec === undefined) return fail(`the spec branch ${branch} is not in the clone of ${w.key}`);
     const repo = repoOf(w.key);
@@ -268,11 +269,12 @@ export class Merge {
         const key = this.#d.store.tasks.get(t.root)?.project ?? null;
         const project = key === null ? undefined : cfg.projects.get(key);
         if (key === null || project?.merge?.land !== 'pr') continue;
-        const token = readGithubToken(this.#d.paths, project.account);
-        if (token === undefined) {
-          log('warn', 'merge: no GitHub token to poll the forge', { task: t.id, project: key, account: project.account });
+        const got = githubToken(this.#d.paths, project.account);
+        if ('why' in got) {
+          log('warn', 'merge: no GitHub token to poll the forge', { task: t.id, project: key, account: project.account, why: got.why });
           continue;
         }
+        const token = got.token;
         const spec = await commitOf(cloneOf(this.#d.paths, key).env, `refs/heads/fleet/spec/${t.root}`);
         if (spec === undefined) continue;
         const r = await gh(this.#d.paths, ['pr', 'view', `fleet/spec/${t.root}`, '--repo', repoOf(key), '--json', 'number,state,headRefOid,isCrossRepository'], token);

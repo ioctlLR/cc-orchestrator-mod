@@ -26,7 +26,7 @@ import type { TaskRow } from '../store/tasks.ts';
 import type { EngineEvent } from '../templates/engine.ts';
 import type { Ports, SpawnItem } from '../templates/ports.ts';
 import { log } from '../util/log.ts';
-import { cloneOf, credentialArgs, engineerOf, errText, gh, githubTokenFile, readGithubToken, redact, repoOf, writeReport } from './forge.ts';
+import { cloneOf, credentialArgs, engineerOf, errText, gh, githubToken, redact, repoOf, writeReport } from './forge.ts';
 import type { ScriptRunner } from './run.ts';
 
 export { githubTokenFile } from './forge.ts';
@@ -105,12 +105,11 @@ export class Land {
     if (w.forge === undefined) {
       return this.#refuse(task, 'land-config', `project ${w.key} lands by pr, but it has no forge_remote to push to`);
     }
-    const token = readGithubToken(p, w.account);
-    if (token === undefined) {
-      const file = githubTokenFile(p, w.account);
-      return this.#refuse(task, 'github-token',
-        `project ${w.key} lands by pr with the ${w.account} account's GitHub token, but accounts/${w.account}.github (${file}) is missing or empty`);
+    const got = githubToken(p, w.account);
+    if ('why' in got) {
+      return this.#refuse(task, 'github-token', `project ${w.key} lands by pr with the ${w.account} account's GitHub token, but ${got.why}`);
     }
+    const token = got.token;
     const rec = await this.#d.worktrees.ensureSpec(w.root);
     const branch = rec.branch;
     const head = await headOf(p, w.key, branch);

@@ -14,6 +14,7 @@ import path from 'node:path';
 import type { FleetConfig } from '../config/types.ts';
 import type { Paths } from '../daemon/paths.ts';
 import type { AccountName, ProjectKey, TaskId } from '../domain.ts';
+import { readTokenFile, type TokenFileKind } from '../anthropic/token.ts';
 import { gitEnv } from '../git/env.ts';
 import type { GitEnv } from '../git/run.ts';
 
@@ -22,18 +23,22 @@ export function githubTokenFile(p: Paths, account: AccountName): string {
   return path.join(p.configDir, 'accounts', `${account}.github`);
 }
 
-/** The token, trimmed, or undefined when the file is missing, unreadable or empty. Never follows a symlink at the leaf. */
-export function readGithubToken(p: Paths, account: AccountName): string | undefined {
-  let fd: number | undefined;
+const GITHUB: TokenFileKind = { suffix: '.github', issue: 'github-file', what: 'the GitHub token file', command: 'github-token set', trim: true };
+
+/** The token, trimmed, or undefined when the file is missing. readToken's file rules (7f): a link, a non-regular
+ * file, another owner, a mode wider than 0600, an empty or malformed file throw TokenFileError (`github-file:<a>`). */
+export function readGithubToken(p: Paths, account: AccountName, o: { uid?: number } = {}): string | undefined {
+  return readTokenFile(p, account, o, GITHUB);
+}
+
+/** The token, or why there is none, as text for an issue or a log line (never the token). */
+export function githubToken(p: Paths, account: AccountName): { token: string } | { why: string } {
+  const file = `accounts/${account}.github (${githubTokenFile(p, account)})`;
   try {
-    fd = fs.openSync(githubTokenFile(p, account), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-    if (!fs.fstatSync(fd).isFile()) return undefined;
-    const t = fs.readFileSync(fd, 'utf8').trim();
-    return t === '' ? undefined : t;
-  } catch {
-    return undefined;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
+    const token = readGithubToken(p, account);
+    return token !== undefined ? { token } : { why: `${file} is missing or empty` };
+  } catch (e) {
+    return { why: `${file} is refused: ${errText(e)}` };
   }
 }
 
@@ -58,14 +63,14 @@ const shq = (s: string): string => `'${s.replaceAll("'", "'\\''")}'`;
 
 /**
  * The `-c` pairs that give one git command the account's token through a credential helper: the helper
- * list reset, then a shell helper for https://github.com that answers `get` from the token file, read at
+ * list reset, then a shell helper for `base` (https://github.com unless a test forge) that answers `get` from the token file, read at
  * that moment (a rotated file answers the new token). Only the file's path is in argv.
  */
-export function credentialArgs(p: Paths, account: AccountName): string[] {
+export function credentialArgs(p: Paths, account: AccountName, base = 'https://github.com'): string[] {
   const file = githubTokenFile(p, account);
   const helper = `!f() { [ "$1" = get ] || exit 0; t=$(tr -d '[:space:]' < ${shq(file)}) || exit 1; [ -n "$t" ] || exit 1; `
     + `printf 'username=x-access-token\\npassword=%s\\n' "$t"; }; f`;
-  return ['-c', 'credential.helper=', '-c', `credential.https://github.com.helper=${helper}`];
+  return ['-c', 'credential.helper=', '-c', `credential.${base}.helper=${helper}`];
 }
 
 /** gh's own dirs under the state dir: nothing of a person's gh config is read. */

@@ -238,6 +238,35 @@ describe('P1, P2: probeGithubToken through the real gh() on a fake gh', { timeou
     });
   }
 
+  // Ruling (7f impl review 1): 403/404 on rate_limit is a token without access (org SSO, an IP allow-list) → rejected,
+  // unless the answer shows a rate limit (x-ratelimit-remaining: 0, or a secondary rate limit) → unreachable.
+  const status = (code: number, text: string, headers: string[], body: string, stderr = `gh: HTTP ${code}\n`) => ({
+    stdout: [`HTTP/2.0 ${code} ${text}`, 'Content-Type: application/json; charset=utf-8', ...headers, '', body].join('\r\n') + '\n', stderr, code: 1,
+  });
+  for (const [name, sc, want] of [
+    ['403 plain (SSO)', status(403, 'Forbidden', ['X-Ratelimit-Remaining: 4999'], '{"message":"Resource protected by organization SAML enforcement."}'), 'rejected'],
+    ['403 with x-ratelimit-remaining: 0', status(403, 'Forbidden', ['X-Ratelimit-Remaining: 0'], '{"message":"API rate limit exceeded"}'), 'unreachable'],
+    ['403 with a secondary rate limit body', status(403, 'Forbidden', [], '{"message":"You have exceeded a secondary rate limit."}'), 'unreachable'],
+    ['404', status(404, 'Not Found', [], '{"message":"Not Found"}'), 'rejected'],
+  ] as const) {
+    it(`HTTP ${name} → ${want} (ruling)`, async () => {
+      const p = world();
+      scenario(sc);
+      const r = await probeGithubToken(p, 'owner');
+      assert.equal(r.status, want, JSON.stringify(r));
+      assert.equal(r.expiresAt, undefined);
+      assertProbeCall();
+    });
+  }
+
+  it('an expiration header with a numeric offset (go-github #2649) → expiresAt with the offset applied (review row)', async () => {
+    const p = world();
+    scenario(ok(['Github-Authentication-Token-Expiration: 2023-04-26 20:23:26 +0200']));
+    assert.equal((await probeGithubToken(p, 'owner')).expiresAt, Date.UTC(2023, 3, 26, 18, 23, 26));
+    scenario(ok(['Github-Authentication-Token-Expiration: 2023-04-26 20:23:26 -0530']));
+    assert.equal((await probeGithubToken(p, 'owner')).expiresAt, Date.UTC(2023, 3, 27, 1, 53, 26));
+  });
+
   for (const [name, value] of [['an empty', ''], ['a malformed', 'soon'], ['a date-only', '2026-12-01']] as const) {
     it(`${name} expiration header → ok with no expiresAt, never NaN (ruling)`, async () => {
       const p = world();
@@ -330,6 +359,15 @@ describe('I1–I4: checkGithubTokens and startGithubTokenChecks on a fake clock'
     await clock.advanceAsync(3 * TOKEN_EXPIRY_CHECK_MS);
     await settle();
     assert.equal(raised.length, 4, 'no check after stop()');
+  });
+
+  it('a rejected issue names the HTTP status the probe saw (review row)', async () => {
+    const p = world(['owner']);
+    const { d, raised } = deps(p, { owner: { status: 'rejected', http: 403 } });
+    await checkGithubTokens(d);
+    assert.deepEqual(keys(raised), [['owner', 'github-token:owner']]);
+    assert.match(raised[0]!.text, /HTTP 403/);
+    assert.doesNotMatch(raised[0]!.text, /401 \(Bad credentials\)/);
   });
 
   it('an expiresAt already past still raises github-token-expiry (ruling)', async () => {

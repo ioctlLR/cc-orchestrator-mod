@@ -91,6 +91,14 @@ describe('F1: readGithubToken applies readToken\'s file rules', () => {
     assert.equal(readGithubToken(p, 'owner'), TOKEN);
   });
 
+  it('trims only C-locale whitespace, as the helper\'s tr -d \'[:space:]\' (review row): a NBSP at an edge is malformed', () => {
+    const { p, file } = configDir();
+    write(file, 0o600, `\t${TOKEN}\r\n`);
+    assert.equal(readGithubToken(p, 'owner'), TOKEN);
+    fs.writeFileSync(file, Buffer.concat([Buffer.from(TOKEN), Buffer.from([0xa0, 0x0a])]));
+    refused(() => readGithubToken(p, 'owner'), 'malformed');
+  });
+
   for (const mode of [0o644, 0o640, 0o660, 0o604, 0o700]) {
     it(`mode ${mode.toString(8)} → 'mode'`, () => {
       const { p, file } = configDir();

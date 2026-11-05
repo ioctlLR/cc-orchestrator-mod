@@ -58,18 +58,37 @@ const ACCOUNT_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
 /** What token-set writes: printable ASCII with no space (the one trailing newline is removed first). */
 const TOKEN = /^[\x21-\x7e]+$/;
 
+/** Which account secret a file holds: the Anthropic token (readToken) or the GitHub token (7f, forge.ts's
+ * readGithubToken). The file rules are the same; the file, the issue and the remedy differ. */
+export interface TokenFileKind {
+  /** accounts/<account><suffix> */
+  suffix: '.token' | '.github';
+  /** The issue is `<issue>:<account>`. */
+  issue: string;
+  /** How a message names the file: `<what> for account <a>`. */
+  what: string;
+  /** The remedy, `fleet <command> <account>`. */
+  command: string;
+  /** C-locale whitespace around the token is dropped, as the credential helper's `tr -d '[:space:]'` does (so gh
+   * and git never read different tokens); otherwise one trailing "\n". */
+  trim?: boolean;
+}
+
+const ANTHROPIC: TokenFileKind = { suffix: '.token', issue: 'token-file', what: 'the token file', command: 'token set' };
+
 const REASON_TEXT: Record<TokenRefusal, string> = {
   symlink: 'is a symbolic link, or accounts/ is one',
   'not-regular': 'is not a regular file',
   owner: "is not owned by fleetd's user",
   mode: 'is readable or writable by others (it must be 0600 or narrower)',
   empty: 'is empty',
-  malformed: "does not hold a token in the form `fleet token set` writes",
+  malformed: 'does not hold a token in the form `fleet %s` writes',
 };
 
-function refuse(account: AccountName, reason: TokenRefusal): TokenFileError {
+function refuse(account: AccountName, reason: TokenRefusal, k: TokenFileKind = ANTHROPIC): TokenFileError {
   return new TokenFileError(account, reason,
-    `the token file for account ${account} ${REASON_TEXT[reason]}; run \`fleet token set ${account}\``);
+    `${k.what} for account ${account} ${REASON_TEXT[reason].replace('%s', k.command)}; run \`fleet ${k.command} ${account}\``,
+    `${k.issue}:${account}`);
 }
 
 function errCode(e: unknown): string | undefined {
@@ -89,12 +108,12 @@ function fileCheck(st: Stats, uid: number): TokenRefusal | undefined {
  * accounts/ and the token file's path, after the name and accounts/ checks; undefined when accounts/ is
  * missing. Throws TokenFileError for a bad name or accounts/ that is a link or not a directory.
  */
-function tokenPath(p: Pick<Paths, 'configDir'>, account: AccountName): string | undefined {
+function tokenPath(p: Pick<Paths, 'configDir'>, account: AccountName, k: TokenFileKind = ANTHROPIC): string | undefined {
   // The name is never echoed (not in the message, account or issue): it failed the rule, so it is not
   // known to be a name and might be something pasted in its place.
   if (!ACCOUNT_NAME.test(account)) {
     throw new TokenFileError('', 'malformed', 'the account name is not an account file stem; no token file read',
-      'token-file:invalid-name');
+      `${k.issue}:invalid-name`);
   }
   const dir = join(p.configDir, 'accounts');
   let st: Stats;
@@ -105,15 +124,20 @@ function tokenPath(p: Pick<Paths, 'configDir'>, account: AccountName): string | 
     if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
     throw new Error(`cannot stat the accounts directory (${code ?? 'error'})`);
   }
-  if (st.isSymbolicLink()) throw refuse(account, 'symlink');
-  if (!st.isDirectory()) throw refuse(account, 'not-regular');
-  return join(dir, `${account}.token`);
+  if (st.isSymbolicLink()) throw refuse(account, 'symlink', k);
+  if (!st.isDirectory()) throw refuse(account, 'not-regular', k);
+  return join(dir, `${account}${k.suffix}`);
 }
 
 /** The token, read now (never cached, never logged); undefined when the file is missing; TokenFileError when refused. */
 export function readToken(p: Pick<Paths, 'configDir'>, account: AccountName, o: TokenOpts = {}): string | undefined {
+  return readTokenFile(p, account, o, ANTHROPIC);
+}
+
+/** readToken's file rules for another kind of account secret (7f: the GitHub token). */
+export function readTokenFile(p: Pick<Paths, 'configDir'>, account: AccountName, o: TokenOpts, k: TokenFileKind): string | undefined {
   const uid = o.uid ?? process.getuid!();
-  const file = tokenPath(p, account);
+  const file = tokenPath(p, account, k);
   if (file === undefined) return undefined;
   let fd: number;
   try {
@@ -122,17 +146,17 @@ export function readToken(p: Pick<Paths, 'configDir'>, account: AccountName, o: 
   } catch (e) {
     const code = errCode(e);
     if (code === 'ENOENT') return undefined;
-    if (code === 'ELOOP') throw refuse(account, 'symlink');
-    if (code === 'ENXIO' || code === 'ENOTDIR') throw refuse(account, 'not-regular');
+    if (code === 'ELOOP') throw refuse(account, 'symlink', k);
+    if (code === 'ENXIO' || code === 'ENOTDIR') throw refuse(account, 'not-regular', k);
     if (code === 'EACCES' || code === 'EPERM') {
       // A file fleetd cannot open is usually one another user wrote (a wrong-user `fleet token set`: 0600,
       // owned by that user): name the file check it fails, as tokenStatus does, so the owner issue says
       // why. No unit test covers this branch: making the file unreadable to the test needs a chown.
       let reason: TokenRefusal | undefined;
       try { reason = fileCheck(lstatSync(file), uid); } catch { reason = undefined; }
-      if (reason !== undefined) throw refuse(account, reason);
+      if (reason !== undefined) throw refuse(account, reason, k);
     }
-    throw new Error(`cannot open the token file for account ${account} (${code ?? 'error'})`);
+    throw new Error(`cannot open ${k.what} for account ${account} (${code ?? 'error'})`);
   }
   // One byte past the cap tells an oversize file apart without trusting st.size. Zeroed on every path.
   const buf = Buffer.alloc(TOKEN_FILE_MAX_BYTES + 1);
@@ -140,7 +164,7 @@ export function readToken(p: Pick<Paths, 'configDir'>, account: AccountName, o: 
     let n = 0;
     try {
       const reason = fileCheck(fstatSync(fd), uid);
-      if (reason !== undefined) throw refuse(account, reason);
+      if (reason !== undefined) throw refuse(account, reason, k);
       for (;;) {
         const got = readSync(fd, buf, n, buf.length - n, null);
         if (got === 0) break;
@@ -149,16 +173,16 @@ export function readToken(p: Pick<Paths, 'configDir'>, account: AccountName, o: 
       }
     } catch (e) {
       if (e instanceof TokenFileError) throw e;
-      throw new Error(`cannot read the token file for account ${account} (${errCode(e) ?? 'error'})`);
+      throw new Error(`cannot read ${k.what} for account ${account} (${errCode(e) ?? 'error'})`);
     } finally {
       closeSync(fd);
     }
-    if (n > TOKEN_FILE_MAX_BYTES) throw refuse(account, 'malformed');
+    if (n > TOKEN_FILE_MAX_BYTES) throw refuse(account, 'malformed', k);
     let end = n;
     if (end > 0 && buf[end - 1] === 0x0a) end--;
-    if (end === 0) throw refuse(account, 'empty');
-    const text = buf.toString('latin1', 0, end);
-    if (!TOKEN.test(text)) throw refuse(account, 'malformed');
+    const text = k.trim === true ? buf.toString('latin1', 0, end).replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, '') : buf.toString('latin1', 0, end);
+    if (text === '') throw refuse(account, 'empty', k);
+    if (!TOKEN.test(text)) throw refuse(account, 'malformed', k);
     return text;
   } finally {
     buf.fill(0);

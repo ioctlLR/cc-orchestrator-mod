@@ -4,6 +4,7 @@
 //
 //   fleet router-key set [--config-dir <dir>]
 //   fleet token set <account> [--config-dir <dir>]
+//   fleet github-token set <account> [--config-dir <dir>]
 //   fleet project add <checkout> --account <a> [--source local|GitHub --org <o>] [--socket <path>]
 //
 // project add (2a, reworked for the G133 ruling; DESIGN §2b Projects and "Git through fleetd"): run by
@@ -16,7 +17,8 @@
 //
 // token set: see src/cli/token-set.ts. It stores an account's Anthropic token (`claude setup-token`) at
 // <config>/accounts/<account>.token, mode 0600, read from stdin like the router key, and refuses an
-// account with no accounts/<account>.json. Exit 0 ok, 2 usage, 1 refusal.
+// account with no accounts/<account>.json. Exit 0 ok, 2 usage, 1 refusal. github-token set is the same
+// command for the account's GitHub token, <config>/accounts/<account>.github (7f).
 //
 // router-key set:
 // Reads the router client key from stdin (a TTY: prompted on stderr with echo off, ended at Enter;
@@ -37,6 +39,7 @@ import { tokenSet } from './token-set.ts';
 const USAGE = [
   'usage: fleet router-key set [--config-dir <dir>]',
   '       fleet token set <account> [--config-dir <dir>]',
+  '       fleet github-token set <account> [--config-dir <dir>]',
   '       fleet project add <checkout> --account <a> [--source local|GitHub --org <o>] [--socket <path>]',
 ].join('\n');
 
@@ -194,6 +197,10 @@ async function main(argv: string[]): Promise<number> {
     }
     if (cmd === 'token' && sub === 'set') {
       await tokenSet(rest);
+      return 0;
+    }
+    if (cmd === 'github-token' && sub === 'set') {
+      await tokenSet(rest, { suffix: '.github', what: 'GitHub token', command: 'github-token set' });
       return 0;
     }
     if (cmd === 'project' && sub === 'add') {

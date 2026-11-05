@@ -32,7 +32,7 @@ import type { EngineEvent } from '../templates/engine.ts';
 import type { Ports } from '../templates/ports.ts';
 import type { Clock, TimerHandle } from '../util/clock.ts';
 import { log } from '../util/log.ts';
-import { engineerOf, errText, gh, githubTokenFile, readGithubToken, repoOf } from './forge.ts';
+import { engineerOf, errText, gh, githubToken, repoOf } from './forge.ts';
 
 /** The most of the window issue's reason (forge-supplied text) an issue carries. */
 export const WHY_MAX = 400;
@@ -197,17 +197,18 @@ export class ExternalChecks implements ExternalPort {
       log('warn', 'external: the qa pipeline has no configured project', { task: t.id, project: key });
       return;
     }
-    const token = readGithubToken(this.#d.paths, project.account);
-    if (token === undefined) {
+    const got = githubToken(this.#d.paths, project.account);
+    if ('why' in got) {
       if (!p.tokenRaised) {
         p.tokenRaised = true;
         this.#d.issues.raiseIssue({
           account: engineerOf(cfg), kind: 'github-token', root: t.root, title: `CI of ${key} cannot be read`,
-          text: `the CI check of task ${t.id} (${key}) reads the PR with the ${project.account} account's GitHub token, but accounts/${project.account}.github (${githubTokenFile(this.#d.paths, project.account)}) is missing or empty`,
+          text: `the CI check of task ${t.id} (${key}) reads the PR with the ${project.account} account's GitHub token, but ${got.why}`,
         });
       }
       return;
     }
+    const token = got.token;
     const sel = p.run.number !== undefined ? String(p.run.number) : p.run.branch!;
     const r = await gh(this.#d.paths, ['pr', 'view', sel, '--repo', repoOf(key), '--json', 'statusCheckRollup,headRefOid,state'], token);
     if (this.#polls.get(p.task) !== p) return;   // stopped or dropped while gh ran

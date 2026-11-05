@@ -70,6 +70,7 @@ import { readRouterKey } from '../router/router-key.ts';
 import { Bootstrapper } from '../runners/bootstrap/index.ts';
 import { Cleanup } from '../runners/cleanup.ts';
 import { ExternalChecks } from '../runners/external.ts';
+import { startGithubTokenChecks } from '../runners/github-token.ts';
 import { Integrate, integrateEvent } from '../runners/integrate.ts';
 import { Land } from '../runners/land.ts';
 import { Merge, mergeEvent } from '../runners/merge.ts';
@@ -235,6 +236,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
   let claude!: ClaudeBackend;
   let claudeVersion: ClaudeVersionCheck | undefined;
   let expiry: { stop(): void } | undefined;
+  let githubExpiry: { stop(): void } | undefined;
   let digester!: Digester;
   let digestTimer: TimerHandle | undefined;
   const config = (): FleetConfig => source.current();
@@ -447,6 +449,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
       parts.digester = digester;
       digestTimer = clock.setInterval(() => { void digester.tick(); }, DIGEST_TICK_MS);
       expiry = startTokenExpiryChecks({ paths: p, config, clock, issues, uid: fleetUid });
+      githubExpiry = startGithubTokenChecks({ paths: p, config, clock, issues, uid: fleetUid });   // 7f, G541
       // The engine's stop and answers: a cancelled or superseded task's handoff is never read, so its job stops
       // with the session-file handoff, never a model turn (as the loop's stale stop, G294).
       ports.set({
@@ -458,6 +461,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
     },
     stop: () => {
       expiry?.stop(); expiry = undefined;
+      githubExpiry?.stop(); githubExpiry = undefined;
       if (digestTimer !== undefined) clock.clearInterval(digestTimer);
       digester?.stop();
       digestTimer = undefined;
