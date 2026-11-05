@@ -293,8 +293,12 @@ describe('live Anthropic (FLEET_LIVE_ANTHROPIC=1): Haiku, a judge attempt, evide
     await captureEvidence({ paths: w.p, store: w.h.store, config: () => w.h.cfg }, cardRoot, undefined);
     const ev = path.join(w.p.tasks, String(spec.task.id), 'evidence');
     const got = filesUnder(ev).map((f) => path.relative(ev, f)).sort();
-    const want = sources.map((f) => path.join('claude', String(spec.attemptN), '1', `${path.relative(path.join(configDir, 'projects'), f)}.gz`)).sort();
-    assert.deepEqual(got.filter((f) => f !== 'manifest.json'), want, 'L3: exactly the transcripts, at G431\'s layout');
+    // 3a (2b8be51) also captures the session's prompt file, <n>/<seq>.prompt.md.gz, beside its transcripts.
+    const want = [
+      ...sources.map((f) => path.join('claude', String(spec.attemptN), '1', `${path.relative(path.join(configDir, 'projects'), f)}.gz`)),
+      path.join('claude', String(spec.attemptN), '1.prompt.md.gz'),
+    ].sort();
+    assert.deepEqual(got.filter((f) => f !== 'manifest.json'), want, 'L3: exactly the transcripts and the prompt file, at G431\'s layout');
     for (const f of sources) {
       const rel = path.join('claude', String(spec.attemptN), '1', `${path.relative(path.join(configDir, 'projects'), f)}.gz`);
       assert.deepEqual(zlib.gunzipSync(fs.readFileSync(path.join(ev, rel))), fs.readFileSync(f), `L3: ${rel} is byte-identical`);
