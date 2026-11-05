@@ -1,8 +1,7 @@
 // AttachmentRepo (STEP-1-PLAN.md §2.3, §3 3b; DESIGN §2 chat sessions and digest routing,
 // G6 attachment expiry).
 //
-// NewAttachment: { session_id, cwd, project: ProjectKey | null, account, kind: 'chat' | 'issue',
-//                  issue?, protocol, peer_uid, peer_pid }.
+// NewAttachment: { session_id, cwd, project: ProjectKey | null, account, protocol, peer_uid, peer_pid }.
 // Pinned (the plan is silent):
 // - attach returns a fresh unique non-empty string id; attached_at = last_poll_at = clock.now().
 // - touch(id, at) sets last_poll_at = at. detach(id) sets detached_at = clock.now().
@@ -13,7 +12,7 @@
 // - newestLive(account, project?): the live attachment of that account with the greatest
 //   attached_at, in that project when one is given (undefined when
 //   none is live there: the "else anywhere" fallback is the caller's second call without a
-//   project), else anywhere. Both kinds count (an issue chat is a chat, §2).
+//   project), else anywhere.
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -31,10 +30,10 @@ beforeEach(() => {
 });
 afterEach(() => store.close());
 
-function attach(account: string, project: string | null, kind: 'chat' | 'issue' = 'chat'): string {
+function attach(account: string, project: string | null): string {
   return store.attachments.attach({
-    session_id: `s-${account}-${clock.now()}`, cwd: '/home/x/src/r', project, account, kind,
-    issue: kind === 'issue' ? 1 : undefined, protocol: 1, peer_uid: 1000, peer_pid: 4242,
+    session_id: `s-${account}-${clock.now()}`, cwd: '/home/x/src/r', project, account,
+    protocol: 1, peer_uid: 1000, peer_pid: 4242,
   });
 }
 
@@ -51,7 +50,6 @@ describe('attachments', () => {
     assert.equal(row.id, a);
     assert.equal(row.account, 'owner');
     assert.equal(row.project, 'github/o/r');
-    assert.equal(row.kind, 'chat');
     assert.equal(row.cwd, '/home/x/src/r');
     assert.equal(row.protocol, 1);
     assert.equal(row.peer_uid, 1000);
@@ -115,17 +113,17 @@ describe('attachments', () => {
     assert.equal(store.attachments.newestLive('owner', 'github/o/r'), undefined);
   });
 
-  it('newestLive without a project returns the account\'s newest live attachment anywhere, issue chats included', () => {
+  it('newestLive without a project returns the account\'s newest live attachment anywhere', () => {
     attach('owner', 'github/o/r');
     clock.advance(10);
     const projectless = attach('owner', null);
     assert.equal(store.attachments.newestLive('owner')?.id, projectless);
     clock.advance(10);
-    const issueChat = attach('owner', null, 'issue');
-    assert.equal(store.attachments.newestLive('owner')?.id, issueChat);
+    const newer = attach('owner', null);
+    assert.equal(store.attachments.newestLive('owner')?.id, newer);
     clock.advance(10);
     attach('second', 'github/o/r');
-    assert.equal(store.attachments.newestLive('owner')?.id, issueChat);
+    assert.equal(store.attachments.newestLive('owner')?.id, newer);
     assert.equal(store.attachments.newestLive('nobody'), undefined);
   });
 

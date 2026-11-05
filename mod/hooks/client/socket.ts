@@ -130,12 +130,11 @@ async function send<T>(
   return { ok: false, code: e.code, message }
 }
 
-/** The attach body: this session's id and cwd, its kind, the protocol, the account when set (G62). */
+/** The attach body: this session's id and cwd, the protocol, the account when set (G62). */
 async function attachBody($: EngineInterface, options: FleetOptions, sessionId: string): Promise<Record<string, unknown>> {
   const body: Record<string, unknown> = {
     session_id: sessionId,
     cwd: await $.session.cwd(),
-    kind: options.issue !== '' ? `issue:${options.issue}` : 'chat',
   }
   if (options.account !== '') body.account = options.account
   body.protocol = PROTOCOL

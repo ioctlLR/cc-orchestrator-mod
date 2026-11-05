@@ -1,4 +1,4 @@
-// Client role: a terminal chat or an issue chat (DESIGN §2, §9).
+// Client role: a terminal chat (DESIGN §2, §9).
 // The parts land in 4b–4g: socket and attach (4b), tools (4c), mode and the
 // guard (4d), wakes (4e), git (4f), parcels (4g). Each adds its hooks in
 // registerClient and its session-start work in startClient; register.ts owns

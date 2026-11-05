@@ -29,10 +29,8 @@
 //   (the owner's approve on the second uid's attachment, was 200, now 410).
 // - attach (G9; 6c's create_task trusts the attachment's account), after its protocol (426) and
 //   body (400) checks:
-//   - peer.uid === fleetUid: may claim any configured account (an issue chat runs as `fleet` and
-//     attaches for its person). This wins over the next rule, so under --dev, where fleetUid is
-//     the owner's uid, the owner may attach for `second`. Narrowed by G62 (attach-account.test.ts):
-//     for kind issue:<n> with issue n in the store, the claim must be the issue's account.
+//   - peer.uid === fleetUid: may claim any configured account. This wins over the next rule, so under --dev, where fleetUid is
+//     the owner's uid, the owner may attach for `second`.
 //   - else a uid authorizePeer accepts must claim that uid's account: another → 403
 //     `forbidden_peer`, no row.
 //   - else (neither an account's unix_user nor fleetd's uid) → 403 `forbidden_peer` with reason
@@ -173,7 +171,7 @@ describe('the server, with an injected peerCred', () => {
     // Under --dev fleetd's uid is the owner's, so the owner may attach for `second` (the fleet-uid
     // rule) and is still an account when it acts: its approve acts for `owner`, not the claim.
     const h = await startTestServer({ fleetUid: OWNER_UID, dev: true });
-    const forSecond = await h.attach({ account: 'second', kind: 'issue:7' }, PEERS.owner);
+    const forSecond = await h.attach({ account: 'second' }, PEERS.owner);
     const a = await h.call('approve', { attachment: forSecond, ask: 1 }, PEERS.owner);
     assert.equal(a.status, 200, a.text);
     assert.equal(h.seen.at(-1)?.actingAccount, 'owner');
@@ -182,7 +180,7 @@ describe('the server, with an injected peerCred', () => {
 
   it("an acting call on another uid's attachment is 410, not a way to act through it", async () => {
     const h = await startTestServer();
-    const forSecond = await h.attach({ account: 'second', kind: 'issue:7' }, PEERS.fleet);
+    const forSecond = await h.attach({ account: 'second' }, PEERS.fleet);
     const forOwner = await h.attach({}, PEERS.owner);
     for (const [id, p] of [[forSecond, PEERS.owner], [forOwner, PEERS.second], [forSecond, PEERS.second]] as const) {
       const r = await h.call('approve', { attachment: id, ask: 1 }, p);
@@ -218,11 +216,11 @@ describe('the server, with an injected peerCred', () => {
     }
   });
 
-  it('non-acting calls from the fleet uid are accepted (issue chats use the fleet_* tools)', async () => {
+  it('non-acting calls from the fleet uid are accepted (the fleet uid uses the fleet_* tools)', async () => {
     const h = await startTestServer();
-    const a = await h.call('attach', { session_id: newSessionId(), cwd: '/', account: 'owner', kind: 'issue:3', protocol: PROTOCOL }, PEERS.fleet);
+    const a = await h.call('attach', { session_id: newSessionId(), cwd: '/', account: 'owner', protocol: PROTOCOL }, PEERS.fleet);
     assert.equal(a.status, 200, a.text);
-    const b = await h.call('attach', { session_id: newSessionId(), cwd: '/', account: 'second', kind: 'chat', protocol: PROTOCOL }, PEERS.fleet);
+    const b = await h.call('attach', { session_id: newSessionId(), cwd: '/', account: 'second', protocol: PROTOCOL }, PEERS.fleet);
     assert.equal(b.status, 200, b.text);
     const id = a.json.data.attachment as string;
     for (const [name, body] of [['status', {}], ['create_task', { template: 'linear', input: 'x' }], ['poll_wakes', {}]] as const) {
@@ -238,20 +236,20 @@ describe('the server, with an injected peerCred', () => {
   it("attach from an account's uid claiming another account → 403, no row", async () => {
     const h = await startTestServer();
     for (const [p, claim] of [[PEERS.owner, 'second'], [PEERS.second, 'owner']] as const) {
-      const r = await h.call('attach', { session_id: newSessionId(), cwd: '/', account: claim, kind: 'chat', protocol: PROTOCOL }, p);
+      const r = await h.call('attach', { session_id: newSessionId(), cwd: '/', account: claim, protocol: PROTOCOL }, p);
       assert.equal(r.status, 403, `uid ${p.uid} claiming ${claim}: ${r.text}`);
       assert.equal(r.json?.error?.code, 'forbidden_peer');
     }
     assert.equal(rowCount(h), 0);
     // Claiming its own account works.
-    const ok = await h.call('attach', { session_id: newSessionId(), cwd: '/', account: 'second', kind: 'chat', protocol: PROTOCOL }, PEERS.second);
+    const ok = await h.call('attach', { session_id: newSessionId(), cwd: '/', account: 'second', protocol: PROTOCOL }, PEERS.second);
     assert.equal(ok.status, 200, ok.text);
   });
 
   it('the body is checked before the claim: a bad body claiming another account is 400, not 403', async () => {
     const h = await startTestServer();
-    for (const bad of [{ cwd: 'relative/dir' }, { kind: 'issue:abc' }, { session_id: '' }]) {
-      const r = await h.call('attach', { session_id: newSessionId(), cwd: '/', account: 'second', kind: 'chat', protocol: PROTOCOL, ...bad }, PEERS.owner);
+    for (const bad of [{ cwd: 'relative/dir' }, { account: '' }, { session_id: '' }]) {
+      const r = await h.call('attach', { session_id: newSessionId(), cwd: '/', account: 'second', protocol: PROTOCOL, ...bad }, PEERS.owner);
       assert.equal(r.status, 400, `${JSON.stringify(bad)}: ${r.text}`);
       assert.equal(r.json?.error?.code, 'bad_request');
     }
@@ -261,10 +259,8 @@ describe('the server, with an injected peerCred', () => {
   it('attach from a uid that is neither an account nor fleetd → 403 not-an-account, no row', async () => {
     const h = await startTestServer();
     for (const account of ['owner', 'second']) {
-      for (const kind of ['chat', 'issue:5']) {
-        const r = await h.call('attach', { session_id: newSessionId(), cwd: '/', account, kind, protocol: PROTOCOL }, PEERS.other);
-        assertRefused(r, 'not-an-account');
-      }
+      const r = await h.call('attach', { session_id: newSessionId(), cwd: '/', account, protocol: PROTOCOL }, PEERS.other);
+      assertRefused(r, 'not-an-account');
     }
     assert.equal(rowCount(h), 0);
   });
@@ -287,7 +283,7 @@ describe('the server, with an injected peerCred', () => {
 
   it("--dev with the owner's uid as fleetd's: the fleet-uid rule wins, so the owner may attach for second", async () => {
     const h = await startTestServer({ fleetUid: OWNER_UID, dev: true });
-    const r = await h.call('attach', { session_id: newSessionId(), cwd: '/', account: 'second', kind: 'issue:9', protocol: PROTOCOL }, PEERS.owner);
+    const r = await h.call('attach', { session_id: newSessionId(), cwd: '/', account: 'second', protocol: PROTOCOL }, PEERS.owner);
     assert.equal(r.status, 200, r.text);
     const row = h.store.attachments.get(r.json.data.attachment);
     assert.equal(row?.account, 'second');
@@ -358,7 +354,7 @@ describe('end to end with real credentials (two uids, one login)', () => {
       });
     }
     (async () => {
-      const attach = await call('attach', { session_id: 'second-uid', cwd: '/', account: 'owner', kind: 'chat', protocol: ${protocol} });
+      const attach = await call('attach', { session_id: 'second-uid', cwd: '/', account: 'owner', protocol: ${protocol} });
       let id; try { id = JSON.parse(attach.body).data.attachment; } catch {}
       const approve = await call('approve', { attachment: id, ask: 1 });
       const approveBare = await call('approve', { ask: 1 });
@@ -402,7 +398,7 @@ describe('end to end with real credentials (two uids, one login)', () => {
 
     // The test's own process (the owner's unix_user) reaches the handler on its own attachment;
     // on the second uid's it is told to reattach (an attachment is bound to its uid).
-    const mine = await call(h.socket, 'attach', { session_id: newSessionId(), cwd: '/', account: 'owner', kind: 'chat', protocol: PROTOCOL });
+    const mine = await call(h.socket, 'attach', { session_id: newSessionId(), cwd: '/', account: 'owner', protocol: PROTOCOL });
     assert.equal(mine.status, 200, mine.text);
     const r = await call(h.socket, 'approve', { attachment: mine.json.data.attachment as string, ask: 1 });
     assert.equal(r.status, 200, r.text);

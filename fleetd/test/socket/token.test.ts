@@ -5,7 +5,7 @@
 //   - deps: { config: () => FleetConfig; tokenStatus: (account) => TokenStatus }. The handler reads no file:
 //     it calls deps.tokenStatus once per account it answers (4k builds that function from token.ts).
 //   - Registered as name 'token', acting: true (ACTING_CALLS has it). The server refuses an acting call from a
-//     peer that is not an account's uid, so an issue chat (fleetd's uid) gets 403 and no status.
+//     peer that is not an account's uid, so a fleet-uid peer gets 403 and no status.
 //   - Schema: strict and empty, z.strictObject({}). No field accepts a token or names an account; a body
 //     carrying either is 400 and the reply text never echoes the value.
 //   - Which account: an acting call, so the PEER's account, ctx.actingAccount (common.ts peerAccount), never
@@ -118,9 +118,9 @@ describe('token (token.ts)', () => {
     assert.deepEqual(asked, ['second']);
   });
 
-  it("an issue chat (fleetd's uid) is refused 403 and no status is read", async () => {
+  it("a fleet-uid peer is refused 403 and no status is read", async () => {
     const { h, asked } = await start();
-    const a = await h.attach({ account: 'owner', kind: 'issue:9' }, PEERS.fleet);
+    const a = await h.attach({ account: 'owner' }, PEERS.fleet);
     refused(await h.callAs(a, AS, {}, PEERS.fleet), 403, 'forbidden_peer');
     assert.deepEqual(asked, []);
   });

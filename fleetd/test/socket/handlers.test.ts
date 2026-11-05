@@ -42,7 +42,7 @@
 //   in the store and config what the engine would otherwise throw a codeless Error for, so those
 //   cases are never a 500.
 // - Which account: a non-acting call (status, endpoints, create_task, cancel, retry, answer) acts
-//   for the ATTACHMENT's account (an issue chat runs as fleet and attaches for its person, G9);
+//   for the ATTACHMENT's account (the fleet uid attaches for a named account, G9);
 //   an acting call (approve, deny, grants, revoke) acts for ctx.actingAccount, the PEER's account
 //   (§2b), whatever the attachment claims. A pipeline's account is its `pipelines` row's (a node's
 //   pipeline: pipelines.get(task.root)).
@@ -101,7 +101,7 @@
 //   as `endpoints` gives this peer (below); dev = deps.dev.
 // - endpoints {} → monitor.view() (G10). For an allowlisted peer (ctx.actingAccount set): the view
 //   verbatim plus `key`: keyStatus() without the key itself ({ ok: true } or { ok: false, reason,
-//   message }). For any other peer (the fleet uid: issue chats): no `key` field, and a
+//   message }). For any other peer (the fleet uid): no `key` field, and a
 //   config_error health is reduced to { state: 'config_error' } (its reason and message are the
 //   key's status); every other field verbatim. The key's bytes never appear in any answer.
 
@@ -221,9 +221,9 @@ describe('create_task (create-task.ts)', () => {
     }]);
   });
 
-  it("an issue chat (fleet uid) attached for the second account assigns for that account", async () => {
+  it("a fleet-uid peer attached for the second account assigns for that account", async () => {
     const h = await start();
-    const a = await h.attach({ account: 'second', kind: 'issue:7' }, PEERS.fleet);
+    const a = await h.attach({ account: 'second' }, PEERS.fleet);
     ok(await h.callAs(a, 'create_task', { project: NESTED, template: 'linear', input: 'x' }, PEERS.fleet));
     assert.equal(h.engine.assigned[0]!.account, 'second');
     assert.equal(h.engine.assigned[0]!.project, NESTED);
@@ -356,10 +356,10 @@ describe('cancel (cancel.ts)', () => {
     assert.equal(h.engine.events.length, 0);
   });
 
-  it('an issue chat for the second account may cancel her pipeline', async () => {
+  it('a fleet-uid peer attached for the second account may cancel her pipeline', async () => {
     const h = await start();
     const root = pipeline(h.store, 'second', NESTED);
-    const a = await h.attach({ account: 'second', kind: 'issue:3' }, PEERS.fleet);
+    const a = await h.attach({ account: 'second' }, PEERS.fleet);
     ok(await h.callAs(a, 'cancel', { task: root }, PEERS.fleet));
     assert.deepEqual(h.engine.events, [{ kind: 'cancel', task: root }]);
   });
@@ -496,8 +496,8 @@ describe('answer (answer.ts)', () => {
   it("the second account may not answer a question on her own pipeline (it is routed to the owner) → 403", async () => {
     const h = await start();
     const { q } = question(h, 'second');
-    const viaIssueChat = await h.attach({ account: 'second', kind: 'issue:4' }, PEERS.fleet);
-    refused(await h.callAs(viaIssueChat, 'answer', { question: q, text: 'the blue one' }, PEERS.fleet), 403, 'forbidden_peer');
+    const viaFleetUid = await h.attach({ account: 'second' }, PEERS.fleet);
+    refused(await h.callAs(viaFleetUid, 'answer', { question: q, text: 'the blue one' }, PEERS.fleet), 403, 'forbidden_peer');
     const viaTerminal = await h.attach({ account: 'second' }, PEERS.second);
     refused(await h.callAs(viaTerminal, 'answer', { question: q, text: 'the blue one' }, PEERS.second), 403, 'forbidden_peer');
     assert.equal(h.engine.events.length, 0);
@@ -506,7 +506,7 @@ describe('answer (answer.ts)', () => {
   it("the second account may not answer a question on the owner's pipeline → 403", async () => {
     const h = await start();
     const { q } = question(h, 'owner');
-    const a = await h.attach({ account: 'second', kind: 'issue:4' }, PEERS.fleet);
+    const a = await h.attach({ account: 'second' }, PEERS.fleet);
     refused(await h.callAs(a, 'answer', { question: q, text: 'no' }, PEERS.fleet), 403, 'forbidden_peer');
     assert.equal(h.engine.events.length, 0);
   });
@@ -1021,10 +1021,10 @@ describe('status (status.ts)', () => {
     assert.equal(data.counts.queued, 2);
   });
 
-  it("an issue chat for the second account gets the second account's counts", async () => {
+  it("a fleet-uid peer attached for the second account gets the second account's counts", async () => {
     const h = await start();
     seed(h);
-    const data = ok(await h.callAs(await h.attach({ account: 'second', kind: 'issue:5' }, PEERS.fleet), 'status', {}, PEERS.fleet));
+    const data = ok(await h.callAs(await h.attach({ account: 'second' }, PEERS.fleet), 'status', {}, PEERS.fleet));
     assert.equal(data.account, 'second');
     const want: Record<string, number> = Object.fromEntries(TASK_STATES.map((st) => [st, 0]));
     Object.assign(want, { running: 1, escalated: 1 });
@@ -1061,7 +1061,7 @@ describe('status (status.ts)', () => {
     s.asks.answer(answered, { state: 'approved', scope: 'once', by: 'owner' });
     const owner = ok(await h.callAs(await h.attach(), 'status', {}));
     assert.equal(owner.asks_pending, 2);
-    const second = ok(await h.callAs(await h.attach({ account: 'second', kind: 'issue:6' }, PEERS.fleet), 'status', {}, PEERS.fleet));
+    const second = ok(await h.callAs(await h.attach({ account: 'second' }, PEERS.fleet), 'status', {}, PEERS.fleet));
     assert.equal(second.asks_pending, 0);
   });
 
@@ -1078,7 +1078,7 @@ describe('status (status.ts)', () => {
   it('endpoint for a non-allowlisted peer: a config_error carries no reason or message (G10)', async () => {
     const h = await start();
     h.monitor.current = VIEW_AUTH;
-    const a = await h.attach({ account: 'second', kind: 'issue:6' }, PEERS.fleet);
+    const a = await h.attach({ account: 'second' }, PEERS.fleet);
     const r = await h.callAs(a, 'status', {}, PEERS.fleet);
     assert.deepEqual(ok(r).endpoint, { state: 'config_error' });
     assert.ok(!r.text.includes(KEY_FILE));
@@ -1103,7 +1103,7 @@ describe('status (status.ts)', () => {
 describe('endpoints (endpoints.ts)', () => {
   const factory = handlerModule('endpoints.ts', 'endpointsCall');
   const start = (): Promise<HandlerHarness> => startHandlerServer({ calls: (d) => [factory()(d)] });
-  const fleetAttach = (h: HandlerHarness): Promise<string> => h.attach({ account: 'owner', kind: 'issue:2' }, PEERS.fleet);
+  const fleetAttach = (h: HandlerHarness): Promise<string> => h.attach({ account: 'owner' }, PEERS.fleet);
 
   it('is registered as endpoints, not acting', async () => {
     const h = await start();
@@ -1132,7 +1132,7 @@ describe('endpoints (endpoints.ts)', () => {
     assert.deepEqual(data.health, VIEW_KEY_MISSING.health);
   });
 
-  it('a non-allowlisted peer (the fleet uid: an issue chat) gets the view with no key field', async () => {
+  it('a non-allowlisted peer (the fleet uid) gets the view with no key field', async () => {
     const h = await start();
     const r = await h.callAs(await fleetAttach(h), 'endpoints', {}, PEERS.fleet);
     const data = ok(r);
@@ -1219,7 +1219,7 @@ describe('the call table (index.ts)', () => {
     ok(await h.callAs(a, 'approve', { ask: 1 }));
     assert.deepEqual(h.gate.approved, [{ ask: 1, scope: 'once', by: 'owner' }]);
     // The allowlist (6b) still guards the table's acting calls.
-    const f = await h.attach({ account: 'owner', kind: 'issue:1' }, PEERS.fleet);
+    const f = await h.attach({ account: 'owner' }, PEERS.fleet);
     refused(await h.callAs(f, 'approve', { ask: 1 }, PEERS.fleet), 403, 'forbidden_peer');
     assert.equal(h.gate.approved.length, 1);
   });

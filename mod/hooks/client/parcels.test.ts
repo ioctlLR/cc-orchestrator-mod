@@ -48,8 +48,7 @@
 //
 // Pins:
 //  T1  the five tools are registered at session.start, isDeferred false, inputSchema deep-equal to
-//      L1's TOOL_SCHEMAS[name]; also in an issue chat and with no socket set (§10: terminal and
-//      issue chats; 4b: tools answer how to set it).
+//      L1's TOOL_SCHEMAS[name]; also with no socket set (4b: tools answer how to set it).
 //  T2  fleet_unseen's description tells the model to call it whenever the person refers to
 //      something they were told about, in any phrasing (§10).
 //  T3  an input validateToolInput refuses is answered with its message and nothing runs: no
@@ -304,12 +303,6 @@ describe('registration (T1, T2)', () => {
       expect(spec[0]!.inputSchema).toEqual(TOOL_SCHEMAS[name])
       expect(spec[0]!.description.trim()).not.toBe('')
     }
-  })
-
-  test('an issue chat gets them too', { options: { role: 'client', socket: SOCK, issue: '7' } }, async ($, on) => {
-    const w = world($, on)
-    await w.start()
-    for (const name of TOOLS) expect(w.registered.some(r => r.name === name)).toBe(true)
   })
 
   test('with no socket set they are still registered', { options: { role: 'client', socket: '' } }, async ($, on) => {

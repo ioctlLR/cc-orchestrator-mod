@@ -164,7 +164,7 @@ export async function startExitWorld(o: { routerUrl: string; key: string; pollMs
   fs.writeFileSync(mergeFile, `${JSON.stringify(EXIT_MERGE, null, 2)}\n`);
   const attachment = await pollUntil(proc, 'an attach answering project_target main', async () => {
     const r = await call(dirs.socket, 'attach', {
-      session_id: `exit-run-${Date.now()}`, cwd: checkout, account: 'owner', kind: 'chat', protocol: PROTOCOL,
+      session_id: `exit-run-${Date.now()}`, cwd: checkout, account: 'owner', protocol: PROTOCOL,
     });
     const d = ok(r, 'attach');
     return d.project === KEY && d.project_target === 'main' ? (d.attachment as string) : undefined;

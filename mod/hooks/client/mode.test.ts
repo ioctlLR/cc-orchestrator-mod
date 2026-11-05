@@ -10,11 +10,11 @@
 // tools work in either mode); §10 "Chat allowlist" (fleet_*, Read, Grep, Glob, WebSearch, WebFetch,
 // SendMessage, ListAgents; everything else, esa-mcp's tools included, denied with a reason that
 // says to assign it; tool.describe rewrites the denied tools; prompt.compose appends one section:
-// what the fleet is, how to assign, not to do the work itself); §3 Accounts and §2 (issue chats);
+// what the fleet is, how to assign, not to do the work itself); §3 Accounts;
 // STEP-4-PLAN §1 ("Mode is a pure function of $.store and the project root …, so /fleet on takes
 // effect on the next call with no reload"), §2.1 ($.state fleet.mode: boolean, for step 6's band),
 // §3 4d (the bullets pinned below), G61 (the fleet's tools are listed as mcp__fleet__<name>), G70
-// (key `mode:<git root of the cwd, else the cwd>`, L1's modeKey; issue chats never turn it on).
+// (key `mode:<git root of the cwd, else the cwd>`, L1's modeKey).
 // Engine facts (types/claude-code/index.d.ts): tool.describe is "cached for the session until
 // $.ui.invalidate('tool.describe')"; a tool.call guard that fails is skipped (the tool runs) unless
 // its registration's .catch refuses; tool.call's `agentId` is set in a subagent's loop.
@@ -34,7 +34,7 @@
 //     // never waits on fleetd: startClient calls it in a try of its own, whatever attach did.
 //
 // Pins:
-//  C1  session.start registers `fleet` with $.command.register (chat and issue chat alike).
+//  C1  session.start registers `fleet` with $.command.register.
 //  C2  `/fleet on` stores `true` under modeKey(root, cwd) and sets $.state fleet.mode true;
 //      `/fleet off` leaves that key unset or false and sets fleet.mode false. Each toggle raises
 //      $.ui.invalidate('tool.describe'). Both take effect on the next call, with no reload.
@@ -55,8 +55,6 @@
 //      use fleet_assign; allowed and fleet tools keep the engine's text; the answer is stable.
 //  P1  on: prompt.compose answers the engine's sections in order plus one more, last, scope
 //      'session', id MODE_SECTION_ID, naming fleet_assign; stable across composes; never two.
-//  I1  an issue chat (userConfig.issue set) never enables the mode, even with the key stored;
-//      `/fleet on` there answers that it does not apply and stores nothing.
 //  N1  the mode needs no fleetd: an unconfigured socket or a fleetd that is down changes nothing.
 //
 // Not pinned: the wording of the command answers (beyond I1's "apply"), of the rewritten
@@ -76,7 +74,6 @@ const OTHER = '/home/owner/src/other'
 const PLAIN = '/home/owner/notes'          // in no git repository
 const KEY = `mode:${ROOT}`
 const CHAT = { role: 'client', socket: SOCK } as const
-const ISSUE = { role: 'client', socket: SOCK, issue: '7' } as const
 
 /** What `git rev-parse --show-toplevel` answers, by the directory it runs in. */
 const GIT_ROOTS: Readonly<Record<string, string>> = { [ROOT]: ROOT, [SUB]: ROOT, [OTHER]: OTHER }
@@ -528,30 +525,6 @@ describe('on: the prompt section (P1)', () => {
     expect((await w.compose()).sections.map(s => s.id)).toEqual([...ENGINE_SECTIONS.map(s => s.id), MODE_SECTION_ID])
     await w.fleet('off')
     expect((await w.compose()).sections).toEqual(ENGINE_SECTIONS)
-  })
-})
-
-describe('an issue chat never enables it (I1)', () => {
-  test('the key stored true: tools run, descriptions and prompt untouched, fleet.mode not true', { options: ISSUE }, async ($, on) => {
-    const w = world($, on, { store: { [KEY]: true } })
-    await w.start()
-    expect(w.fleetd.of('attach')[0]?.body).toMatchObject({ kind: 'issue:7' })
-    expect((await w.call({ tool: 'Bash', command: 'ls' })).deny).toBeUndefined()
-    expect(w.ran).toEqual([{ tool: 'Bash', command: 'ls' }])
-    expect((await w.describe('Bash')).description).toBe(engineText('Bash'))
-    expect((await w.compose()).sections).toEqual(ENGINE_SECTIONS)
-    expect(isOn(w.state.last('mode'))).toBe(false)
-  })
-
-  test('/fleet is registered there, and /fleet on answers that it does not apply and stores nothing', { options: ISSUE }, async ($, on) => {
-    const w = world($, on)
-    await w.start()
-    expect(w.commands.map(c => c.name)).toContain('fleet')
-    const r = await w.fleet('on')
-    expect(r.text).toMatch(/apply/i)
-    expect(modeWrites(w)).toEqual([])
-    expect(isOn(w.state.last('mode'))).toBe(false)
-    expect((await w.call({ tool: 'Bash', command: 'ls' })).deny).toBeUndefined()
   })
 })
 

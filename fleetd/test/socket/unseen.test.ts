@@ -15,8 +15,8 @@
 //   // src/socket/protocol.ts: LATER_CALLS loses `unseen` (the parcel calls stay until F3).
 //
 // Pins:
-// - It acts for the ATTACHMENT's account (common.ts rule 1), so an issue chat (fleetd's uid,
-//   kind issue:<n>, account resolved from the issue by F4) reads the issue's account's items.
+// - It acts for the ATTACHMENT's account (common.ts rule 1), so a fleet-uid peer attached
+//   for the second account reads her items.
 // - Each call returns the account's unseen items and moves the account's cursor: the second call
 //   is empty, and so is a call from another chat of the same account (the cursor is per account,
 //   not per attachment).
@@ -114,14 +114,13 @@ describe('unseen (unseen.ts)', () => {
     assert.equal(d.items[0].text, 'theirs done');
   });
 
-  it("an issue chat reads its issue's account's items", async () => {
+  it("a fleet-uid peer attached for the second account reads her items", async () => {
     const h = await start();
     const theirs = pipeline(h.store, 'second', 'github/o/nested');
     completion(h, 'second', theirs, 'theirs done');
     const mine = pipeline(h.store, 'owner');
     completion(h, 'owner', mine, 'mine done');
-    const issue = h.store.issues.open('second')[0]!.id;
-    const chat = await h.attach({ account: undefined, kind: `issue:${issue}` }, PEERS.fleet);
+    const chat = await h.attach({ account: 'second' }, PEERS.fleet);
     assert.deepEqual(texts(ok(await h.callAs(chat, 'unseen', {}, PEERS.fleet))), ['theirs done']);
   });
 

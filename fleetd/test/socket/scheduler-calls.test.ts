@@ -15,8 +15,8 @@
 //
 // Rules pinned here [sources]:
 //   C1 Each is registered under its name, acting: false, body strict {} (any key 400).
-//   C2 The ATTACHMENT's account must be the engineer, as gc (G343): the engineer's chat or issue chat (fleet uid)
-//      may; any other account's chat or issue chat is 403 forbidden_peer and the scheduler is not called. (G394:
+//   C2 The ATTACHMENT's account must be the engineer, as gc (G343): the engineer's chat or fleet-uid attachment (fleet uid)
+//      may; any other account's chat or fleet-uid attachment is 403 forbidden_peer and the scheduler is not called. (G394:
 //      §9 calls them the owner's tools; they act household-wide.)
 //   C3 pause → scheduler.pause(), answers { state: scheduler.state() } after it; resume likewise; stop →
 //      scheduler.stop(), answers { state, stopping: <its return> } at once (it never waits for a handoff: a
@@ -103,13 +103,13 @@ for (const [name, file, exportName] of CALLS) {
       assert.equal(Object.hasOwn(LATER_CALLS, 'token'), false, 'token left LATER_CALLS too (4k)');
     });
 
-    it("C2 the engineer's chat and issue chat may; the second account's chat or issue chat is 403, nothing called", async () => {
+    it("C2 the engineer's chat and fleet-uid attachment may; the second account's chat or fleet-uid attachment is 403, nothing called", async () => {
       const { h, sched } = await start(f);
       refused(await h.callAs(await h.attach({ account: 'second' }, PEERS.second), name, {}, PEERS.second), 403, 'forbidden_peer');
-      refused(await h.callAs(await h.attach({ account: 'second', kind: 'issue:8' }, PEERS.fleet), name, {}, PEERS.fleet), 403, 'forbidden_peer');
+      refused(await h.callAs(await h.attach({ account: 'second' }, PEERS.fleet), name, {}, PEERS.fleet), 403, 'forbidden_peer');
       assert.deepEqual(sched.calls, []);
       ok(await h.callAs(await h.attach(), name, {}));
-      ok(await h.callAs(await h.attach({ account: 'owner', kind: 'issue:9' }, PEERS.fleet), name, {}, PEERS.fleet));
+      ok(await h.callAs(await h.attach({ account: 'owner' }, PEERS.fleet), name, {}, PEERS.fleet));
       assert.deepEqual(sched.calls, [name, name]);
     });
 

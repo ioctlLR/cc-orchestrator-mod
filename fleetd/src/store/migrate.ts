@@ -8,14 +8,14 @@
 
 import type { DatabaseSync } from 'node:sqlite';
 
-import { SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7 } from './schema.sql.ts';
+import { SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8 } from './schema.sql.ts';
 
-// SCHEMA_V7: 10a, tool_calls.rule.
+// SCHEMA_V7: 10a, tool_calls.rule. SCHEMA_V8: D-P8, drops issue_chats and attachments.kind/issue.
 /** The schema version this build of fleetd writes (PRAGMA user_version). */
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 /** The DDL that takes a database from version i to i + 1, by index. */
-const STEPS: readonly string[] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7];
+const STEPS: readonly string[] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8];
 
 /** Current `PRAGMA user_version` of the database. */
 function userVersion(db: DatabaseSync): number {

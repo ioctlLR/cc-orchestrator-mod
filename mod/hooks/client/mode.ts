@@ -1,7 +1,7 @@
 // Orchestrator mode (DESIGN §9 "Orchestrator mode", §10 "Chat allowlist"; STEP-4-PLAN 4d; G70,
 // G110–G113): `/fleet on|off`, remembered per project root in $.store under L1's modeKey; while on,
 // the allowlist guard on tool.call, the tool.describe rewrites and one prompt.compose section; off,
-// nothing at all. An issue chat never turns it on.
+// nothing at all.
 //
 // The mode is the last good read (G113): $.store is read at session start (every reload included)
 // and written by each toggle, and the module keeps what it read or wrote. The guard, tool.describe
@@ -41,8 +41,6 @@ const SECTION: PromptComposeSection = {
 let modeOn = false
 /** This session's $.store key, once known. */
 let key: string | undefined
-
-const isIssueChat = (options: FleetOptions): boolean => options.issue !== ''
 
 /** The mod's own tools, exactly: an MCP server named `fleet` (or `fleet__x`) is not the fleet's. */
 const FLEET_TOOLS: ReadonlySet<string> = new Set(Object.keys(TOOL_SCHEMAS).map(name => FLEET_TOOL_PREFIX + name))
@@ -86,9 +84,6 @@ async function runFleet($: EngineInterface, options: FleetOptions, args: string)
   const arg = args.trim()
   if (arg !== 'on' && arg !== 'off') {
     return { text: `fleet: orchestrator mode is ${modeOn ? 'on' : 'off'} here. Usage: /fleet on | /fleet off` }
-  }
-  if (isIssueChat(options)) {
-    return { text: 'fleet: orchestrator mode does not apply in an issue chat; nothing changed.' }
   }
   let k: string
   try {
@@ -154,22 +149,20 @@ export async function startMode($: EngineInterface, options: FleetOptions): Prom
     wasOn = (await $.state.get(MODE)).value === true
   } catch { /* a failed read below then falls back to off */ }
   // While the reads below wait, a reload keeps the guard as the mirror says it was.
-  if (!isIssueChat(options)) modeOn = wasOn
+  modeOn = wasOn
   let on = false
-  if (!isIssueChat(options)) {
+  try {
+    // No project was ever switched on: off whatever the root, so an ordinary session runs no git
+    // at start (the key is looked up when /fleet first needs it).
+    const stored = (await $.store.keys()).some(k => k.startsWith('mode:'))
+    on = stored && (await $.store.get(await keyOf($))) === true
+  } catch {
+    // G113: a read that failed (the store, or git not running) decides nothing. A hot reload keeps
+    // what the mirror says the mode was, so the guard stays closed; a fresh start is off.
+    on = wasOn
     try {
-      // No project was ever switched on: off whatever the root, so an ordinary session runs no git
-      // at start (the key is looked up when /fleet first needs it).
-      const stored = (await $.store.keys()).some(k => k.startsWith('mode:'))
-      on = stored && (await $.store.get(await keyOf($))) === true
-    } catch {
-      // G113: a read that failed (the store, or git not running) decides nothing. A hot reload keeps
-      // what the mirror says the mode was, so the guard stays closed; a fresh start is off.
-      on = wasOn
-      try {
-        $.ui.toast(`fleet: could not read orchestrator mode for this project; it is ${on ? 'still on' : 'off'} for now (/fleet on or /fleet off to set it)`)
-      } catch { /* nothing more to say */ }
-    }
+      $.ui.toast(`fleet: could not read orchestrator mode for this project; it is ${on ? 'still on' : 'off'} for now (/fleet on or /fleet off to set it)`)
+    } catch { /* nothing more to say */ }
   }
   modeOn = on
   // Descriptions cached under another mode (a reload) are dropped.

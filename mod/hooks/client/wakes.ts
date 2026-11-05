@@ -14,7 +14,6 @@
 //
 // Module variables start over on a hot reload; `submitted` outlives it in $.state (fleet.wakes)
 // and is read back at the first good reply, so a reload's wakes are acked within two polls.
-// An issue chat never submits a digest (G102; DESIGN §9: its news comes over its own socket).
 import type { EngineInterface, On, PluginState } from 'claude-code'
 import type { FleetOptions } from '../options.ts'
 import { formatDigestTurn, type Wake } from '../lib/digest.ts'
@@ -105,7 +104,6 @@ export async function wakesOnReply($: EngineInterface, options: FleetOptions, da
     for (const id of acked) submitted.delete(id)
     await writeWakes($)
   }
-  if (options.issue !== '') return
   if (inFlight !== undefined) return
   const done = new Set(acked)
   const candidates = digestsOf(data).filter(w => !submitted.has(w.id) && !done.has(w.id))
@@ -149,8 +147,8 @@ export function registerWakes(on: On, options: FleetOptions): void {
       ? `${e.instructions}\n\n${COMPACT_INSTRUCTIONS}`
       : COMPACT_INSTRUCTIONS
     const r = await next({ ...e, instructions })
-    // A precompute installs nothing; a skip compacted nothing; an issue chat gets no fleetd turn (G102).
-    if (e.trigger !== 'precompute' && r.messages !== undefined && options.issue === '') {
+    // A precompute installs nothing; a skip compacted nothing.
+    if (e.trigger !== 'precompute' && r.messages !== undefined) {
       void summarizeAfterCompaction($, options)
     }
     return r

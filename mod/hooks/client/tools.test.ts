@@ -72,8 +72,8 @@
 //  T1  session.start registers fleet_assign, fleet_status, fleet_result, fleet_answer,
 //      fleet_cancel and fleet_retry, each with isDeferred false, L1's inputSchema and a non-empty
 //      description; every name this plugin registers is one of L1's TOOL_NAMES (4g adds the rest).
-//  T2  they are registered before the first attach is sent, also when fleetd is down at start, in
-//      an issue chat, and with no socket set; a second session.start (a reload) registers them again.
+//  T2  they are registered before the first attach is sent, also when fleetd is down at start,
+//      and with no socket set; a second session.start (a reload) registers them again.
 //  T3  the plugin answers its own tools (nothing reaches the engine beneath) and leaves every other
 //      tool alone (a Bash call reaches the engine untouched).
 //  T4  the body sent is the tool's arguments exactly, plus the attachment: no envelope key
@@ -172,7 +172,6 @@ const SOCK = '/home/fleet/.cache/fleet/fleetd.sock'
 const CWD = '/home/owner/src/proj'
 const START = { cwd: CWD, surface: 'terminal', isInteractive: true } as const
 const CHAT = { role: 'client', socket: SOCK } as const
-const ISSUE_CHAT = { role: 'client', socket: SOCK, issue: '7' } as const
 const UNCONFIGURED = { role: 'client', socket: '' } as const
 
 const MINE = ['fleet_assign', 'fleet_status', 'fleet_result', 'fleet_answer', 'fleet_cancel', 'fleet_retry'] as const
@@ -419,13 +418,6 @@ describe('registration (T1, T2)', () => {
     w.fleetd.setDown(true)
     await expect(w.start()).resolves.toEqual({ cwd: CWD })
     for (const name of MINE) expect(w.registered.find(r => r.name === name)?.attachesBefore).toBe(0)
-  })
-
-  test('an issue chat registers them too (DESIGN §10: terminal and issue chats)', { options: ISSUE_CHAT }, async ($, on) => {
-    const w = world($, on)
-    await w.start()
-    expect(w.registered.map(r => r.name)).toEqual(expect.arrayContaining([...MINE]))
-    expect(w.fleetd.of('attach')[0]?.body).toMatchObject({ kind: 'issue:7' })
   })
 
   test('no socket set: the tools are still registered', { options: UNCONFIGURED }, async ($, on) => {

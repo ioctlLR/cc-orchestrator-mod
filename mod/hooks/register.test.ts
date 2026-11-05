@@ -3,7 +3,7 @@
 //
 // DESIGN §2 "One mod codebase, role from userConfig: client or agent";
 // DESIGN §11a launch lines (agent: role, task, attempt <n>, git <bool>;
-// issue chat: role client, socket, issue); STEP-4-PLAN §1, §2.1.
+// client: role, socket); STEP-4-PLAN §1, §2.1.
 //
 // The client parts (attach, tools, mode, wakes, git, parcels) land in 4b–4g
 // with their own tests; these tests pin only what 4a owns, and answer the
@@ -17,7 +17,6 @@ const AGENT_START = { cwd: '/work/checkout', surface: null, isInteractive: false
 
 // The options as DESIGN §11a's launch lines pass them.
 const AGENT_LAUNCH = { role: 'agent', task: '12', attempt: 3, git: true }
-const ISSUE_CHAT_LAUNCH = { role: 'client', socket: '/home/fleet/.cache/fleet/fleetd.sock', issue: '7' }
 
 // What the spike did and the design dropped: hub nudges over session.send,
 // the fleet:probe agent types, the fleet-tail child (DESIGN §10: "no fleet
@@ -97,7 +96,6 @@ describe('userConfig (plugin.json)', () => {
   const cases: [string, PluginOptions, RegExp][] = [
     ['socket is a string', { role: 'client', socket: 1 }, /must be a string/],
     ['account is a string', { role: 'client', account: 1 }, /must be a string/],
-    ['issue is a string', { role: 'client', issue: 7 }, /must be a string/],
     ['task is a string', { role: 'agent', task: 12 }, /must be a string/],
     ['attempt is a number (DESIGN §11a passes "attempt": <n>)', { role: 'agent', attempt: '3' }, /must be a number/],
     ['git is a boolean', { role: 'agent', git: 'yes' }, /must be a boolean/],
@@ -114,12 +112,6 @@ describe('userConfig (plugin.json)', () => {
     await expect($.session.start(AGENT_START)).resolves.toEqual({ cwd: AGENT_START.cwd })
   })
 
-  test('the issue-chat launch line of DESIGN §11a loads', { options: ISSUE_CHAT_LAUNCH }, async ($, on) => {
-    mock.clock(on)
-    mock.store(on)
-    world(on, [])
-    await expect($.session.start(CHAT_START)).resolves.toEqual({ cwd: CHAT_START.cwd })
-  })
 })
 
 describe('role switch (register.ts)', () => {
@@ -131,7 +123,7 @@ describe('role switch (register.ts)', () => {
 
   test('role agent registers none of the client parts and no guard', () => {
     const { on, matched } = recordingOn()
-    register(on, { ...AGENT_LAUNCH, socket: '', account: '', issue: '' })
+    register(on, { ...AGENT_LAUNCH, socket: '', account: '' })
     // session.start, and tool.check / tool.call hooks matched to the agent's nine tools only (4j)
     for (const h of matched.filter(m => m.event !== 'session.start')) {
       expect(['tool.check', 'tool.call']).toContain(h.event)
@@ -141,8 +133,8 @@ describe('role switch (register.ts)', () => {
 
   test('role client hooks nothing of the spike (no agent offer)', () => {
     const { on, events } = recordingOn()
-    register(on, { role: 'client', socket: '', account: '', issue: '', task: '', attempt: 0, git: false })
-    // session.receive is not banned: DESIGN §9 may deliver issue-chat news over the session socket (4b/4e)
+    register(on, { role: 'client', socket: '', account: '', task: '', attempt: 0, git: false })
+    // session.receive is not banned: DESIGN §9 may deliver news over the session socket (4b/4e)
     expect(events).not.toContain('agent.offer')
   })
 })

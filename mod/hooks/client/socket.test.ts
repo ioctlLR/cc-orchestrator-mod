@@ -32,7 +32,7 @@
 //      connection becomes `down`. A later answered call makes it `ok` again.
 //  K5  a body that is not fleetd's envelope (not JSON, not an object, no `ok`) → code
 //      `bad_response`, a one-line message; never a thrown SyntaxError.
-//  K6  410: one attach (session_id = $.session.id(), cwd = $.session.cwd(), kind, protocol 1,
+//  K6  410: one attach (session_id = $.session.id(), cwd = $.session.cwd(), protocol 2,
 //      account only when set), the new attachment written to $.state as { id, sessionId, project,
 //      target, pollIntervalMs }, one retry with its id. A second 410 is returned as `reattach`; a
 //      426 on the re-attach as `protocol` (connection `protocol`); an unreachable re-attach as
@@ -60,7 +60,7 @@ const CWD = '/home/owner/src/proj'
 const REATTACH = 'no live attachment: attach again'
 const PROTOCOL_MSG = 'fleetd speaks protocol 2, this client 1: update the fleet mod or fleetd'
 
-const OPTS: FleetOptions = { role: 'client', socket: SOCK, account: '', issue: '', task: '', attempt: 0, git: false }
+const OPTS: FleetOptions = { role: 'client', socket: SOCK, account: '', task: '', attempt: 0, git: false }
 
 type Http = { status: number; ok: boolean; headers: Record<string, string>; text: string }
 type Reply = Http | { reject: string }
@@ -186,10 +186,10 @@ describe('the wire (K1, K2)', () => {
   test('attach carries no envelope', async () => {
     const t = fresh()
     const f = fakeEngine([attachReply(t.att(9))], t.attached(), t.sess)
-    const r = await call(f.$, OPTS, 'attach', { session_id: t.sess, cwd: CWD, kind: 'chat', protocol: 1 })
+    const r = await call(f.$, OPTS, 'attach', { session_id: t.sess, cwd: CWD, protocol: 2 })
     expect(r.ok).toBe(true)
     expect(pathOf(f.fetched[0]!.url)).toBe('/v1/attach')
-    expect(f.fetched[0]!.body).toEqual({ session_id: t.sess, cwd: CWD, kind: 'chat', protocol: 1 })
+    expect(f.fetched[0]!.body).toEqual({ session_id: t.sess, cwd: CWD, protocol: 2 })
   })
 
   test('a null data answers ok with null', async () => {
@@ -283,17 +283,17 @@ describe('410: one re-attach and one retry (K6)', () => {
     const r = await call(f.$, OPTS, 'status', { root: 3 })
     expect(r).toEqual({ ok: true, data: { running: 0 } })
     expect(f.fetched.map(x => pathOf(x.url))).toEqual(['/v1/status', '/v1/attach', '/v1/status'])
-    expect(f.fetched[1]!.body).toEqual({ session_id: t.sess, cwd: CWD, kind: 'chat', protocol: 1 })
+    expect(f.fetched[1]!.body).toEqual({ session_id: t.sess, cwd: CWD, protocol: 2 })
     expect(f.fetched[1]!.socketPath).toBe(SOCK)
     expect(f.fetched[2]!.body).toEqual({ root: 3, attachment: t.att(2) })
     expect(f.state.get('attachment')).toEqual({ id: t.att(2), sessionId: t.sess, project: 'proj', target: 'main', pollIntervalMs: 5000 })
   })
 
-  test('the re-attach of an issue chat with an account names both', async () => {
+  test('the re-attach with an account option names the account', async () => {
     const t = fresh()
     const f = fakeEngine([gone(), attachReply(t.att(2)), envelope({})], t.attached(), t.sess)
-    await call(f.$, { ...OPTS, issue: '7', account: 'second' }, 'status', {})
-    expect(f.fetched[1]!.body).toEqual({ session_id: t.sess, cwd: CWD, kind: 'issue:7', account: 'second', protocol: 1 })
+    await call(f.$, { ...OPTS, account: 'second' }, 'status', {})
+    expect(f.fetched[1]!.body).toEqual({ session_id: t.sess, cwd: CWD, account: 'second', protocol: 2 })
   })
 
   test('with no attachment yet (the attach at start failed), a call attaches once and goes through', async () => {
@@ -341,7 +341,7 @@ describe('410: one re-attach and one retry (K6)', () => {
   test('a 410 on attach itself is not re-attached', async () => {
     const t = fresh()
     const f = fakeEngine([gone(), attachReply(t.att(2))], t.attached(), t.sess)
-    const r = await call(f.$, OPTS, 'attach', { session_id: t.sess, cwd: CWD, kind: 'chat', protocol: 1 })
+    const r = await call(f.$, OPTS, 'attach', { session_id: t.sess, cwd: CWD, protocol: 2 })
     expect(r.ok).toBe(false)
     expect(f.fetched).toHaveLength(1)
   })
@@ -440,7 +440,7 @@ describe('no socket, or a refused protocol (K7, K8)', () => {
   test('after a 426, attach still reaches fleetd (a reload recovers through it)', async () => {
     const t = fresh()
     const f = fakeEngine([attachReply(t.att(1))], { attachment: null, connection: { state: 'protocol', message: PROTOCOL_MSG } }, t.sess)
-    const r = await call(f.$, OPTS, 'attach', { session_id: t.sess, cwd: CWD, kind: 'chat', protocol: 1 })
+    const r = await call(f.$, OPTS, 'attach', { session_id: t.sess, cwd: CWD, protocol: 2 })
     expect(r.ok).toBe(true)
     expect(f.fetched.map(x => pathOf(x.url))).toEqual(['/v1/attach'])
   })

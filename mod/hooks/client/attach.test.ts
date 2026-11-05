@@ -5,7 +5,7 @@
 // fleetd/src/socket/{server,protocol}.ts and handlers/attach.ts (F4: account optional,
 // project_target in the reply).
 //
-// DESIGN §2 "Chat sessions" (attach with id, cwd, account, kind; re-attach whenever the id changes,
+// DESIGN §2 "Chat sessions" (attach with id, cwd, account; re-attach whenever the id changes,
 // read on turn.start since /clear fires session.end{clear} and no session.start; live while it
 // polls; session.end detaches); §11 channel 1 (poll_wakes from a $.clock.every poll is the liveness
 // signal; every attach carries a protocol; fleetd refuses an incompatible client with a message);
@@ -14,7 +14,7 @@
 //
 // Pins:
 //  W1  every call is `POST /v1/<call>` over `socketPath` = userConfig.socket.
-//  W2  attach's body: session_id = $.session.id(), cwd, kind `chat` or `issue:<issue>`, protocol 1;
+//  W2  attach's body: session_id = $.session.id(), cwd, protocol 2;
 //      `account` only when userConfig.account is set (absent, not "", when empty: fleetd's schema
 //      takes a non-empty string or nothing); attach carries no `attachment` envelope.
 //  W3  every other call carries the live attachment id as `attachment`.
@@ -124,7 +124,7 @@ const att = (r: { body: Record<string, unknown> | undefined }) => r.body?.attach
 const lastStatus = (w: World) => w.status[w.status.length - 1]
 
 describe('session.start attaches (W1, W2, S1)', () => {
-  test('a terminal chat attaches over the configured socket with its id, cwd, kind chat and protocol 1', { options: CHAT }, async ($, on) => {
+  test('a terminal chat attaches over the configured socket with its id, cwd and protocol 2', { options: CHAT }, async ($, on) => {
     const w = world($, on)
     await w.start(START)
     const attaches = w.fleetd.of('attach')
@@ -132,7 +132,7 @@ describe('session.start attaches (W1, W2, S1)', () => {
     const a = attaches[0]!
     expect(a.method).toBe('POST')
     expect(a.socketPath).toBe(SOCK)
-    expect(a.body).toEqual({ session_id: 'sess-1', cwd: CWD, kind: 'chat', protocol: 1 })
+    expect(a.body).toEqual({ session_id: 'sess-1', cwd: CWD, protocol: 2 })
   })
 
   test('an empty account is left out of attach, not sent as "" (G62)', { options: { ...CHAT, account: '' } }, async ($, on) => {
@@ -145,15 +145,7 @@ describe('session.start attaches (W1, W2, S1)', () => {
   test('a configured account is sent', { options: { ...CHAT, account: 'owner' } }, async ($, on) => {
     const w = world($, on)
     await w.start(START)
-    expect(w.fleetd.of('attach')[0]?.body).toMatchObject({ account: 'owner', kind: 'chat' })
-  })
-
-  test('an issue chat (DESIGN §11a launch line) attaches as issue:<n>, with no account', { options: { role: 'client', socket: SOCK, issue: '7' } }, async ($, on) => {
-    const w = world($, on)
-    await w.start(START)
-    const body = w.fleetd.of('attach')[0]?.body
-    expect(body).toMatchObject({ session_id: 'sess-1', cwd: CWD, kind: 'issue:7', protocol: 1 })
-    expect(Object.keys(body ?? {})).not.toContain('account')
+    expect(w.fleetd.of('attach')[0]?.body).toMatchObject({ account: 'owner' })
   })
 
   test('the reply lands in $.state: attachment with project and target, connection ok', { options: CHAT }, async ($, on) => {
@@ -221,7 +213,7 @@ describe('/clear: detach, then re-attach on the next turn (C1, C2)', () => {
 
     const attaches = w.fleetd.of('attach')
     expect(attaches).toHaveLength(2)
-    expect(attaches[1]!.body).toMatchObject({ session_id: 'sess-2', cwd: CWD, kind: 'chat', protocol: 1 })
+    expect(attaches[1]!.body).toMatchObject({ session_id: 'sess-2', cwd: CWD, protocol: 2 })
     expect(w.state.last('attachment')).toMatchObject({ id: 'att-2', sessionId: 'sess-2' })
 
     const before = w.fleetd.of('poll_wakes').length
@@ -286,7 +278,7 @@ describe('session.end detaches (E1)', () => {
     await w.turn({ text: 'resumed', turnId: 'turn-1' })
     const attaches = w.fleetd.of('attach')
     expect(attaches).toHaveLength(2)
-    expect(attaches[1]!.body).toMatchObject({ session_id: 'sess-2', cwd: CWD, kind: 'chat', protocol: 1 })
+    expect(attaches[1]!.body).toMatchObject({ session_id: 'sess-2', cwd: CWD, protocol: 2 })
     expect(w.state.last('attachment')).toMatchObject({ id: 'att-2', sessionId: 'sess-2' })
     const n = w.fleetd.requests.length
     await w.advance(INTERVAL * 2 + INTERVAL / 2)
@@ -312,7 +304,7 @@ describe('410: one re-attach and one retry (R1)', () => {
     await w.advance(INTERVAL)
     const calls = w.fleetd.requests.slice(atStart).map(r => `${r.call}:${String(att(r) ?? '-')}`)
     expect(calls).toEqual(['poll_wakes:att-1', 'attach:-', 'poll_wakes:att-2'])
-    expect(w.fleetd.of('attach')[1]!.body).toMatchObject({ session_id: 'sess-1', cwd: CWD, kind: 'chat', protocol: 1 })
+    expect(w.fleetd.of('attach')[1]!.body).toMatchObject({ session_id: 'sess-1', cwd: CWD, protocol: 2 })
     expect(w.state.last('attachment')).toMatchObject({ id: 'att-2', sessionId: 'sess-1' })
     expect(w.state.last('connection')).toMatchObject({ state: 'ok' })
   })
@@ -458,7 +450,7 @@ describe('a hot reload (H1): $.state kept, session.start again', () => {
     await w.advance(30_000)
     const attaches = w.fleetd.of('attach')
     expect(attaches).toHaveLength(1)
-    expect(attaches[0]!.body).toMatchObject({ session_id: 'sess-1', cwd: CWD, kind: 'chat', protocol: 1 })
+    expect(attaches[0]!.body).toMatchObject({ session_id: 'sess-1', cwd: CWD, protocol: 2 })
     for (const r of w.fleetd.requests) expect(att(r)).not.toBe('att-7')
     expect(w.state.last('attachment')).toMatchObject({ id: 'att-1', sessionId: 'sess-1' })
   })
@@ -479,7 +471,7 @@ describe('a hot reload (H1): $.state kept, session.start again', () => {
     const w = world($, on, undefined, { seed: { attachment: null, connection: { state: 'protocol', message: msg } } })
     await w.start(START)
     expect(w.fleetd.of('attach')).toHaveLength(1)
-    expect(w.fleetd.of('attach')[0]!.body).toMatchObject({ session_id: 'sess-1', cwd: CWD, kind: 'chat', protocol: 1 })
+    expect(w.fleetd.of('attach')[0]!.body).toMatchObject({ session_id: 'sess-1', cwd: CWD, protocol: 2 })
     expect(w.state.last('connection')).toMatchObject({ state: 'ok' })
     await w.advance(INTERVAL + INTERVAL / 2)
     const polls = w.fleetd.of('poll_wakes')

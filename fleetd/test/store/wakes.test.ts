@@ -19,7 +19,7 @@
 //     target: string; head: string; checkout: string }
 //   export interface FfRequestRow extends NewFfRequest { id: number; created_at: number;
 //     done_at: number | null; outcome: FfOutcome | null; done_head: string | null }
-//   export interface LiveAttachment { id: string; project: ProjectKey | null; kind: 'chat' | 'issue'; attached_at: number }
+//   export interface LiveAttachment { id: string; project: ProjectKey | null; attached_at: number }
 //   export class WakeRepo {
 //     constructor(store: Store);
 //     pendingChanges(account: AccountName): DigestChange[];
@@ -95,10 +95,10 @@ afterEach(() => store.close());
 const eventIds = (task: number): number[] =>
   (store.db.prepare('SELECT id FROM task_events WHERE task = ? ORDER BY id').all(task) as { id: number }[]).map((r) => r.id);
 
-function attach(account: string, project: string | null, kind: 'chat' | 'issue' = 'chat'): string {
+function attach(account: string, project: string | null): string {
   return store.attachments.attach({
-    session_id: `s-${clock.now()}-${Math.random()}`, cwd: '/w', project, account, kind,
-    issue: kind === 'issue' ? 1 : undefined, protocol: 1, peer_uid: 1000, peer_pid: 1,
+    session_id: `s-${clock.now()}-${Math.random()}`, cwd: '/w', project, account,
+    protocol: 1, peer_uid: 1000, peer_pid: 1,
   });
 }
 
@@ -232,10 +232,10 @@ describe('wakes', () => {
     assert.ok(repo.addWake({ account: 'owner', project: P, text: 'c', roots: [1] }) > top);
   });
 
-  it('liveAttachments: the account\'s attachments neither detached nor expired, both kinds', () => {
+  it('liveAttachments: the account\'s attachments neither detached nor expired', () => {
     const a = attach('owner', P);
     clock.advance(1);
-    const b = attach('owner', null, 'issue');
+    const b = attach('owner', null);
     const gone = attach('owner', P);
     const old = attach('owner', Q);
     attach('second', P);
@@ -243,7 +243,7 @@ describe('wakes', () => {
     store.db.prepare('UPDATE attachments SET expired_at = ? WHERE id = ?').run(clock.now(), old);
     const live = repo.liveAttachments('owner');
     assert.deepEqual(live.map((x) => x.id).sort(), [a, b].sort());
-    assert.deepEqual(live.find((x) => x.id === b), { id: b, project: null, kind: 'issue', attached_at: T0 + 1 });
+    assert.deepEqual(live.find((x) => x.id === b), { id: b, project: null, attached_at: T0 + 1 });
   });
 });
 

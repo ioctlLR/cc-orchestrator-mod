@@ -264,7 +264,7 @@ export async function startHandlerServer(opts: HandlerHarnessOpts): Promise<Hand
     return call(socket, name, body);
   };
   h.attach = async (over = {}, peer = PEERS.owner) => {
-    const body = { session_id: `hsess-${++sessionSeq}`, cwd: '/', account: 'owner', kind: 'chat', protocol: PROTOCOL, ...over };
+    const body = { session_id: `hsess-${++sessionSeq}`, cwd: '/', account: 'owner', protocol: PROTOCOL, ...over };
     const r = await h.call('attach', body, peer);
     if (r.status !== 200 || r.json?.ok !== true) throw new Error(`attach failed: ${r.status} ${r.text}`);
     return r.json.data.attachment as string;

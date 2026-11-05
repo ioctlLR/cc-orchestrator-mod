@@ -1,5 +1,5 @@
 // The fleet mod: one codebase, the role from userConfig (DESIGN §2):
-// client (terminal chats and issue chats) or agent (Anthropic agents fleetd
+// client (terminal chats) or agent (Anthropic agents fleetd
 // launches). This file owns the module graph's only on('session.start'), since
 // validate refuses two even on exclusive branches; it calls the role's start.
 import type { Register } from 'claude-code'

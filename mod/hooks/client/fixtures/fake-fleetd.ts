@@ -201,7 +201,7 @@ export function fakeFleetd(on: On, reply: Partial<Omit<AttachReply, 'attachment'
     const id = `att-${attachments.length + 1}`
     attachments.push(id)
     liveIds.add(id)
-    return ok({ attachment: id, project: null, project_target: null, protocol: 1, poll_interval_ms: POLL_INTERVAL_MS, ...reply })
+    return ok({ attachment: id, project: null, project_target: null, protocol: 2, poll_interval_ms: POLL_INTERVAL_MS, ...reply })
   }
 
   on('http.fetch', ($, e) => {

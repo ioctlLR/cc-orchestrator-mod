@@ -76,7 +76,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 
 import { SocketServer } from '../../src/socket/server.ts';
-import { ACTING_CALLS, LATER_CALLS, type CallSpec, type PeerCred } from '../../src/socket/protocol.ts';
+import { ACTING_CALLS, LATER_CALLS, PROTOCOL, type CallSpec, type PeerCred } from '../../src/socket/protocol.ts';
 import {
   BOOM_SECRET, PEERS, call, closeAll, startTestServer, staticSource, stubCalls, loadHarnessConfig, type Seen,
 } from '../helpers/socket-client.ts';
@@ -381,10 +381,10 @@ describe('handlers', () => {
     const sock = join(h.root, 'second.sock');
     await server.listen(sock);
     try {
-      const at = (await call(sock, 'attach', { session_id: 's-reload', cwd: '/', account: 'owner', kind: 'chat', protocol: 1 })).json;
+      const at = (await call(sock, 'attach', { session_id: 's-reload', cwd: '/', account: 'owner', protocol: PROTOCOL })).json;
       assert.equal(at?.data?.poll_interval_ms, 2000);
       cfg = { ...cfg, policy: { ...cfg.policy, poll_interval_ms: 3000 } };
-      const at2 = (await call(sock, 'attach', { session_id: 's-reload-2', cwd: '/', account: 'owner', kind: 'chat', protocol: 1 })).json;
+      const at2 = (await call(sock, 'attach', { session_id: 's-reload-2', cwd: '/', account: 'owner', protocol: PROTOCOL })).json;
       assert.equal(at2?.data?.poll_interval_ms, 3000);
     } finally {
       await server.close();
@@ -462,12 +462,12 @@ describe('connections (implementation review)', () => {
       await new Promise<void>((resolve) => first.on('connect', () => resolve()));
       for (let i = 0; i < 100 && s.reads() < 1; i++) await new Promise((r) => setTimeout(r, 10));
       assert.equal(s.reads(), 1, 'the first connection was accepted');
-      await assert.rejects(call(s.sock, 'attach', { session_id: 'm', cwd: '/', account: 'owner', kind: 'chat', protocol: 1 }));
+      await assert.rejects(call(s.sock, 'attach', { session_id: 'm', cwd: '/', account: 'owner', protocol: PROTOCOL }));
       assert.equal(s.reads(), 1, 'the refused connection never reached the server');
       await new Promise<void>((resolve) => { first.on('close', () => resolve()); first.destroy(); });
       let r;
       for (let i = 0; i < 50; i++) {
-        r = await call(s.sock, 'attach', { session_id: `m${i}`, cwd: '/', account: 'owner', kind: 'chat', protocol: 1 }).catch(() => undefined);
+        r = await call(s.sock, 'attach', { session_id: `m${i}`, cwd: '/', account: 'owner', protocol: PROTOCOL }).catch(() => undefined);
         if (r) break;
         await new Promise((res) => setTimeout(res, 10));
       }
@@ -498,7 +498,7 @@ describe('sweeper interval (implementation review)', () => {
       // A reload to 500 ms × 1: the tick already armed (at +2000) runs, then they come every 500 ms.
       cfg = { ...cfg, policy: { ...cfg.policy, poll_interval_ms: 500, attachment_expiry_polls: 1 } };
       h.clock.advance(2000);
-      const id = (await call(sock, 'attach', { session_id: 'sw', cwd: '/', account: 'owner', kind: 'chat', protocol: 1 })).json.data.attachment as string;
+      const id = (await call(sock, 'attach', { session_id: 'sw', cwd: '/', account: 'owner', protocol: PROTOCOL })).json.data.attachment as string;
       h.clock.advance(1000);
       // A fixed 2000 ms interval would not tick again before +4000; a 500 ms one ticked at +3000.
       assert.equal(h.store.attachments.get(id)?.expired_at, h.clock.now(), 'expired at the +3000 tick');

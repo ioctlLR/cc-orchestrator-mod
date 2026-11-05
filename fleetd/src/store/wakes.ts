@@ -32,7 +32,7 @@ export interface FfRequestRow extends NewFfRequest {
   id: number; created_at: number; done_at: number | null; outcome: FfOutcome | null; done_head: string | null;
 }
 
-export interface LiveAttachment { id: string; project: ProjectKey | null; kind: 'chat' | 'issue'; attached_at: number }
+export interface LiveAttachment { id: string; project: ProjectKey | null; attached_at: number }
 
 const keyOf = (project: ProjectKey | null): string => project ?? '';
 
@@ -170,17 +170,16 @@ export class WakeRepo {
     });
   }
 
-  /** The account's attachments neither detached nor expired, both kinds, newest first. */
+  /** The account's attachments neither detached nor expired, newest first. */
   liveAttachments(account: AccountName): LiveAttachment[] {
     return rows(this.store.db,
-      `SELECT id, project, kind, attached_at FROM attachments
+      `SELECT id, project, attached_at FROM attachments
         WHERE account = ? AND detached_at IS NULL AND expired_at IS NULL
         ORDER BY attached_at DESC, id DESC`,
       account,
     ).map((r) => ({
       id: r.id as string,
       project: orNull<ProjectKey>(r.project),
-      kind: r.kind as 'chat' | 'issue',
       attached_at: r.attached_at as number,
     }));
   }

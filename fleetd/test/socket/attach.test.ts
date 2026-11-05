@@ -5,8 +5,7 @@
 //
 // Pinned here (the plan is silent):
 // - attach's body: session_id a non-empty string; cwd an absolute path; account a configured
-//   account (another name → 400 bad_request) or absent (G62, attach-account.test.ts); kind 'chat' or 'issue:<positive integer>', stored as
-//   kind 'issue' with that issue number; protocol an integer. The protocol is checked first: a
+//   account (another name → 400 bad_request) or absent (G62, attach-account.test.ts); protocol an integer. The protocol is checked first: a
 //   body whose `protocol` is an integer outside [MIN_CLIENT_PROTOCOL, PROTOCOL] is 426 `protocol`
 //   with `server_protocol: PROTOCOL` whatever else it holds or lacks (an older or newer client's
 //   body may have another shape, and the band must still get the one-line message); a missing or
@@ -58,7 +57,7 @@ function assertErr(r: Reply, status: number, code: string): void {
 }
 
 function attachBody(over: Record<string, unknown> = {}): Record<string, unknown> {
-  return { session_id: newSessionId(), cwd: '/', account: 'owner', kind: 'chat', protocol: PROTOCOL, ...over };
+  return { session_id: newSessionId(), cwd: '/', account: 'owner', protocol: PROTOCOL, ...over };
 }
 
 function rowCount(h: Harness): number {
@@ -125,8 +124,6 @@ describe('attach', () => {
     assert.equal(row.cwd, cwd);
     assert.equal(row.project, 'local/afward/scratch');
     assert.equal(row.account, 'owner');
-    assert.equal(row.kind, 'chat');
-    assert.equal(row.issue, null);
     assert.equal(row.protocol, PROTOCOL);
     assert.equal(row.peer_uid, PEERS.owner.uid);
     assert.equal(row.peer_pid, PEERS.owner.pid);
@@ -156,15 +153,12 @@ describe('attach', () => {
     }
   });
 
-  it('kind issue:<id> is stored as kind issue with the issue id', async () => {
+  it("the fleet uid attaches for a named account, and the row keeps the peer's credentials", async () => {
     const h = await startTestServer();
-    // An issue chat runs as the fleet uid and attaches for its person's account.
-    const r = await h.call('attach', attachBody({ kind: 'issue:42', account: 'second' }), PEERS.fleet);
+    const r = await h.call('attach', attachBody({ account: 'second' }), PEERS.fleet);
     assert.equal(r.status, 200, r.text);
     const row = h.store.attachments.get(r.json.data.attachment);
     assert.ok(row);
-    assert.equal(row.kind, 'issue');
-    assert.equal(row.issue, 42);
     assert.equal(row.account, 'second');
     assert.equal(row.peer_uid, PEERS.fleet.uid);
   });
@@ -176,16 +170,9 @@ describe('attach', () => {
     ['no cwd', { cwd: undefined }],
     ['a relative cwd', { cwd: 'src/scratch' }],
     ['a ~ cwd', { cwd: '~/src/scratch' }],
-    // From fleetd's uid with kind chat: attach-account.test.ts's rule 4 (nothing resolves the account, G62).
+    // From fleetd's uid with no account: attach-account.test.ts's rule 4 (nothing resolves the account, G62).
     ['no account', { account: undefined }],
     ['an unknown account', { account: 'mallory' }],
-    ['no kind', { kind: undefined }],
-    ['kind other', { kind: 'terminal' }],
-    ['kind issue: with no id', { kind: 'issue:' }],
-    ['kind issue:abc', { kind: 'issue:abc' }],
-    ['kind issue:0', { kind: 'issue:0' }],
-    ['kind issue:-3', { kind: 'issue:-3' }],
-    ['kind issue:1.5', { kind: 'issue:1.5' }],
     ['no protocol', { protocol: undefined }],
     ['a string protocol', { protocol: '1' }],
     ['a fractional protocol', { protocol: 1.5 }],
@@ -202,6 +189,14 @@ describe('attach', () => {
 });
 
 describe('protocol bounds', () => {
+  it('a protocol-1 client (its body still carries kind) is refused 426 protocol with server_protocol 2, no row', async () => {
+    const h = await startTestServer();
+    const r = await h.call('attach', { ...attachBody({ protocol: 1 }), kind: 'chat' });
+    assertErr(r, 426, 'protocol');
+    assert.equal(r.json.error.server_protocol, 2);
+    assert.equal(rowCount(h), 0);
+  });
+
   for (const [what, protocol] of [['below MIN_CLIENT_PROTOCOL', MIN_CLIENT_PROTOCOL - 1], ['above PROTOCOL', PROTOCOL + 1], ['far above', 99]] as const) {
     it(`a protocol ${what} → 426 protocol with server_protocol and a one-line message, no row`, async () => {
       const h = await startTestServer();
@@ -313,11 +308,11 @@ describe('envelope bound to the attaching uid (implementation review)', () => {
 
   it("the fleet uid uses its own attachments, and not an account uid's", async () => {
     const h = await startTestServer();
-    const issue = await h.attach({ account: 'second', kind: 'issue:4' }, PEERS.fleet);
+    const forSecond = await h.attach({ account: 'second' }, PEERS.fleet);
     const chat = await h.attach({}, PEERS.owner);
-    assert.equal((await h.call('poll_wakes', { attachment: issue }, PEERS.fleet)).status, 200);
+    assert.equal((await h.call('poll_wakes', { attachment: forSecond }, PEERS.fleet)).status, 200);
     assertErr(await h.call('poll_wakes', { attachment: chat }, PEERS.fleet), 410, 'reattach');
-    assertErr(await h.call('poll_wakes', { attachment: issue }, PEERS.owner), 410, 'reattach');
+    assertErr(await h.call('poll_wakes', { attachment: forSecond }, PEERS.owner), 410, 'reattach');
   });
 });
 

@@ -33,8 +33,7 @@
 //       most one new wake per key per poll; a held key holds back only itself, and a reply may
 //       hold several wakes (the mod batches them into one turn, L1, G87).
 //     Keys routed elsewhere, or nowhere (no live terminal chat: they wait), are left untouched.
-//     Digests never go to an issue chat (ruling accepted 2026-10-20; route.test.ts).
-//  3. wakes in the reply: ascending id.
+////  3. wakes in the reply: ascending id.
 //  4. ff_requests: the account's pending requests routed here by routeFf (in their project only),
 //     resent each poll until an ff_done reports them; the key is ABSENT when there are none, so a
 //     quiet poll answers exactly { wakes: [] } (test/socket/attach.test.ts pins that).
@@ -64,11 +63,11 @@ beforeEach(() => {
 });
 afterEach(() => store.close());
 
-function attach(account: string, project: string | null, kind: 'chat' | 'issue' = 'chat'): AttachmentRow {
+function attach(account: string, project: string | null): AttachmentRow {
   clock.advance(1);   // a later attach is the newer one
   const id = store.attachments.attach({
-    session_id: `s-${++seq}`, cwd: '/w', project, account, kind,
-    issue: kind === 'issue' ? 1 : undefined, protocol: 1, peer_uid: 1000, peer_pid: 1,
+    session_id: `s-${++seq}`, cwd: '/w', project, account,
+    protocol: 1, peer_uid: 1000, peer_pid: 1,
   });
   return store.attachments.get(id)!;
 }
@@ -125,8 +124,6 @@ describe('digest wakes', () => {
   it('with no chat in the project it goes to the newest chat anywhere; with none it waits', () => {
     const { root, task } = running('owner', P);
     store.tasks.setState(task, 'failed', 'boom');
-    const issueChat = attach('owner', null, 'issue');
-    assert.deepEqual(q.poll(issueChat), { wakes: [] }, 'never to an issue chat');
     const older = attach('owner', null);
     const elsewhere = attach('owner', Q);
     assert.deepEqual(q.poll(older).wakes, []);

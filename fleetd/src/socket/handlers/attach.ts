@@ -35,15 +35,12 @@ export function projectForCwd(cwd: string, projects: ReadonlyMap<ProjectKey, Pro
   return best?.key ?? null;
 }
 
-const KIND = /^(?:chat|issue:[1-9][0-9]{0,14})$/;
-
 const attachSchema = z.object({
   session_id: z.string().min(1).max(256),
   cwd: z.string().max(4096)
     .refine((s) => posix.isAbsolute(s), 'cwd must be an absolute path')
     .refine((s) => !s.includes('\0'), 'cwd must not contain NUL'),
   account: z.string().min(1).max(256).optional(),
-  kind: z.string().regex(KIND, "kind must be 'chat' or 'issue:<positive integer>'"),
   protocol: z.number().int(),
 });
 
@@ -73,44 +70,21 @@ export function attachCall(deps: BuiltinDeps): BuiltinSpec<AttachBody, AttachRes
       if (!fleet && ctx.actingAccount === undefined) {
         throw new CallError('forbidden_peer', 'this uid is not an account of this fleet', { reason: 'not-an-account' });
       }
-      // A given account (G9, unchanged): fleetd's uid may attach for anyone (issue chats); an
-      // account's uid only for its own account. Checked before any issue lookup.
+      // A given account (G9, unchanged): fleetd's uid may attach for anyone; an account's uid only for its own.
       if (req.account !== undefined) {
         if (!cfg.accounts.has(req.account)) throw new CallError('bad_request', 'account: not a configured account');
         if (!fleet && ctx.actingAccount !== req.account) {
           throw new CallError('forbidden_peer', 'this uid may attach only for its own account');
         }
       }
-      const issue = req.kind === 'chat' ? undefined : Number(req.kind.slice('issue:'.length));
-      let account = req.account;
-      if (issue !== undefined) {
-        const row = deps.store.issues.get(issue);
-        if (row !== undefined) {
-          // Rule 1: an in-store issue fixes the account, whoever the peer is (a configured one only).
-          if (!cfg.accounts.has(row.account)) {
-            throw new CallError('bad_request', `issue: its account ${row.account} is not configured`);
-          }
-          if (req.account !== undefined && req.account !== row.account) {
-            throw new CallError('forbidden_peer', "account: not the issue's account");
-          }
-          if (!fleet && ctx.actingAccount !== row.account) {
-            throw new CallError('forbidden_peer', "this uid may attach only to its own account's issues");
-          }
-          account = row.account;
-        } else if (!fleet) {
-          // Rule 2: only fleetd's uid may name an issue the store does not have.
-          throw new CallError('bad_request', `issue: no issue ${issue}`);
-        }
-      }
-      // Rule 3: a chat with no account acts for the peer's own account (fleetd's uid only under --dev).
-      if (account === undefined && issue === undefined) account = ctx.actingAccount;
+      // Rule 3: no account acts for the peer's own account (fleetd's uid only under --dev).
+      const account = req.account ?? ctx.actingAccount;
       // Rule 4: nothing resolved it.
       if (account === undefined) throw new CallError('bad_request', 'account: required (nothing resolves it for this peer)');
       const project = projectForCwd(req.cwd, cfg.projects);
       const project_target = project === null ? null : cfg.projects.get(project)?.merge?.target ?? null;
       const attachment = deps.store.attachments.attach({
         session_id: req.session_id, cwd: req.cwd, project, account,
-        kind: issue === undefined ? 'chat' : 'issue', ...(issue === undefined ? {} : { issue }),
         protocol: req.protocol, peer_uid: ctx.peer.uid, peer_pid: ctx.peer.pid,
       });
       return { attachment, project, project_target, protocol: PROTOCOL, poll_interval_ms: cfg.policy.poll_interval_ms };

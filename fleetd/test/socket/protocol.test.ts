@@ -237,7 +237,7 @@ describe('check order', () => {
 
   it('attach answers its own protocol (attach has no envelope)', async () => {
     const h = await startTestServer();
-    const r = await h.call('attach', { session_id: 's', cwd: '/', account: 'owner', kind: 'chat', protocol: PROTOCOL });
+    const r = await h.call('attach', { session_id: 's', cwd: '/', account: 'owner', protocol: PROTOCOL });
     assert.equal(r.status, 200);
     assert.equal(r.json.data.protocol, PROTOCOL);
   });

@@ -30,7 +30,7 @@ import { registerTools } from './tools.ts'
 
 const SOCK = '/run/fleet-test/fleetd.sock'
 const CWD = '/home/owner/src/proj'
-const OPTS: FleetOptions = { role: 'client', socket: SOCK, account: '', issue: '', task: '', attempt: 0, git: false }
+const OPTS: FleetOptions = { role: 'client', socket: SOCK, account: '', task: '', attempt: 0, git: false }
 
 const envelope = (data: unknown) => ({ status: 200, ok: true, headers: {}, text: JSON.stringify({ ok: true, data }) })
 

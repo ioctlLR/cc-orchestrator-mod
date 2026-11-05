@@ -6,7 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { migrate, SCHEMA_VERSION } from '../../src/store/migrate.ts';
-import { SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6 } from '../../src/store/schema.sql.ts';
+import { SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7 } from '../../src/store/schema.sql.ts';
 import { TASK_STATES } from '../../src/domain.ts';
 
 type Row = Record<string, unknown>;
@@ -66,7 +66,7 @@ const TABLES = [
   'meta', 'accounts', 'projects', 'pipelines', 'tasks', 'task_deps', 'task_events',
   'attempts', 'sessions', 'snapshots', 'tool_calls', 'questions', 'asks', 'approvals',
   'grants', 'escalations', 'attachments', 'parcels', 'parcel_items', 'issues',
-  'issue_events', 'issue_chats', 'artifacts', 'manifests', 'endpoint_state',
+  'issue_events', 'artifacts', 'manifests', 'endpoint_state',
   'observations', 'model_stats', 'swaps', 'usage',
   'effects',   // STEP-2-PLAN §2.4 (0b, schema version 2)
   'wakes', 'wake_cursors', 'ff_requests',   // STEP-4-PLAN F1 (schema version 3)
@@ -95,7 +95,7 @@ describe('store schema migrations (3a)', () => {
   it('migrates a fresh database to the current version, with every table and index', () => {
     const db = freshDb();
     try {
-      assert.equal(SCHEMA_VERSION, 7);   // 0b (STEP-2-PLAN §3): migration 2 adds effects; F1 (STEP-4-PLAN): 3 adds wakes; F2: 4 adds seen_cursors; 2b: 5 adds tasks.git_dir (G154); 5b: 6 adds attempt_ledger and tool_calls.call_id (G210, G211); 10a: 7 adds tool_calls.rule
+      assert.equal(SCHEMA_VERSION, 8);   // 0b (STEP-2-PLAN §3): migration 2 adds effects; F1 (STEP-4-PLAN): 3 adds wakes; F2: 4 adds seen_cursors; 2b: 5 adds tasks.git_dir (G154); 5b: 6 adds attempt_ledger and tool_calls.call_id (G210, G211); 10a: 7 adds tool_calls.rule; D-P8: 8 drops issue_chats and attachments.kind/issue
       assert.equal(pragmaValue(db, 'user_version', 'user_version'), SCHEMA_VERSION);
 
       const present = new Set(tableNames(db));
@@ -266,13 +266,23 @@ describe('store schema migrations (3a)', () => {
     }
   });
 
-  it('accepts a known attachment kind and rejects an unknown one (CHECK)', () => {
-    const db = freshDb();
+  it('takes a version 7 database with rows to version 8: issue_chats and attachments.kind/issue go, the rows kept (D-P8)', () => {
+    const db = new DatabaseSync(':memory:');
     try {
-      const insert = db.prepare('INSERT INTO attachments (id, kind) VALUES (?, ?)');
-      assert.doesNotThrow(() => insert.run('att-1', 'chat'));
-      assert.throws(() => insert.run('att-2', 'bogus'), CHECK_FAILED);
-      assert.equal(count(db, 'attachments'), 1);
+      db.exec('PRAGMA foreign_keys = ON;');
+      for (const step of [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7]) db.exec(step);
+      db.exec('PRAGMA user_version = 7;');
+      db.prepare("INSERT INTO attachments (id, session_id, account, kind, issue, attached_at) VALUES ('a-1', 's-1', 'owner', 'chat', NULL, 100), ('a-2', 's-2', 'second', 'issue', 7, 200)").run();
+      assert.ok(all(db, 'PRAGMA table_info(attachments)').some((c) => c['name'] === 'kind'), 'harness: version 7 has kind');
+      migrate(db);
+      assert.equal(pragmaValue(db, 'user_version', 'user_version'), SCHEMA_VERSION);
+      const cols = all(db, 'PRAGMA table_info(attachments)').map((c) => c['name']);
+      assert.ok(!cols.includes('kind') && !cols.includes('issue'), `columns left: ${cols.join(',')}`);
+      assert.equal(all(db, "SELECT name FROM sqlite_master WHERE name = 'issue_chats'").length, 0);
+      assert.deepEqual(all(db, 'SELECT id, session_id, account, attached_at FROM attachments ORDER BY id').map((r) => ({ ...r })), [
+        { id: 'a-1', session_id: 's-1', account: 'owner', attached_at: 100 },
+        { id: 'a-2', session_id: 's-2', account: 'second', attached_at: 200 },
+      ]);
     } finally {
       db.close();
     }

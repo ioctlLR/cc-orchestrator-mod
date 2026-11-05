@@ -16,10 +16,6 @@
 //   AttachmentRepo.newestLive orders (attached_at DESC, id DESC). Input order never matters.
 // - routeDigest: the newest chat attached in `project`, else the newest chat anywhere (any project,
 //   or none), else undefined. A null project goes to the newest chat anywhere.
-// - Issue chats (kind 'issue') never receive a digest or a fast-forward: fleetd writes into an
-//   issue chat's own session socket about its one issue (DESIGN §9); a general digest there would
-//   break "one issue, one chat". (DESIGN §2's "newest live chat anywhere" read as terminal chats;
-//   ruling accepted 2026-10-20.)
 // - routeFf: the newest chat attached in `project` only; with none it waits (the fast-forward
 //   runs in that project's checkout, DESIGN §4 Merge; G68 "newest live terminal chat in the project").
 
@@ -32,9 +28,7 @@ const P = 'local/afward/scratch';
 const Q = 'github/o/other';
 
 const chat = (id: string, project: string | null, at: number): RouteCandidate =>
-  ({ id, project, kind: 'chat', attached_at: at });
-const issueChat = (id: string, project: string | null, at: number): RouteCandidate =>
-  ({ id, project, kind: 'issue', attached_at: at });
+  ({ id, project, attached_at: at });
 
 test('a digest goes to the newest chat attached in its project', () => {
   const live = [chat('a', P, 100), chat('b', P, 300), chat('c', P, 200), chat('d', Q, 900)];
@@ -57,13 +51,6 @@ test('no live chat: a digest waits', () => {
   assert.equal(routeDigest([], null), undefined);
 });
 
-test('issue chats never receive a digest, newest or not', () => {
-  assert.equal(routeDigest([issueChat('i', P, 999)], P), undefined);
-  assert.equal(routeDigest([issueChat('i', null, 999)], null), undefined);
-  assert.equal(routeDigest([issueChat('i', P, 999), chat('a', Q, 1)], P), 'a', 'falls back past the issue chat');
-  assert.equal(routeDigest([issueChat('i', P, 999), chat('a', P, 1)], P), 'a');
-});
-
 test('a tie on attached_at goes to the greater id, whatever the order', () => {
   const live = [chat('att-1', P, 500), chat('att-3', P, 500), chat('att-2', P, 500)];
   assert.equal(routeDigest(live, P), 'att-3');
@@ -76,9 +63,7 @@ test('a fast-forward goes to the newest chat in its project', () => {
   assert.equal(routeFf(live, P), 'b');
 });
 
-test('a fast-forward never falls back outside its project, and never to an issue chat', () => {
+test('a fast-forward never falls back outside its project', () => {
   assert.equal(routeFf([chat('c', Q, 900), chat('d', null, 950)], P), undefined);
-  assert.equal(routeFf([issueChat('i', P, 999)], P), undefined);
-  assert.equal(routeFf([issueChat('i', P, 999), chat('a', P, 1)], P), 'a');
   assert.equal(routeFf([], P), undefined);
 });

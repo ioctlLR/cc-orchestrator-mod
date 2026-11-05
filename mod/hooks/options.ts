@@ -12,8 +12,6 @@ export type FleetOptions = {
   socket: string
   /** '' lets fleetd resolve the account. */
   account: string
-  /** Set only by the issue-chat launch line. */
-  issue: string
   /** Agent role: the task. */
   task: string
   /** Agent role: the attempt; 0 is not an attempt (Haiku calls, judgements). */
@@ -52,7 +50,6 @@ export function readOptions(options: PluginOptions): FleetOptions {
     role,
     socket: str(options.socket),
     account: str(options.account),
-    issue: str(options.issue),
     task: str(options.task),
     attempt: attemptOf(options.attempt),
     git: options.git === true,

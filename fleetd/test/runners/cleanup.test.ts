@@ -133,8 +133,7 @@
 // dir; package caches unused for retention_days (§8; no item names their pass); the issue's kind and text
 // beyond the root; staleGraceMs's default; a question parked at the judge rung (stale or not); whether
 // retention also removes reports and exchange dirs earlier, at close; the G148 method (git prune
-// --expire=1.hour.ago or removing the dirs); the issue chat's log (§4 names it, but issue chats are step 5a's, so
-// none is collected yet); uncommitted work in a cancelled card's worktree (the diff is the branch's); whether the
+// --expire=1.hour.ago or removing the dirs); uncommitted work in a cancelled card's worktree (the diff is the branch's); whether the
 // pipeline cap counts raw or compressed bytes, and a rerun's earlier bytes; a dir level swapped between its lstat
 // and the open (node has no openat, and close waits for the jobs only up to LIVE_WAIT_MS); a temp file left by
 // a killed run; a clone that refuses (#clone throws, as before, and nothing is captured or removed).

@@ -11,14 +11,14 @@
 // Sources: DESIGN §0 (a wake is one digest turn), §2 chat sessions (wakes are pulled), §7 ("Chat
 // gets one batched digest turn via $.prompt.submit per wake"; "Chat compaction": instructions to
 // keep open task ids, pending asks and the project list, and a fresh fleet summary after it), §9
-// (an issue chat's news comes over its session socket; $.prompt.submit "would put fleetd's words in
+// ($.prompt.submit "would put fleetd's words in
 // the person's mouth"), §11 channel 1; STEP-4-PLAN §2.1, §3 4e; G66 (draft deferral, 30 min toast;
 // overruled by the owner's G142 ruling, 2026-10-23: "Send digests at once, even over a draft (the
 // draft is never touched)", resting on SPIKE §9: a submit over a draft starts its turn at once and
 // leaves the draft in the box, unsent), G67 (at least once: ack after the submit resolves, no second delivery), G72 (summary turn after
 // compaction), G87 (overflow waits, unacked, for the next turn), G88 (ff is not a wake), G100
-// (a deferred wake is not kept for fleet_unseen), G102 (digests never go to issue chats), G103
-// (the issue-chat fallback is 5a's, a third reply key); BUILD-STATUS "For 4e/4f (F1 review)";
+// (a deferred wake is not kept for fleet_unseen), G103
+// BUILD-STATUS "For 4e/4f (F1 review)";
 // mod-seams.md seam 1 (poll parts, as amended) and seam 4 (L1's Wake retyped).
 //
 // THIS FILE FAILS TO LOAD until ./wakes.ts exists, and its delivery tests fail until attach.ts's
@@ -79,7 +79,6 @@
 //  Q10 `ff_requests` (4f's, G88) are never submitted nor acked by this part; a reply key this part
 //      does not know (5a's, G103) changes nothing.
 //  Q11 a poll that is not answered well (a refused fetch, an error) delivers nothing.
-//  I1  an issue chat (userConfig.issue set) never submits a digest (G102; DESIGN §9).
 //  A draft in the box (G142, the owner's ruling of 2026-10-23, replacing G66's deferral; SPIKE §9):
 //  D1  with a draft in the box ($.prompt.read().text non-empty) a good reply's digest wakes are
 //      submitted at that reply's poll, exactly as with an empty box: one submit, L1's text of the
@@ -110,7 +109,7 @@
 // Not pinned: the toast's wording; whether a quiet reply writes $.state; the summary turn's wording
 // beyond its counts, and what it says when `status` fails; a summary over a typed draft (it is
 // submitted at once like any plugin turn; nothing here reads the box for it); whether wakes.ts
-// reads the box at all (it no longer needs to; reading is harmless); the poll at session start (P1 allows one); issue-chat acks; the order of acks.
+// reads the box at all (it no longer needs to; reading is harmless); the poll at session start (P1 allows one); the order of acks.
 import { test, expect, describe, mock, type Engine } from 'claude-code/testing'
 import type { On, PromptSubmitInput, SessionCompactInput, SessionCompactResult, SessionMessage } from 'claude-code'
 import {
@@ -133,7 +132,6 @@ const SOCK = '/home/fleet/.cache/fleet/fleetd.sock'
 const CWD = '/home/owner/src/proj'
 const START = { cwd: CWD, surface: 'terminal', isInteractive: true } as const
 const CHAT = { role: 'client', socket: SOCK } as const
-const ISSUE_CHAT = { role: 'client', socket: SOCK, issue: '7' } as const
 const INTERVAL = 7_000
 const MSGS: readonly SessionMessage[] = [
   { role: 'user', text: 'assign the parser card', toolUses: [] },
@@ -530,18 +528,6 @@ describe('over the cap, and what is not a digest (Q8, Q10, Q11)', () => {
     expect(w.submits).toEqual([])
     await w.advance(INTERVAL)
     expect(w.submits).toHaveLength(1)
-  })
-})
-
-describe('an issue chat (I1; G102, DESIGN §9)', () => {
-  test('I1: digest wakes in an issue chat’s reply are never submitted; polls go on', { options: ISSUE_CHAT }, async ($, on) => {
-    const w = world($, on)
-    await w.start(START)
-    expect(w.fleetd.of('attach')[0]?.body).toMatchObject({ kind: 'issue:7' })
-    w.fleetd.pushWake(T1)
-    await w.advance(INTERVAL * 4 + INTERVAL / 2)
-    expect(polls(w).length).toBeGreaterThanOrEqual(4)
-    expect(w.submits).toEqual([])
   })
 })
 

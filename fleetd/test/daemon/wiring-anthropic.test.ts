@@ -413,7 +413,7 @@ describe('K5: the socket token call (4f, registered by 4k)', () => {
     const w = await world({ dev: true, token: true });
     await w.d.start();
     const a = await call(w.p.socket, 'attach', {
-      session_id: 'wiring-4k-token', cwd: w.root, account: 'owner', kind: 'chat', protocol: PROTOCOL,
+      session_id: 'wiring-4k-token', cwd: w.root, account: 'owner', protocol: PROTOCOL,
     });
     assert.equal(a.status, 200, a.text);
     const attachment = a.json.data.attachment as string;
@@ -433,7 +433,7 @@ describe('K5: the socket token call (4f, registered by 4k)', () => {
     const w = await world({ dev: true, token: true });
     await w.d.start();
     part(w, 'downs').report('owner', { kind: 'rate', until: Infinity });
-    const a = await call(w.p.socket, 'attach', { session_id: 'wiring-4k-down', cwd: w.root, account: 'owner', kind: 'chat', protocol: PROTOCOL });
+    const a = await call(w.p.socket, 'attach', { session_id: 'wiring-4k-down', cwd: w.root, account: 'owner', protocol: PROTOCOL });
     const r = await call(w.p.socket, 'token', { attachment: a.json.data.attachment });
     assert.equal(r.status, 200, r.text);
     const owner = (r.json.data.accounts as { account: string; down?: unknown }[]).find((x) => x.account === 'owner')!;

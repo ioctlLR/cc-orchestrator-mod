@@ -2,13 +2,13 @@
   "name": "fleet",
   "version": "0.1.0",
   "author": { "name": "Andrew Ward" },
-  "description": "Fleet orchestrator: a chat session or issue chat that delegates to fleetd (client), or an Anthropic agent fleetd launched (agent).",
+  "description": "Fleet orchestrator: a chat session that delegates to fleetd (client), or an Anthropic agent fleetd launched (agent).",
   "types": "./types/index.d.ts",
   "userConfig": {
     "role": {
       "type": "string",
       "title": "Role",
-      "description": "client: a terminal chat or an issue chat. agent: an Anthropic agent fleetd launched.",
+      "description": "client: a terminal chat. agent: an Anthropic agent fleetd launched.",
       "default": "client",
       "options": ["client", "agent"]
     },
@@ -22,12 +22,6 @@
       "type": "string",
       "title": "Account",
       "description": "The fleet account this session acts for. Empty lets fleetd resolve it.",
-      "default": ""
-    },
-    "issue": {
-      "type": "string",
-      "title": "Issue",
-      "description": "The issue this issue chat is about. Set only by fleetd's issue-chat launch.",
       "default": ""
     },
     "task": {

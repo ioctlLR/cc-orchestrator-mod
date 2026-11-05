@@ -8,17 +8,15 @@ import type { Store } from './store.ts';
 import { orNull, type Raw, row, rows } from './json.ts';
 import type { AccountName, ProjectKey } from '../domain.ts';
 
-export type AttachmentKind = 'chat' | 'issue';
-
 export interface AttachmentRow {
   id: string; session_id: string; cwd: string; project: ProjectKey | null; account: AccountName;
-  kind: AttachmentKind; issue: number | null; protocol: number; peer_uid: number; peer_pid: number;
+  protocol: number; peer_uid: number; peer_pid: number;
   attached_at: number; last_poll_at: number; detached_at: number | null; expired_at: number | null;
 }
 
 export interface NewAttachment {
-  session_id: string; cwd: string; project: ProjectKey | null; account: AccountName; kind: AttachmentKind;
-  issue?: number; protocol: number; peer_uid: number; peer_pid: number;
+  session_id: string; cwd: string; project: ProjectKey | null; account: AccountName;
+  protocol: number; peer_uid: number; peer_pid: number;
 }
 
 function toAttachment(r: Raw): AttachmentRow {
@@ -28,8 +26,6 @@ function toAttachment(r: Raw): AttachmentRow {
     cwd: r.cwd as string,
     project: orNull<ProjectKey>(r.project),
     account: r.account as AccountName,
-    kind: r.kind as AttachmentKind,
-    issue: orNull<number>(r.issue),
     protocol: r.protocol as number,
     peer_uid: r.peer_uid as number,
     peer_pid: r.peer_pid as number,
@@ -52,11 +48,11 @@ export class AttachmentRepo {
     const id = randomUUID();
     const at = this.store.clock.now();
     this.store.db.prepare(
-      `INSERT INTO attachments (id, session_id, cwd, project, account, kind, issue, protocol, peer_uid,
+      `INSERT INTO attachments (id, session_id, cwd, project, account, protocol, peer_uid,
          peer_pid, attached_at, last_poll_at, detached_at, expired_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
     ).run(
-      id, a.session_id, a.cwd, a.project ?? null, a.account, a.kind, a.issue ?? null, a.protocol,
+      id, a.session_id, a.cwd, a.project ?? null, a.account, a.protocol,
       a.peer_uid, a.peer_pid, at, at,
     );
     return id;

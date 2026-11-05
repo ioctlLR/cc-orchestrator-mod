@@ -23,7 +23,7 @@
 //   status gains one field (G3: "every error is listed in status"):
 //     config_errors: ConfigError[]   // source.current().errors, { file, kind, message } each
 //   shown only to an allowlisted peer (ctx.actingAccount set), like the router key status (G10):
-//   a fleet-uid peer's status (an issue chat) has no config_errors key at all.
+//   a fleet-uid peer's status (the fleet uid's view) has no config_errors key at all.
 //
 // Preflight (the whole file skips with the reason otherwise): os.userInfo() works and
 // `getent passwd <name>` gives this process's uid; the socket path (<tmpdir>/fe2e-XXXXXX/run/
@@ -175,7 +175,7 @@ describe('fleetd end to end (G5): a dev daemon on a temp state and config dir wi
 
   it('attach from inside the project checkout gives that project', async () => {
     const r = await call(w.dirs.socket, 'attach', {
-      session_id: 'e2e-session-1', cwd: path.join(w.checkout, 'sub', 'dir'), account: 'owner', kind: 'chat', protocol: PROTOCOL,
+      session_id: 'e2e-session-1', cwd: path.join(w.checkout, 'sub', 'dir'), account: 'owner', protocol: PROTOCOL,
     });
     answers.push(r.text);
     const d = ok(r, 'attach');
@@ -289,7 +289,7 @@ describe('fleetd end to end (G5): a dev daemon on a temp state and config dir wi
   });
 });
 
-describe('fleetd without --dev: the peer is the fleet uid (an issue chat\'s view)', { skip: SKIP }, () => {
+describe('fleetd without --dev: the peer is the fleet uid (the fleet uid\'s view)', { skip: SKIP }, () => {
   let w: World;
   let proc: Proc;
 
@@ -307,7 +307,7 @@ describe('fleetd without --dev: the peer is the fleet uid (an issue chat\'s view
 
   it('attach for owner works; status shows no config_errors and endpoints no key to this peer', async () => {
     const a = ok(await call(w.dirs.socket, 'attach', {
-      session_id: 'e2e-issue-chat', cwd: w.checkout, account: 'owner', kind: 'issue:1', protocol: PROTOCOL,
+      session_id: 'e2e-fleet-uid', cwd: w.checkout, account: 'owner', protocol: PROTOCOL,
     }), 'attach as the fleet uid');
     const st = await call(w.dirs.socket, 'status', { attachment: a.attachment });
     const d = ok(st, 'status');

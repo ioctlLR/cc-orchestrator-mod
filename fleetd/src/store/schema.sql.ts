@@ -500,3 +500,10 @@ CREATE INDEX attempt_ledger_kind_started ON attempt_ledger(kind, started_at);
 export const SCHEMA_V7: string = `
 ALTER TABLE tool_calls ADD COLUMN rule TEXT;
 `;
+
+// SCHEMA_V8 (D-P8, DESIGN §9): issue chats are gone, so their table and the attachment columns that named them.
+export const SCHEMA_V8: string = `
+DROP TABLE issue_chats;
+ALTER TABLE attachments DROP COLUMN kind;
+ALTER TABLE attachments DROP COLUMN issue;
+`;

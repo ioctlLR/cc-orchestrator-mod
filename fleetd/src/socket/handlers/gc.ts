@@ -1,6 +1,6 @@
 // gc (STEP-2-PLAN §3 8c; DESIGN §4 Cleanup "/fleet gc runs both passes on demand", §9 the owner's tools).
 // Rules: describe('gc (gc.ts)') in test/socket/handlers-step2.test.ts. Not acting: the ATTACHMENT's account
-// must be the engineer (so the engineer's issue chat, on the fleet uid, may run it; any other account is 403
+// must be the engineer (so the engineer's attachment on the fleet uid may run it; any other account is 403
 // and no pass runs; G343). It runs 6d's retention() and stale() once each, then pruneIncoming() (G148), and
 // answers counts. startup() (leftover worktrees and refs of ended pipelines) and the clones' git gc() are not
 // run here (G344, G351). A pass's codeless Error is 500 with its text not answered (common.ts rule 5).
