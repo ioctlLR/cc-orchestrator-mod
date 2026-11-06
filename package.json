@@ -1,7 +1,7 @@
 {
   "name": "cc-orchestrator-mod",
   "private": true,
-  "workspaces": ["fleetd"],
+  "workspaces": ["fleetd", "worker"],
   "config": {
     "esa_commit": "78a8056418aad6d8d772a9ca81d38a929153c2b2",
     "pi_version": "1.5.0"

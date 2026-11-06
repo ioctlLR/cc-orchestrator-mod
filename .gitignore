@@ -6,3 +6,5 @@ node_modules/
 .esa/
 fleetd/build/
 fleetd/dist/
+worker/dist/
+worker/.wrangler/

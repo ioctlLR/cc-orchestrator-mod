@@ -1,0 +1,15 @@
+{
+  "name": "fleet",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  "durable_objects": { "bindings": [{ "name": "UPLINK", "class_name": "Uplink" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Uplink"] }],
+  "observability": { "enabled": true },
+  // Secrets (wrangler secret put): GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, UPLINK_KEY.
+  "vars": {
+    "BASE": "https://cc-orchestrator.example.com",
+    "ALLOWED_EMAILS": ""
+  }
+}
