@@ -345,7 +345,8 @@ function run(d: HaikuDeps, i: HaikuInput, o: { line: HaikuLine; child: ChildProc
         return;
       case 'event':
         // G432/G467: a tool_result with no hook_callback seen for its call (and not the engine's own input refusal).
-        if (f.event.type === 'result' && f.event.callId !== '' && !hooked.has(f.event.callId) && !refused.has(f.event.callId)) {
+        // An empty callId (no tool_use_id) binds to no hooked call, so it trips the guard too (owner, 2026-11-06).
+        if (f.event.type === 'result' && !hooked.has(f.event.callId) && !refused.has(f.event.callId)) {
           configFault('a tool_result arrived with no hook_callback seen for its call');
         }
         return;

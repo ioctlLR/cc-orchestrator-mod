@@ -375,6 +375,19 @@ describe('N10–N11 the launch checks (G432)', () => {
     assert.equal(events(r, 'verdict').length, 0);
     tokenSweep(r);
   });
+
+  it('N11b: a tool_result with no tool_use_id trips the same guard (owner, 2026-11-06)', async () => {
+    r = rig();
+    const noId = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'x' }] },
+      parent_tool_use_id: null, session_id: 'fake', uuid: 'u-noid' });
+    const l = await launchAt(r, 'judge-tests', [scenario({ turns: [{ steps: [{ raw: noId }, { sleepMs: 2000 }, VERDICT] }] })]);
+    await waitFor(() => ended(l.handle), 'the attempt to end');
+    await exited(r);
+    assert.deepEqual(r.downs.map((d) => [d.account, d.why.kind]), [['owner', 'config']]);
+    assert.deepEqual(outcomes(r), [{ kind: 'outage', task: l.task.id }]);
+    assert.equal(events(r, 'verdict').length, 0);
+    tokenSweep(r);
+  });
 });
 
 // Appended with 4h's review rulings (2026-11-04, orchestrator):

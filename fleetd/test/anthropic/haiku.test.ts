@@ -402,6 +402,19 @@ describe('haiku: the protocol (H4)', () => {
     cleanedUp(ww);
     tokenSweep(ww.r);
   });
+
+  it("a tool_result with no tool_use_id trips G432's guard → 'config', down config (owner, 2026-11-06)", async () => {
+    const ww = world();
+    const noId = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'x' }] },
+      parent_tool_use_id: null, session_id: 'fake', uuid: 'u-noid' });
+    ww.queue.push(hs({ turns: [{ steps: [{ raw: noId }, { sleepMs: 2000 }, { text: 'never sent' }] }] }));
+    const res = await call(ww);
+    assert.ok(!res.ok);
+    assert.equal(res.error, 'config');
+    assert.deepEqual(ww.r.downs.map((d) => d.why.kind), ['config']);
+    cleanedUp(ww);
+    tokenSweep(ww.r);
+  });
 });
 
 // ---- H5, H6: success, usage ---------------------------------------------------------------------------------
