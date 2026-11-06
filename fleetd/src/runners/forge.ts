@@ -40,7 +40,10 @@ export function githubTokenFor(p: Paths, account: AccountName, key?: ProjectKey)
     try {
       fs.lstatSync(file);
       return { file, owner };
-    } catch { /* none: the account's file serves it */ }
+    } catch (e) {
+      // Only a missing file falls back; any other error (EACCES) goes to the read, which refuses it (review).
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return { file, owner };
+    }
   }
   return { file: githubTokenFile(p, account) };
 }
