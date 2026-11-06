@@ -25,7 +25,7 @@ Human section checked: 2026-11-04 13:26 -06:00
 | 6 | UI: band, pane, `/fleet` commands (approvals at the terminal live here) | after 4 | nothing new |
 | 7 | The `fleet` user's service, `fleet deploy`, GitHub tokens | **code built** 2026-11-05 (7a–7h, each test- and implementation-reviewed; the deploy integration stages this repo, installs it and starts the installed fleetd) | your checklist O7 as `fleet` (STEP-7-PLAN.md §3, exact commands) |
 | 8 | End to end for you: one spec with two cards on a scratch repo, then a real task | after 7 | nothing new |
-| 5 | Notifications and the Chat side (D-P8): the Worker and its uplink, the connector, the web app's inbox and approvals, Web Push; then the second person end to end | after 4 | D-P8's spikes and research; a Cloudflare account and Google sign-in setup (you) |
+| 5 | Notifications and the Chat side (D-P8): the Worker and its uplink, the connector, the web app's inbox and approvals, Web Push, and the watchdog's alerts (owner, 2026-11-05: a host watchdog outside the fleet restarts fleetd and the router, reads their logs, deploys or rolls back, starts `claude rc`, and alerts through the Worker on its own key; a heartbeat dead-man's switch only within Cloudflare's free plan); then the second person end to end | after 4 | D-P8's spikes and research; a Cloudflare account and Google sign-in setup (you) |
 
 ### What you need to do
 
