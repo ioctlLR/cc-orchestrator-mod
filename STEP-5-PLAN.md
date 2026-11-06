@@ -11,7 +11,12 @@ Human section checked: 2026-11-05 23:30 -06:00
 - **Order (owner, 2026-11-05 23:25):** items 1–5 are the MVP; item 6 (Web Push) is required because this is a trial-by-fire deployment; item 7 (the watchdog) was ruled part of step 5 on 2026-11-05; items 8–11 are good to have; item 12 can wait until after the week; items 13–14 come after the week.
 - **Needs you now:** a Google OAuth client (item 2, steps below). Later: the NOPASSWD sudo rule for the watchdog (item 7).
 - **Decided:** settings live as proposed (below); deploys use pinned wrangler, already logged in; the heartbeat is stored in the uplink's Durable Object, beats every 5 minutes and alerts after 15.
-- **Open, yours (item 11):** how an artifact reaches fleetd (DESIGN §10); what to do about the connector's tools showing up in Claude Code beside the mod's `fleet_*` tools.
+- **Status 2026-11-06 02:06:** items 1–7 are live and tested: the connector on web and Android, Web Push, the first task, the watchdog's dead-man's switch, and the way in through `claude rc`. A new session takes items 8–11.
+- **Open, yours (item 11):**
+  - how an artifact reaches fleetd (DESIGN §10);
+  - what to do about the connector's tools showing up in Claude Code beside the mod's `fleet_*` tools;
+  - whether `fleet_unseen` should stop marking items seen when it reads them, as DESIGN §10 says (raised 2026-11-05, unanswered; it predates step 5);
+  - whether ruling S1 stands (the Worker is the only push sender and holds the subscriptions, against "subscriptions in fleetd's store").
 
 ### The items
 
