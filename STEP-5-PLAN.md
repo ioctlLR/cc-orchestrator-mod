@@ -88,6 +88,10 @@ Human section checked: 2026-11-05 23:30 -06:00
 - The heartbeat is `POST /watchdog/beat` every 5 minutes; the DO stores `last_beat` in SQLite. A cron trigger checks every 5 minutes and alerts once when `last_beat` is older than 15 minutes.
 - Deploy and rollback stay manual through `claude rc` for now (the owner's capability list). The watchdog runs only fixed commands.
 
+### Owner todos outside step 5
+
+- `fleet project remove <key>` (owner, 2026-11-06 00:46, not urgent). It is the inverse of `fleet project add` (`project_add`, 2a): it refuses while the project has live pipelines, and decides what happens to fleet's clone and `projects/<key>/` (archive, not delete, by default).
+
 ### Rulings made while building
 
 - **S1 (orchestrator, 2026-11-05 23:35; the owner may veto):** the Worker is the only Web Push sender and the only holder of the VAPID key. The reason: watchdog alerts must work while fleetd is down. fleetd asks for a push with an uplink frame `{type:'push', google_sub, title, body, tag, url}`. Subscriptions live in the Uplink DO's SQLite (`push_subs`). fleetd's store keeps none for now, which deviates from the 2026-11-05 ruling "subscriptions are state in fleetd's store": fleetd only asks the DO for a count (`push_subs` frame). Revisit with item 8. This overrides §6's "VAPID via web-push in fleetd".
