@@ -12,11 +12,11 @@ Human section checked: 2026-11-05 23:30 -06:00
 - **Needs you now:** a Google OAuth client (item 2, steps below). Later: the NOPASSWD sudo rule for the watchdog (item 7).
 - **Decided:** settings live as proposed (below); deploys use pinned wrangler, already logged in; the heartbeat is stored in the uplink's Durable Object, beats every 5 minutes and alerts after 15.
 - **Status 2026-11-06 02:06:** items 1–7 are live and tested: the connector on web and Android, Web Push, the first task, the watchdog's dead-man's switch, and the way in through `claude rc`. A new session takes items 8–11.
-- **Open, yours (item 11):**
-  - how an artifact reaches fleetd (DESIGN §10);
-  - what to do about the connector's tools showing up in Claude Code beside the mod's `fleet_*` tools;
-  - whether `fleet_unseen` should stop marking items seen when it reads them, as DESIGN §10 says (raised 2026-11-05, unanswered; it predates step 5);
-  - whether ruling S1 stands (the Worker is the only push sender and holds the subscriptions, against "subscriptions in fleetd's store").
+- **Item 11 rulings (owner, 2026-11-06):**
+  - Artifacts: fleetd never reads one. The chat that has it materializes it: a Claude Code chat reads it with its Artifact tool and sends the file in the parcel; a claude.ai chat uses `fleet_upload_link` (item 10). A bare artifact URL is stored as a link only.
+  - Connector tools in Claude Code: the client mod's allowlist guard denies `mcp__claude_ai_fleet__*` while the mod is attached, with a reason naming the matching `fleet_*` tool.
+  - `fleet_unseen`: follow DESIGN §10. Reading leaves the seen state alone everywhere; the terminal mod gets `fleet_mark_seen` too.
+  - S1 stands (owner, 2026-11-06): the Worker is the only push sender and its Durable Object holds the subscriptions; DESIGN §8/§9 are amended to match.
 
 ### The items
 
