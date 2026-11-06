@@ -450,6 +450,17 @@ describe('external:ci with the rollup refused (a fine-grained token on a private
     }
   });
 
+  it('review: a REST read that fails keeps the answer pending even when every job read passed', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    forge(fx, SAM_KEY, [{ name: 'test', bucket: 'pass' }], { private: true, fail: { api: { code: 1, stderr: 'HTTP 502' } } });
+    const t = qa(fx, SAM_KEY, { ...prRun, url: 'https://github.com/sam/notes/pull/1' }, 'owner');
+    const r = rig(fx);
+    r.ext.pollExternal(t);
+    await tick(fx);
+    assert.equal(await until(() => r.events.length > 0, 1_000), false, 'no success with a source unread');
+    r.ext.stop();
+  });
+
   it('a pending job waits', async () => {
     const fx = fixture(s, { keys: KEYS });
     forge(fx, PR_KEY, [{ name: 'test', bucket: 'pending' }], { private: true });
@@ -470,6 +481,9 @@ describe('statusItems and jobItems: REST in the rollup\'s shapes', () => {
       [{ __typename: 'CheckRun', name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS' }]);
     assert.deepEqual(jobItems({ name: '.NET Core CI', status: 'completed', conclusion: 'action_required' }, { jobs: [] }),
       [{ __typename: 'CheckRun', name: '.NET Core CI', status: 'COMPLETED', conclusion: 'ACTION_REQUIRED' }]);
-    assert.equal(rollupStatus(jobItems({ name: 'w', conclusion: 'action_required' }, { jobs: [] })).status, 'pending');
+    assert.equal(rollupStatus(jobItems({ name: 'w', status: 'completed', conclusion: 'action_required' }, { jobs: [] })).status, 'pending');
+    // review: a run with no jobs counts as itself
+    assert.equal(rollupStatus(jobItems({ name: 'w', status: 'completed', conclusion: 'startup_failure' }, { jobs: [] })).status, 'failure');
+    assert.equal(rollupStatus(jobItems({ name: 'w', status: 'queued', conclusion: null }, undefined)).status, 'pending');
   });
 });

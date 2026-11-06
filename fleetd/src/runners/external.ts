@@ -98,8 +98,9 @@ export function statusItems(combined: unknown): unknown[] {
   }) : [];
 }
 
-/** A run's Actions jobs as CheckRuns (REST: lowercase status and conclusion). A run with no jobs that ended
- * action_required (a fork's run waiting for approval) is one pending item named by its workflow. */
+/** A run's Actions jobs as CheckRuns (REST: lowercase status and conclusion). A run with no jobs (a fork's run
+ * waiting for approval, a broken workflow file, a run not started yet) is one item of its own, named by its workflow,
+ * so it fails or waits as the run does (review: never dropped). */
 export function jobItems(run: unknown, jobs: unknown): unknown[] {
   const js = (jobs as { jobs?: unknown } | null)?.jobs;
   const up = (v: unknown): string => (typeof v === 'string' ? v.toUpperCase() : '');
@@ -110,7 +111,7 @@ export function jobItems(run: unknown, jobs: unknown): unknown[] {
     });
   }
   const r = (run ?? {}) as { name?: unknown; status?: unknown; conclusion?: unknown };
-  return r.conclusion === 'action_required' ? [{ __typename: 'CheckRun', name: r.name, status: 'COMPLETED', conclusion: 'ACTION_REQUIRED' }] : [];
+  return [{ __typename: 'CheckRun', name: r.name, status: up(r.status), conclusion: up(r.conclusion) }];
 }
 
 /** What a rollup answers, and when it answers nothing yet, why (for the no-final-answer issue). */
@@ -278,12 +279,17 @@ export class ExternalChecks implements ExternalPort {
     // Only a refused rollup is replaced by the REST reads (measured case); a readable rollup is trusted as before, and
     // one that lacks a check only waits (the window issue says why), never answers success.
     const sha = typeof view.headRefOid === 'string' ? view.headRefOid : p.run.head;
+    // The sha goes into a request path: only a full hex object id (review).
     const rest = !refused ? { items: [], failed: [] }
-      : sha === undefined ? { items: [], failed: ['the PR reports no head commit'] } : await this.#restChecks(p, repo, sha, token);
+      : sha === undefined || !/^[0-9a-f]{40}$/.test(sha) ? { items: [], failed: ['the PR reports no head commit sha'] }
+        : await this.#restChecks(p, repo, sha, token);
     if (this.#polls.get(p.task) !== p) return;   // stopped or dropped while gh ran
     const items = refused ? rest.items : view.statusCheckRollup;
-    const a = rollupStatus(items, project.merge?.ci_checks);
-    if (a.status === 'pending' && rest.failed.length > 0) a.why = [a.why, `reading ${rest.failed.join('; ')}`].filter(Boolean).join('; ');
+    let a = rollupStatus(items, project.merge?.ci_checks);
+    // A source that could not be read may hold a failing check: never a success then (review); a failure stands.
+    if (rest.failed.length > 0 && a.status !== 'failure') {
+      a = { status: 'pending', why: [a.why, `reading ${rest.failed.join('; ')}`].filter(Boolean).join('; ') };
+    }
     if (a.status === 'pending') {
       this.#window(p, t, key, sel, a.why ?? 'no final answer');
       return;
@@ -308,7 +314,15 @@ export class ExternalChecks implements ExternalPort {
     };
     items.push(...statusItems(await api(`repos/${repo}/commits/${sha}/status?per_page=100`, 'the commit statuses')));
     const runs = (await api(`repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`, 'the Actions runs') as { workflow_runs?: unknown } | undefined)?.workflow_runs;
-    for (const run of Array.isArray(runs) ? runs.slice(0, RUNS_MAX) : []) {
+    // The newest run per workflow (the API lists newest first): an older run of a re-triggered workflow does not count.
+    const workflows = new Set<unknown>();
+    const latest = (Array.isArray(runs) ? runs : []).filter((run) => {
+      const w = (run as { workflow_id?: unknown } | null)?.workflow_id ?? (run as { id?: unknown } | null)?.id;
+      if (workflows.has(w)) return false;
+      workflows.add(w);
+      return true;
+    });
+    for (const run of latest.slice(0, RUNS_MAX)) {
       const id = (run as { id?: unknown } | null)?.id;
       if (!Number.isSafeInteger(id)) continue;
       items.push(...jobItems(run, await api(`repos/${repo}/actions/runs/${id as number}/jobs?per_page=100`, `the jobs of run ${id as number}`)));
