@@ -84,6 +84,8 @@ export async function appFetch(req: Request, env: Env): Promise<Response | null>
     const sub = parseSub(await req.json().catch(() => null));
     if (!sub) return new Response('not a push subscription', { status: 400 });
     await env.UPLINK.get(env.UPLINK.idFromName('fleet')).subscribe(who.google_sub, sub);
+    // The subject is what fleetd's account config (google_sub) and OWNER_GOOGLE_SUB need; read it from `wrangler tail`.
+    console.log(JSON.stringify({ subscribed: who.google_sub, endpointHost: new URL(sub.endpoint).host }));
     return new Response(null, { status: 204 });
   }
   if (req.method !== 'GET') return new Response('method not allowed', { status: 405 });
