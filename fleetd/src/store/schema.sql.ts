@@ -519,3 +519,9 @@ CREATE TABLE issue_seen (
 );
 ALTER TABLE issues ADD COLUMN nonce TEXT;
 `;
+
+// SCHEMA_V10 (STEP-5-PLAN owner todo, 2026-11-06): attempts.error, the text of what failed an attempt fleetd itself
+// failed (a launch that threw), so fleet_result can show it instead of only the journal.
+export const SCHEMA_V10: string = `
+ALTER TABLE attempts ADD COLUMN error TEXT;
+`;

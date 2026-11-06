@@ -69,6 +69,16 @@ export function makeDispatcher(deps: DispatchDeps): (raw: unknown) => Promise<Re
     const ctx: HandlerCtx = { peer: { pid: 0, uid: -1, gid: -1 }, attachment: uplinkAttachment(account, deps.now()), actingAccount: account };
     let picked: { project: string; base_ref: string; base_commit: string | null } | undefined;
     let args = body;
+    if (channel === 'connector' && call === 'create_task' && typeof body.project === 'string' && deps.project !== undefined) {
+      // A short name from a phone (owner, 2026-11-06): the account's one key that is it or ends in /<it>, any case.
+      const want = body.project.toLowerCase().replace(/^\/+|\/+$/g, '');
+      const keys = deps.project.keys(account);
+      if (!keys.includes(body.project) && want !== '') {
+        const hits = keys.filter((k) => k.toLowerCase() === want || k.toLowerCase().endsWith(`/${want}`));
+        if (hits.length > 1) return fail(id, 'bad_request', `${body.project} matches several projects; name one of: ${hits.join(', ')}`);
+        if (hits.length === 1) args = { ...body, project: hits[0]! };
+      }
+    }
     if (channel === 'connector' && call === 'create_task' && body.project === undefined && deps.project !== undefined) {
       const key = await deps.project.infer(account, body.input);
       if (key === undefined) {

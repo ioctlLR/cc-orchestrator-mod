@@ -30,7 +30,7 @@ export const TOOLS: readonly Tool[] = [
   {
     name: 'fleet_assign', call: 'create_task',
     description: 'Assigns work to the fleet. Name a template (for example `spec` with the requirements as input, or `software` with a card) or, instead, a `task`: one agent type that does the work alone. '
-      + '`input` carries the goal and what done looks like (text or an object). `project` names the repo; leave it out to let the fleet infer it from the request, and it asks when unsure. '
+      + '`input` carries the goal and what done looks like (text or an object). `project` names the repo, by its full key or just its last part when only one project ends in it; leave it out to let the fleet infer it from the request, and it asks when unsure. '
       + '`deps`, `priority`, `judge`, `max_attempts`, `rounds` and `active_ms` are optional. Returns the root task id, which fleet_status, fleet_result, fleet_cancel and fleet_retry take.',
     inputSchema: {
       type: 'object',

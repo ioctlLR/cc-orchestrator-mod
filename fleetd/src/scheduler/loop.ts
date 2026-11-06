@@ -743,6 +743,9 @@ export class Scheduler {
       log(outage ? 'warn' : 'error', outage ? 'scheduler: the launch met an outage; no attempt used' : 'scheduler: the launch failed; the attempt fails (harness)',
         { task: id, attempt: attemptId, err: errText(err) });
       await this.#deliver(outage ? { kind: 'outage', task: id } : { kind: 'attempt-failed', task: id, failure: 'harness' }, 'ending a failed launch');
+      if (!outage) {
+        try { store.attempts.setError(attemptId, errText(err)); } catch (e) { log('warn', 'scheduler: recording a launch error failed', { attempt: attemptId, err: errText(e) }); }
+      }
       return;
     }
     const tr: Tracked = {

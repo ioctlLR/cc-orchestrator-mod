@@ -250,6 +250,16 @@ describe('result (result.ts)', () => {
     for (const c of calls) assert.equal(Object.hasOwn(c, 'result'), false);
   });
 
+  it("data.attempts shows each attempt's ending, with the error fleetd recorded (owner todo 2026-11-06)", async () => {
+    const { h } = await start(f);
+    const t = node(h.store, pipeline(h.store));
+    const at = h.store.attempts.start({ task: t, endpoint: 'anthropic', model: 'fable', account: 'owner', agent_type_def: {}, template_def: {} });
+    h.store.attempts.end(at, { state: 'failed', failure: 'harness' });
+    h.store.attempts.setError(at, `spawn claude ENOENT ${CANARY}`);
+    const d = ok(await h.callAs(await ownerChat(h), 'result', { task: t }));
+    assert.deepEqual(d.data.attempts, [{ n: 1, state: 'failed', outcome: null, failure: 'harness', error_class: null, error: `spawn claude ENOENT ${CANARY}` }]);
+  });
+
   it('data.tool_calls carries each call\'s rule, null when it has none (10a)', async () => {
     const { h } = await start(f);
     const t = node(h.store, pipeline(h.store));
@@ -281,7 +291,7 @@ describe('result (result.ts)', () => {
     const t = node(h.store, pipeline(h.store));
     const d = ok(await h.callAs(await ownerChat(h), 'result', { task: t }));
     assert.equal(d.outcome, null);
-    assert.deepEqual(d.data, { summary: null, handoff: null, state_reason: null, history: h.store.tasks.events(t), tool_calls: [], artifacts: [] });
+    assert.deepEqual(d.data, { summary: null, handoff: null, state_reason: null, history: h.store.tasks.events(t), tool_calls: [], artifacts: [], attempts: [] });
   });
 
   it('a pipeline root also lists its nodes by seq, exactly { id, node, state } each, with no agent text', async () => {

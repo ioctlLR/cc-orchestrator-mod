@@ -2,8 +2,8 @@
 
 ## For humans
 
-What changed: 2026-11-06 07:20 -06:00. Item 10 built on your rulings (not deployed); items 8, 9 and 11 deployed by you; two owner todos added to your checklist. 2026-11-06 02:34 -06:00: items 8, 9 and 11 built, reviewed and committed; item 10 blocked on R2. 2026-11-05 23:30 -06:00: first version.
-Human section checked: 2026-11-06 07:20 -06:00
+What changed: 2026-11-06 07:35 -06:00. The two owner todos are built (short project names, launch errors in `fleet_result`); the R2 bucket and its expiry rules exist. 07:20: item 10 built on your rulings (not deployed); items 8, 9 and 11 deployed by you. 2026-11-06 02:34 -06:00: items 8, 9 and 11 built, reviewed and committed; item 10 blocked on R2. 2026-11-05 23:30 -06:00: first version.
+Human section checked: 2026-11-06 07:35 -06:00
 
 **Read this first**
 
@@ -31,13 +31,13 @@ Human section checked: 2026-11-06 07:20 -06:00
 2. "Talk to Claude about this" prefills a chat in the Claude Android app.
 3. An ask's Approve button works, from the notification and from the item page.
 4. After deploying item 10: in a claude.ai chat, ask for an upload link, upload a file from the phone, and see the parcel arrive (`fleet_parcel_list`). Then ask for a download link for that file and download it. Opening a link only shows a page; the upload or the Download button uses it up.
-5. Owner todo, not built: `fleet_assign` wants the full project key (`local/afward/…`). See how much it gets in the way when typing on the phone.
-6. Owner todo, not built: `fleet_result` doesn't show why a failed attempt failed (the error is only in fleetd's log). Note whether you need it while away.
+5. In a claude.ai chat, assign with a short project name (`fleet-s5` for `local/afward/fleet-s5`). It works when exactly one of your projects ends in that name; with several it asks which.
+6. `fleet_result` on a task whose launch failed shows the error under `attempts`. Only launch failures recorded after this deploy carry it.
 
 ### Deploying item 10
 
-1. Create the bucket and its two expiry rules, once: in `worker/`, `npx wrangler r2 bucket create fleet-files`, then `npx wrangler r2 bucket lifecycle add fleet-files up-7d up/ --expire-days 7 -y` and `npx wrangler r2 bucket lifecycle add fleet-files dl-1d dl/ --expire-days 1 -y`.
-2. `fleetd/bin/fleet deploy` (asks for your sudo password), then `sudo systemctl --user -M fleet@ restart fleetd.service`. No store migration this time.
+1. Done 2026-11-06 07:27: the bucket `fleet-files` with rules `up-7d` (up/, 7 days) and `dl-1d` (dl/, 1 day).
+2. `fleetd/bin/fleet deploy` (asks for your sudo password), then `sudo systemctl --user -M fleet@ restart fleetd.service`. This store migration (10, `attempts.error`) can't be undone, so an older release refuses the new store.
 3. `worker/deploy.sh` (no `--secrets`).
 4. Reconnect the claude.ai connector, or start a new chat, so it lists the two new tools.
 
@@ -114,8 +114,8 @@ If you deploy only the Worker, the inbox shows an error until fleetd is updated.
 - `fleet project remove <key>` (owner, 2026-11-06 00:46, not urgent). It is the inverse of `fleet project add` (`project_add`, 2a): it refuses while the project has live pipelines, and decides what happens to fleet's clone and `projects/<key>/` (archive, not delete, by default).
 
 - `fleet project add` writes a starter `merge.json` (owner, 2026-11-06 01:18; G161 asked this). It sets `target` to the repo's default branch, has no CI checks, and prints what it wrote. Ruled (owner, 2026-11-06 01:29): `land` is a PR when the repo has a GitHub remote, and a fast-forward otherwise.
-- Accept a short project name in `fleet_assign` when exactly one project matches (proposed 2026-11-06; a phone chat won't type `local/afward/…`).
-- `fleet_result` doesn't show a failed attempt's error (the launch error was only in the journal, 2026-11-06).
+- Built 2026-11-06 07:35: a short project name in `fleet_assign` on the connector (`dispatch.ts`: the account's one key equal to it or ending in `/<it>`, any case; several → bad_request naming them; none → passed on unchanged, so create_task refuses it as before). The terminal is unchanged, since it has a working directory.
+- Built 2026-11-06 07:35: `fleet_result`'s `data.attempts` lists each attempt's state, outcome, failure, error_class and `error`. `error` (migration 10) is set by the scheduler when a launch throws and is not an outage; other failures still have no text of their own.
 
 ### Rulings made while building
 
@@ -143,4 +143,4 @@ If you deploy only the Worker, the inbox shows an error until fleetd is updated.
 - **fleetd** (`fleetd/src/uplink/files.ts`): `upload_link` and `download_link` are on the connector allowlist, `upload_done` on the web one. File bytes never ride the uplink (frames over 1 MiB are dropped, calls time out at 25 s). `download_link` PUTs to `/files/<key>` and answers after at most 15 s with `ready`. The pull runs on `upload_done` and on each uplink connect, one at a time. Each upload becomes a parcel from the uploader (its `google_sub`) to the link's `to`, written by `writeParcel` (split out of `parcel_send`), then is deleted. The 100 MB cap is the uploads' own; `policy.parcel_caps` (50 MB a file by default) still governs `parcel_send`. A self-parcel's arrival issue reads "Your upload arrived".
 - **Shortcuts:** a failed R2 put still spends the upload link; a failed delete after the pull makes a second parcel on the next pull; an upload whose uploader or recipient is unknown is skipped and left for the 7-day rule. Each is noted in the code.
 - **Not reachable from claude.ai yet:** `parcel_import` is not on the connector allowlist, so an uploaded parcel is imported from a terminal chat.
-- **Tests at item 10's commit:** fleetd 6067/0 (4 skipped), integration 56/0, Worker 31/0; the mod is unchanged.
+- **Tests at the todos' commit:** fleetd 6069/0 (4 skipped), integration 56/0, Worker 31/0; the mod is unchanged.

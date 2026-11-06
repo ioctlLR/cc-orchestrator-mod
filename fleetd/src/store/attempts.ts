@@ -16,6 +16,8 @@ export interface AttemptRow {
   id: number; task: TaskId; n: number; state: AttemptState; endpoint: string; model: string; account: AccountName;
   agent_type_def: unknown; template_def: unknown; outcome: Outcome | null; ended_by: string | null;
   error_class: string | null; failure: unknown; handoff: unknown; nudges: number; policy_violations: unknown;
+  /** What failed it, when fleetd did (a launch that threw); null otherwise. */
+  error: string | null;
   active_ms: number | null; started_at: number; ended_at: number | null;
 }
 
@@ -68,6 +70,7 @@ function toAttempt(r: Raw): AttemptRow {
     handoff: fromJson(r.handoff),
     nudges: Number(r.nudges ?? 0),
     policy_violations: fromJson(r.policy_violations),
+    error: orNull(r.error),
     active_ms: orNull(r.active_ms),
     started_at: r.started_at as number,
     ended_at: orNull(r.ended_at),
@@ -147,6 +150,11 @@ export class AttemptRepo {
    * Record the result, ended_at = now. Throws unless the attempt is running (it ends once). active_ms, unless given,
    * is the attempt's active time from its ledger rows (7c A5, G325; #activeAtEnd), whatever path ends the row.
    */
+  /** Records what failed an attempt (capped at 4 KiB of text); fleet_result shows it. */
+  setError(id: number, error: string): void {
+    this.store.db.prepare('UPDATE attempts SET error = ? WHERE id = ?').run(error.slice(0, 4096), id);
+  }
+
   end(id: number, r: AttemptEnd): void {
     this.store.tx(() => {
       const cur = row(this.store.db, 'SELECT state FROM attempts WHERE id = ?', id);

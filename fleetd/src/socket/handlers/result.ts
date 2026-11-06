@@ -57,6 +57,8 @@ export interface ResultRes {
   data: {
     summary: unknown; handoff: unknown; state_reason: string | null; history: TaskEvent[];
     tool_calls: ToolCallOut[]; artifacts: Omit<ArtifactRow, 'id' | 'task'>[]; artifact?: ArtifactOut;
+    /** Every attempt's ending, oldest first; `error` is what failed it when fleetd did (a launch that threw). */
+    attempts: { n: number; state: string; outcome: string | null; failure: unknown; error_class: string | null; error: string | null }[];
   };
 }
 
@@ -80,6 +82,7 @@ export function resultCall(deps: ResultDeps): CallSpec<Req, ResultRes> {
         state_reason: task.state_reason,
         history: deps.store.tasks.events(task.id),
         tool_calls: latestToolCalls(deps.store, attempts),
+        attempts: attempts.map((a) => ({ n: a.n, state: a.state, outcome: a.outcome, failure: a.failure, error_class: a.error_class, error: a.error })),
         artifacts: deps.store.artifacts.forTask(task.id).map((a) => ({
           name: a.name, kind: a.kind, bytes: a.bytes, path: a.path, sha256: a.sha256, created_at: a.created_at,
         })),

@@ -105,6 +105,18 @@ describe('C2 project inference', () => {
     });
   }
 
+  it('a short project name is the one key that ends in it, any case; no match is passed on unchanged', async () => {
+    const h = await harness();
+    const { pi, calls } = inference(h, []);
+    const send = makeDispatcher({ config: h.deps.config, server: h.server, own: [], now: () => 0, project: pi });
+    assert.equal(((await send(frame('create_task', { ...assign, project: 'scratch' }))) as any).ok, true);
+    assert.equal(((await send(frame('create_task', { ...assign, project: 'Scratch-Two' }))) as any).ok, true);
+    assert.deepEqual(h.engine.assigned.map((a: any) => a.project), ['local/afward/scratch', 'local/afward/scratch-two']);
+    const r = await send(frame('create_task', { ...assign, project: 'cratch' })) as any;
+    assert.equal(r.ok, false, 'a partial segment is not a match');
+    assert.equal(calls.length, 0);
+  });
+
   it('a project given explicitly skips inference', async () => {
     const h = await harness();
     const { pi, calls } = inference(h, []);

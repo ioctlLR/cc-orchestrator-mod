@@ -279,6 +279,7 @@ describe('B2: a launch rejected for its token', () => {
     const fg = direct(r, 'fact-gatherer');
     await tick(r);
     assert.equal(task(r, fg).failed_attempts, 1);
+    assert.match(r.store.attempts.byTask(fg)[0]!.error ?? '', /could not be built/, 'the launch error is kept for fleet_result');
   });
 });
 
