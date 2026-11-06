@@ -376,7 +376,7 @@ describe('N10–N11 the launch checks (G432)', () => {
     tokenSweep(r);
   });
 
-  it('N11b: a tool_result with no tool_use_id trips the same guard (owner, 2026-11-06)', async () => {
+  it('N11b: a tool_result with no tool_use_id trips the same guard (owner, 2026-11-05)', async () => {
     r = rig();
     const noId = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'x' }] },
       parent_tool_use_id: null, session_id: 'fake', uuid: 'u-noid' });

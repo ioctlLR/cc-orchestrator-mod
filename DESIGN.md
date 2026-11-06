@@ -565,7 +565,7 @@ Both people mostly use the Chat side of claude.ai (web and Android). A connector
 - **Injection.** A Chat has all of the person's connectors, not just the fleet's, so fleet content can steer the person's other tools, and email in the same chat can steer the fleet. Ruled proportionate: no confirmations on tools that change things, since the extra tap is not seamless. Two mitigations cost no taps: fleetd wraps any quoted worker or repo text in tool results as marked data, and Duet, if it ever gets the connector, gets a token that can only read.
 - **Accepted.** Cloudflare sees everything in plain text, since TLS ends there; claude.ai's limits leave no way around it. Parcels are deleted from R2 once fleetd pulls them, and the Durable Object holds nothing but the socket and pending call ids. PC notifications need Chrome or Edge running; both people are nearly always on Code, web or mobile. fleetd, not the Worker, enforces the separation between the two accounts, by OAuth subject. While fleetd is offline the Worker refuses approvals and changes rather than queueing them.
 - **Configurable, with defaults** in `policy.json` (§12): the inbox item expiry, the scopes a notification button may grant, link lifetimes.
-- **Nice to have:** reusing one chat per issue, only if the connector receives a conversation id cheaply (a request header, say): fleetd records it against the issue, and later news deep-links to `claude.ai/chat/<id>`. Nothing beyond that.
+- **Dropped (SPIKE §17, 2026-11-05):** reusing one chat per issue. The connector's requests carry no conversation id, so every tap opens a new chat.
 
 ## 10. Mod tools
 
@@ -827,10 +827,11 @@ Anthropic agents, at the start of §16 step 2 (the A- spike list):
 
 The web app and the connector (D-P8, for §16 step 5):
 
-- Spikes: tapping a Web Push notification with a `claude.ai` URL opens the Claude Android app; a conversation id in the connector's request headers (§9 Nice to have); an artifact read from fleetd's agent line (`--setting-sources ""`, a `setup-token` token, `--strict-mcp-config`), which may strip the Artifact tool (§10); Chat's code-execution sandbox `curl`ing a file to an upload link (needs claude.ai's egress settings to allow the Worker's domain; seamless if it works, not required).
+- Spikes: tapping a Web Push notification with a `claude.ai` URL opens the Claude Android app; an artifact read from fleetd's agent line (`--setting-sources ""`, a `setup-token` token, `--strict-mcp-config`), which may strip the Artifact tool (§10); Chat's code-execution sandbox `curl`ing a file to an upload link (needs claude.ai's egress settings to allow the Worker's domain; seamless if it works, not required).
 - The Chat model honours the `fleetMessage` wrapper and the framing in tool results, and treats quoted worker text as data (carried over from N-S9).
-- Answered 2026-11-06 from Cloudflare's docs: the Workers Free plan allows Durable Objects, SQLite-backed only. Its daily limits are 100k rows written, 5M rows read and 13,000 GB-s of running time. The KV storage backend and KV's 1,000 writes a day are out of the design. The uplink's Durable Object must use the WebSocket Hibernation API, since a socket held open all day without it uses about 11,000 GB-s. Owner's ruling the same day: the watchdog's heartbeat is stored in that Durable Object's SQLite storage, with a beat every 5 minutes and an alert after 15 minutes without one.
-- Research: claude.ai's OAuth client registering itself with `workers-oauth-provider`; whether rebuilt Projects keep their chats out of Recents.
+- Answered 2026-11-05 23:00 -06:00 from Cloudflare's docs: the Workers Free plan allows Durable Objects, SQLite-backed only. Its daily limits are 100k rows written, 5M rows read and 13,000 GB-s of running time. The KV storage backend and KV's 1,000 writes a day are out of the design. The uplink's Durable Object must use the WebSocket Hibernation API, since a socket held open all day without it uses about 11,000 GB-s. Owner's ruling the same evening: the watchdog's heartbeat is stored in that Durable Object's SQLite storage, with a beat every 5 minutes and an alert after 15 minutes without one.
+- Answered 2026-11-05 (SPIKE §17): claude.ai's connector signs in to `workers-oauth-provider` 1.2.4 with a client metadata document (`https://claude.ai/oauth/mcp-oauth-client-metadata`) and works on the web and Android. It also syncs into Claude Code sessions as `mcp__claude_ai_<name>__*`. Open for the owner: how that sits beside the client mod's `fleet_*` tools.
+- Research: whether rebuilt Projects keep their chats out of Recents.
 
 Elsewhere:
 

@@ -403,7 +403,7 @@ describe('haiku: the protocol (H4)', () => {
     tokenSweep(ww.r);
   });
 
-  it("a tool_result with no tool_use_id trips G432's guard → 'config', down config (owner, 2026-11-06)", async () => {
+  it("a tool_result with no tool_use_id trips G432's guard → 'config', down config (owner, 2026-11-05)", async () => {
     const ww = world();
     const noId = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'x' }] },
       parent_tool_use_id: null, session_id: 'fake', uuid: 'u-noid' });

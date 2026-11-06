@@ -677,7 +677,7 @@ export class ClaudeBackend implements AgentBackend {
   /** A tool_result: the lost-hook guard (G432), the row's result, the tool span (G446), recordResult, the outcome (G435). */
   #toolResult(run: Run, e: Extract<WorkerEvent, { type: 'result' }>): void {
     const id = e.callId;
-    // An empty id (no tool_use_id) binds to no hooked call, so it trips the guard too (owner, 2026-11-06).
+    // An empty id (no tool_use_id) binds to no hooked call, so it trips the guard too (owner, 2026-11-05).
     if (!run.hooked.has(id)) {
       if (!run.refused.has(id)) {
         this.#configFault(run, 'a tool_result arrived with no hook_callback seen for its call', { callId: id, tool: e.tool, isError: e.isError });

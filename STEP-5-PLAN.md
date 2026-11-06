@@ -1,0 +1,93 @@
+# Step 5 plan: the Worker, the connector, Web Push and the watchdog
+
+## For humans
+
+What changed: 2026-11-05 23:30 -06:00. First version, from the owner's priorities after spikes A and B (SPIKE.md §17).
+Human section checked: 2026-11-05 23:30 -06:00
+
+**Read this first**
+
+- **Goal:** chat with the fleet from claude.ai (web and Android) before Saturday 2026-11-07 morning, with a watchdog for the remote week. The second person's side and step 6 come after the week.
+- **Order (owner, 2026-11-05 23:25):** items 1–5 are the MVP; item 6 (Web Push) is required because this is a trial-by-fire deployment; item 7 (the watchdog) was ruled part of step 5 on 2026-11-05; items 8–11 are good to have; item 12 can wait until after the week; items 13–14 come after the week.
+- **Needs you now:** a Google OAuth client (item 2, steps below). Later: the NOPASSWD sudo rule for the watchdog (item 7).
+- **Decided:** settings live as proposed (below); deploys use pinned wrangler, already logged in; the heartbeat is stored in the uplink's Durable Object, beats every 5 minutes and alerts after 15.
+- **Open, yours (item 11):** how an artifact reaches fleetd (DESIGN §10); what to do about the connector's tools showing up in Claude Code beside the mod's `fleet_*` tools.
+
+### The items
+
+| # | Item | Priority |
+|---|---|---|
+| 1 | Records: SPIKE §17, DESIGN §15, this plan | MVP (done) |
+| 2 | Worker skeleton: `worker/` workspace, claude.ai sign-in (CIMD), Google sign-in, two-address allowlist | MVP |
+| 3 | Uplink: Durable Object (hibernating WebSocket), fleetd's outbound client, "fleet offline" | MVP |
+| 4 | fleetd's per-channel allowlist, the account from the Google subject | MVP |
+| 5 | Connector tools over the uplink: the terminal set plus `fleet_issue` and `fleet_mark_seen` | MVP |
+| 6 | Web Push: VAPID keys, a subscribe page, subscriptions in fleetd's store, a push per issue | required |
+| 7 | Watchdog: host unit, restarts, logs, `claude rc` launch, alerts, heartbeat | required |
+| 8 | Web-app inbox: items, seen-acks, answers, approval buttons, merge report | good to have |
+| 9 | "Talk to Claude about this" link with a nonce (spike first) | good to have |
+| 10 | Uploads and downloads through R2 | good to have |
+| 11 | Your two rulings (above) | good to have |
+| 12 | `policy.json` settings for links and items | after the week |
+| 13 | The second person end to end | after the week |
+| 14 | Step 6: band, pane, `/fleet` commands | after the week |
+
+### What you set up for item 2: the Google OAuth client
+
+1. In Google Cloud Console, under APIs & Services → Credentials, create an OAuth client ID of type **Web application**.
+2. Authorized redirect URI: `https://cc-orchestrator.example.com/google/callback`.
+3. If Google asks for a consent screen, choose External, in Testing, with your two addresses as test users.
+4. Save the client ID and secret, one per line, to `~/.config/fleet/google-oauth` (mode 600). I put them into the Worker as secrets and never print them.
+
+### Where settings live (owner, 2026-11-05)
+
+- **fleetd side:** `~/.config/fleet/worker.json` holds the Worker's URL. The uplink key, the VAPID private key and the watchdog key are secret files beside the account tokens. Push subscriptions are kept in fleetd's store.
+- **Worker side:** wrangler secrets. The two-address Google allowlist is a Worker variable, because the Worker does the sign-in.
+
+<!-- agents: read the whole file. Humans can stop here. -->
+
+## Agent detail
+
+### 2. The Worker skeleton
+
+- `worker/` becomes a root npm workspace, `fleet` on workers.dev (`https://cc-orchestrator.example.com`), built on spike B's code (scratchpad `spike-b/src/index.ts`). Pinned versions: wrangler 4.158.0, `@cloudflare/workers-oauth-provider` 1.2.4. Compatibility flags: `nodejs_compat` and `global_fetch_strictly_public`, which CIMD needs.
+- One `OAuthProvider`, `apiRoute` `/mcp`. CIMD on and DCR off: claude.ai used CIMD (SPIKE §17), and DCR is deprecated in MCP 2026-07-28. Turn DCR back on only if a client needs it.
+- `/authorize` sends the person through Google (`docs/upstream-sign-in.md` in the library), checks that the verified email is on the allowlist variable, then shows the consent page. `props = { google_sub, email }`. The account mapping lives in fleetd (item 4), not in the Worker.
+- The web app's own session (items 6 and 8) uses the same Google sign-in and a signed, HttpOnly, SameSite=Lax cookie. It has no tokens of its own.
+- KV (`OAUTH_KV`) holds only the library's grants and tokens, a few writes per sign-in or refresh. The free plan allows 1,000 writes a day, which is ample.
+- The MCP endpoint keeps spike B's shape: one JSON response per POST, no SSE. It answers `server/discover` with -32601 (seen in the spike, harmless) and `ping` with `{}`.
+
+### 3. The uplink
+
+- A Durable Object `Uplink` (SQLite-backed, the free plan's only kind) with a single instance, `idFromName('fleet')`. fleetd dials `wss://…/uplink` with `Authorization: Bearer <uplink key>`. The Worker compares it in constant time with the `UPLINK_KEY` secret. The DO accepts with `ctx.acceptWebSocket` (Hibernation; without it the socket costs about 11,000 GB-s a day against the 13,000 allowed).
+- Frames are JSON: `{ id, channel: 'connector'|'web', google_sub, call, body }` going down, and `{ id, ok, data | error }` coming up. The DO keeps pending ids in memory with a 25 s timeout, under the Worker's limits. With no socket, it answers `fleet offline` at once (DESIGN §9).
+- On the fleetd side, `fleetd/src/uplink/client.ts` uses Node 22's global `WebSocket` and reconnects with backoff (1 s doubling to 60 s, with jitter). It sends an application ping every 30 s, since hibernation keeps idle sockets. With no `worker.json`, the uplink is off.
+
+### 4. The per-channel allowlist
+
+- `fleetd/src/uplink/dispatch.ts` reuses server.ts's route table from step 6 onward. The ctx carries an in-memory attachment `{ account, project: null }`, never stored. Handlers read only `.account` and `.project` from the attachment (common.ts `attachmentAccount`, create-task.ts, parcel-import.ts), so no handler changes.
+- The account comes from `google_sub` through a mapping in account config (`accounts/<a>.toml` key `google_sub`, the fold-in's name, DESIGN §15 D-P8). An unknown subject is refused.
+- Allowlists follow DESIGN §11 channel 4. Never on any uplink channel: `token`, `gc`, `pause`, `resume`, `stop`, `project_add`, `attach`, `detach`, `poll_wakes`. **connector:** `create_task`, `status`, `result`, `answer`, `cancel`, `retry`, `unseen`, `parcel_list`, `parcel_read`, plus item 5's `issue` and `mark_seen`. **web:** `approve`, `deny`, `answer`, `mark_seen`, `issue`, `issues`, `push_subscribe`. `approve` and `deny` are web-only and act for the subject's account (ctx.actingAccount).
+
+### 5. Connector tools
+
+- Tool names and descriptions follow DESIGN §10 (`fleet_assign`, `fleet_status`, `fleet_result`, `fleet_answer`, `fleet_cancel`, `fleet_retry`, `fleet_unseen`, `fleet_parcel_list`, `fleet_parcel_read`, `fleet_issue`, `fleet_mark_seen`). Worker and repo text in results is wrapped as data. Reuse the mod's `neutralize`/`DATA_OPEN` from mod/hooks/client, or move them to a shared place.
+- `fleet_assign` with no `project`: the Haiku project choice (DESIGN §9, §10), asking the person when there is no clear answer. The reply names the commit the pipeline starts from.
+- `fleet_issue(id)` returns the issue's history. Its nonce check waits for item 9.
+
+### 6. Web Push
+
+- VAPID via `web-push` (npm), pinned, in fleetd. Subscriptions go in a new store table (migration) keyed by account. The service worker and subscribe page are served by the Worker, after Google sign-in.
+- fleetd pushes on each new or updated issue, with the issue's title and a link to the web app (item 8 builds the page; before it, a plain read-only item view). The push `tag` is the issue id (DESIGN §9). A 404 or 410 from the push service drops the subscription.
+
+### 7. The watchdog
+
+- It runs as the owner's own user unit, outside the fleet, with the owner's full login environment, so `claude rc` sees mod tools (SPIKE §17 A). It checks fleetd's socket (`status`), the router (`/status`) and the `claude rc` process.
+- It restarts fleetd with `sudo systemctl --user -M fleet@ restart fleetd` (needs the NOPASSWD rule, limited to that form), the router with `systemctl --user restart llama-router`, and `claude rc` itself. Backoff: 3 restarts in 10 minutes, then it stops and alerts. One alert per incident, and a recovery message when it clears.
+- Alerts are `POST /watchdog/alert` with its own `WATCHDOG_KEY`. The Worker sends a Web Push to the owner's subscriptions. The Worker keeps a copy of the owner's push subscriptions so that alerts work while fleetd is down: fleetd mirrors them over the uplink on change.
+- The heartbeat is `POST /watchdog/beat` every 5 minutes; the DO stores `last_beat` in SQLite. A cron trigger checks every 5 minutes and alerts once when `last_beat` is older than 15 minutes.
+- Deploy and rollback stay manual through `claude rc` for now (the owner's capability list). The watchdog runs only fixed commands.
+
+### Rulings made while building
+
+(none yet)
