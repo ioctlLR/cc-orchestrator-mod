@@ -65,7 +65,7 @@ describe('the inbox pages', () => {
     expect(page).toContain('all green');
     expect(page).toContain('Approve once');
     expect(page).toContain('Send answer');
-    expect(page).toContain(chatUrl(5, 'Merge "x"', 'N0nce-abc').replace(/&/g, '&#38;').replace(/"/g, '&#34;'));
+    expect(page).toContain(chatUrl(5, 'N0nce-abc').replace(/&/g, '&#38;').replace(/"/g, '&#34;'));
     expect((await get('/app/item/abc')).status).toBe(404);
     ws.close();
   });
@@ -103,12 +103,13 @@ describe('helpers', () => {
   });
 
   it('chatUrl carries the nonce in both tags and stays short', () => {
-    const u = chatUrl(12, 'x'.repeat(500), 'abc');
+    const u = chatUrl(12, 'abc');
     expect(u.startsWith('https://claude.ai/new?q=')).toBe(true);
     const msg = decodeURIComponent(u.slice('https://claude.ai/new?q='.length));
     expect(msg.startsWith('<fleetMessage id="abc">')).toBe(true);
     expect(msg.endsWith('</fleetMessage id="abc">')).toBe(true);
     expect(msg).toContain('nonce abc');
+    expect(msg).not.toContain('Merge');
     expect(u.length).toBeLessThan(600);
   });
 

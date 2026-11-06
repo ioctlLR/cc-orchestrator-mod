@@ -155,6 +155,7 @@ export function issueLinkCall(deps: IssueDeps): CallSpec<{ id: number }, { nonce
       return deps.store.tx(() => {
         const have = nonceOf(deps.store, issue.id);
         if (have !== null) return { nonce: have };
+        // shortcut: the nonce never expires or rotates; policy.json's link lifetimes (item 12) add a minted-at time.
         const nonce = randomBytes(12).toString('base64url');
         deps.store.db.prepare('UPDATE issues SET nonce = ? WHERE id = ?').run(nonce, issue.id);
         return { nonce };

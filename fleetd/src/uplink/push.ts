@@ -26,8 +26,11 @@ export function issuePusher(d: {
       const sub = d.config().accounts.get(issue.account)?.google_sub;
       if (sub === undefined) { log('debug', 'uplink: no google_sub; issue push dropped', { issue: id }); return; }
       const last = d.store.issues.events(id).at(-1);
-      // An ask raised the push: its notification gets Approve/Deny buttons (DESIGN §9; a button grants once).
-      const ask = last?.kind === 'ask' ? pendingOf(d.store, d.config(), issue).filter((p) => p.kind === 'ask').at(-1) : undefined;
+      // An ask raised the push: its notification gets Approve/Deny buttons (DESIGN §9; a button grants once), but only
+      // while exactly one ask is pending in the tree, so a button can never act on an ask the notice does not describe
+      // (asks are raised oldest first, after an age; the newest pending one may not be the raised one).
+      const asks = last?.kind === 'ask' ? pendingOf(d.store, d.config(), issue).filter((p) => p.kind === 'ask') : [];
+      const ask = asks.length === 1 ? asks[0] : undefined;
       const sent = d.uplink.send({
         type: 'push', google_sub: sub, title: plain(issue.title, 120), body: plain(last?.text ?? '', PUSH_BODY_CHARS),
         tag: `issue-${id}`, url: `${base}/app/item/${id}`, ...(ask !== undefined ? { ask: ask.id } : {}),

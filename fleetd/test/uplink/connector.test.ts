@@ -147,18 +147,21 @@ describe('C3 issue pushes', () => {
     assert.equal(frames[1].body, 'moved on');
   });
 
-  it("an ask's push carries the newest pending ask's id, for the notification's buttons; others carry none", async () => {
+  it("an ask's push carries the ask's id only while it is the one pending ask; with two, or for other kinds, none", async () => {
     const h = await harness();
     const frames = rig(h);
     const root = pipeline(h.store, 'owner');
-    ask(h.store, node(h.store, root), 'owner');
-    const a2 = ask(h.store, node(h.store, root), 'owner');
-    h.store.issues.raise({ account: 'owner', kind: 'ask', root, title: 'Approval waiting', text: `ask ${a2}` });
+    const a1 = ask(h.store, node(h.store, root), 'owner');
+    h.store.issues.raise({ account: 'owner', kind: 'ask', root, title: 'Approval waiting', text: `ask ${a1}` });
     await tick();
-    assert.equal(frames[0].ask, a2);
+    assert.equal(frames[0].ask, a1);
+    ask(h.store, node(h.store, root), 'owner');
+    h.store.issues.raise({ account: 'owner', kind: 'ask', root, title: 'Approval waiting', text: `ask ${a1}` });
+    await tick();
+    assert.equal('ask' in frames[1], false, 'two pending: a button could act on the wrong one');
     h.store.issues.raise({ account: 'owner', kind: 'wait', root, title: 'x', text: 'waiting' });
     await tick();
-    assert.equal('ask' in frames[1], false);
+    assert.equal('ask' in frames[2], false);
   });
 
   it('no google_sub, or the uplink down: nothing sent, nothing thrown', async () => {

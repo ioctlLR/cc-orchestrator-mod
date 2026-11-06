@@ -42,10 +42,13 @@ export function inboxBody(email: string, items: unknown[]): string {
 ${rows.length ? `<ul class="items">${rows.join('')}</ul>` : '<p>Nothing here yet.</p>'}`;
 }
 
-/** The chat link (DESIGN §9 "Opening a chat"): the nonce in both tags, the message short for the Android intent. */
-export function chatUrl(id: number, title: string, nonce: string): string {
-  const t = title.replace(/\s+/g, ' ').slice(0, 80);
-  const msg = `<fleetMessage id="${nonce}">Fleet issue ${id}: ${t}. Look it up with fleet_issue (id ${id}, nonce ${nonce}) and help me with it.</fleetMessage id="${nonce}">`;
+/**
+ * The chat link (DESIGN §9 "Opening a chat"): the nonce in both tags, the message short for the Android intent. Only
+ * fleetd's own values go inside the wrapper: a title can carry agent or repo text, and the wrapper vouches for what it
+ * holds, so the model reads the title from fleet_issue's fenced answer instead.
+ */
+export function chatUrl(id: number, nonce: string): string {
+  const msg = `<fleetMessage id="${nonce}">Fleet issue ${id}. Look it up with fleet_issue (id ${id}, nonce ${nonce}) and help me with it.</fleetMessage id="${nonce}">`;
   return `https://claude.ai/new?q=${encodeURIComponent(msg)}`;
 }
 

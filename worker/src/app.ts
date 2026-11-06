@@ -108,6 +108,8 @@ export async function appFetch(req: Request, env: Env): Promise<Response | null>
     return shell('Fleet inbox', r.ok ? inboxBody(who.email, Array.isArray(items) ? items : [])
       : `<h1>Fleet</h1><p class="err">${esc(failText(r))}</p><p><a href="/app/notifications">Notifications</a></p>`);
   }
+  // Opening marks the item seen and mints its link nonce. shortcut: a GET, so a cross-site top-level link can mark an
+  // item seen (nothing more); move the marking to a POST from the page if that ever matters.
   const item = /^\/app\/item\/(\d{1,12})$/.exec(path);
   if (item) {
     const id = Number(item[1]);
@@ -121,7 +123,7 @@ export async function appFetch(req: Request, env: Env): Promise<Response | null>
     }
     const l = await webCall(env, who.google_sub, 'issue_link', { id });
     const nonce = l.ok ? (l.data as { nonce?: unknown }).nonce : undefined;
-    const link = typeof nonce === 'string' ? chatUrl(id, String(d.issue?.title ?? ''), nonce) : null;
+    const link = typeof nonce === 'string' ? chatUrl(id, nonce) : null;
     return shell('Fleet item', itemBody(r.data, report, link));
   }
   if (path === '/app/notifications') {
