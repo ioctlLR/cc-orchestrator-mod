@@ -92,6 +92,36 @@ const save = () => fs.writeFileSync(stateFile, JSON.stringify(st));
 const die = (code, msg) => { process.stderr.write(msg + '\\n'); process.exit(code); };
 if (process.env.GH_TOKEN !== st.token) die(4, 'gh: To use GitHub CLI in automation, set the GH_TOKEN environment variable.');
 const [group, cmd, ...rest] = argv;
+const forgeHeadOf = (b) => {
+  const r = spawnSync('/usr/bin/git', ['--git-dir', st.forge, 'rev-parse', '--verify', '-q', 'refs/heads/' + b],
+    { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: '/nonexistent', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
+  return r.status === 0 ? r.stdout.trim() : null;
+};
+if (group === 'api') {
+  // The owner's ruling, 2026-11-05: commit statuses and Actions runs/jobs for a head sha, in REST's lowercase shapes,
+  // from the same st.checks the rollup reads (statuses: type 'status'; jobs: the rest, all in one run, id 1).
+  const m = new RegExp('^repos/([^/]+/[^/]+)/(commits/([0-9a-f]+)/status|actions/runs[?]head_sha=([0-9a-f]+)|actions/runs/([0-9]+)/jobs)(?:[?&]per_page=100)?$').exec(cmd ?? '');
+  if (!m || m[1] !== st.repo) die(1, 'fake gh: unsupported api ' + cmd);
+  if (st.fail && st.fail.api) die(st.fail.api.code, st.fail.api.stderr);
+  const sha = m[3] ?? m[4];
+  // The PR whose forge head is the sha; else (a test's forge holds no such branch) the last open PR.
+  const pr = (sha ? st.prs.filter((p) => forgeHeadOf(p.head) === sha).at(-1) : undefined) ?? st.prs.filter((p) => p.state === 'OPEN').at(-1);
+  const checks = pr ? ((st.checks ?? {})[pr.head] ?? []) : [];
+  if (m[3]) {
+    const statuses = checks.filter((c) => c.type === 'status').map((c) => ({ context: c.name,
+      state: { pass: 'success', fail: 'failure', cancel: 'error', pending: 'pending', skipping: 'success', neutral: 'success', action: 'pending' }[c.bucket] }));
+    console.log(JSON.stringify({ state: 'pending', statuses }));
+  } else if (m[4]) {
+    const has = checks.some((c) => c.type !== 'status');
+    console.log(JSON.stringify({ total_count: has ? 1 : 0, workflow_runs: has ? [{ id: 1, name: 'ci', status: 'completed', conclusion: null }] : [] }));
+  } else {
+    const jobs = checks.filter((c) => c.type !== 'status').map((c) => ({ name: c.name,
+      status: c.bucket === 'pending' ? 'in_progress' : 'completed',
+      conclusion: { pass: 'success', fail: 'failure', cancel: 'cancelled', skipping: 'skipped', neutral: 'neutral', action: 'action_required', pending: null }[c.bucket] }));
+    console.log(JSON.stringify({ total_count: jobs.length, jobs }));
+  }
+  process.exit(0);
+}
 if (group !== 'pr') die(2, 'fake gh: unsupported ' + argv.join(' '));
 const VALUE = new Set(['--repo', '-R', '--json', '--head', '-H', '--base', '-B', '--title', '-t', '--body', '-b',
   '--body-file', '-F', '--state', '--match-head-commit', '--subject', '--limit', '-L', '--jq', '-q', '--template', '--author-email', '-A']);
@@ -137,6 +167,10 @@ switch (cmd) {
     const p = find(pos[0]);
     if (!p) die(1, 'no pull requests found for branch "' + pos[0] + '"');
     const j = f('--json');
+    // A private repo read with a fine-grained token (measured 2026-11-05): the rollup is refused.
+    if (st.private && j && String(j).split(',').includes('statusCheckRollup')) {
+      die(1, 'GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup)');
+    }
     console.log(j ? JSON.stringify(view(p, j)) : 'title:\\t' + p.title + '\\nstate:\\t' + p.state + '\\nnumber:\\t' + p.number + '\\nurl:\\t' + p.url);
     break;
   }
@@ -219,6 +253,8 @@ export interface GhState {
   repo: string; forge: string; token: string; prs: PR[];
   checks?: Record<string, { name: string; bucket: 'pass' | 'fail' | 'pending' | 'skipping' | 'cancel' | 'neutral' | 'action'; type?: 'status' }[]>;
   fail?: Record<string, { code: number; stderr: string }>;
+  /** A private repo read with a fine-grained token (measured 2026-11-05): `pr view --json statusCheckRollup` is refused. */
+  private?: boolean;
 }
 export interface Shims { dir: string }
 

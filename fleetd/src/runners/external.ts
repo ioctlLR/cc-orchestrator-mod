@@ -6,8 +6,14 @@
 // - The check reads its qa pipeline's `qa-run` from the pipeline's root (land wrote it into qa-runs[]).
 //   kind 'build' (G83) is answered success at once, with no gh and no timer.
 // - kind 'pr': every intervalMs on deps.clock, `gh pr view <number|branch> --repo <org>/<repo> --json
-//   statusCheckRollup,...` with GH_TOKEN the project's account's token; never `gh pr checks`, whose text
-//   lines carry spoofable names (G242). A CheckRun counts by `name`, a StatusContext by `context`, matched
+//   statusCheckRollup,...` with GH_TOKEN the project's token (forge.ts githubToken: its org's, else its account's);
+//   never `gh pr checks`, whose text lines carry spoofable names (G242). Owner's ruling 2026-11-05, measured the
+//   same day: a fine-grained token cannot read check runs of a private repo (403 "Resource not accessible by
+//   personal access token"), so when the rollup is refused the PR is read without it and the head's commit statuses
+//   (`gh api repos/<r>/commits/<sha>/status`) and GitHub Actions jobs (`actions/runs?head_sha=`, then each run's
+//   `jobs`) stand in for it, mapped to its shapes: a job is a CheckRun by its name, a status a StatusContext by its
+//   context. A check run another app posts (CodeQL) is then not seen: name only Actions jobs and statuses in
+//   ci_checks for such a repo. A readable rollup is used as before. A CheckRun counts by `name`, a StatusContext by `context`, matched
 //   whole against merge.json ci_checks when it names any (a named check not yet reported is pending), else
 //   every reported check counts. A counted failure, cancel, timeout or error → failure; every counted check
 //   completed with success, skipped or neutral → success; anything else (action required, stale, in
@@ -76,6 +82,35 @@ function classify(c: unknown): { name: string | undefined; bucket: Bucket; says:
   const says = `${JSON.stringify(name ?? null)} (${String(o.status)}${conclusion !== '' ? ` ${conclusion}` : ''})`;
   if (o.status !== 'COMPLETED') return { name, bucket: 'pending', says };
   return { name, bucket: PASS_CONCLUSIONS.has(conclusion) ? 'pass' : FAIL_CONCLUSIONS.has(conclusion) ? 'fail' : 'pending', says };
+}
+
+/** The rollup refused to a fine-grained token (measured 2026-11-05 on a private repo). */
+const NOT_ACCESSIBLE = /Resource not accessible by (personal access|integration) token/i;
+/** shortcut: one page of 100 (statuses, runs, jobs) and at most RUNS_MAX runs per head; upgrade if a head ever has more. */
+const RUNS_MAX = 20;
+
+/** The head's commit statuses as StatusContexts (REST: lowercase states). */
+export function statusItems(combined: unknown): unknown[] {
+  const st = (combined as { statuses?: unknown } | null)?.statuses;
+  return Array.isArray(st) ? st.map((x) => {
+    const o = (x ?? {}) as { context?: unknown; state?: unknown };
+    return { __typename: 'StatusContext', context: o.context, state: typeof o.state === 'string' ? o.state.toUpperCase() : o.state };
+  }) : [];
+}
+
+/** A run's Actions jobs as CheckRuns (REST: lowercase status and conclusion). A run with no jobs that ended
+ * action_required (a fork's run waiting for approval) is one pending item named by its workflow. */
+export function jobItems(run: unknown, jobs: unknown): unknown[] {
+  const js = (jobs as { jobs?: unknown } | null)?.jobs;
+  const up = (v: unknown): string => (typeof v === 'string' ? v.toUpperCase() : '');
+  if (Array.isArray(js) && js.length > 0) {
+    return js.map((x) => {
+      const o = (x ?? {}) as { name?: unknown; status?: unknown; conclusion?: unknown };
+      return { __typename: 'CheckRun', name: o.name, status: up(o.status), conclusion: up(o.conclusion) };
+    });
+  }
+  const r = (run ?? {}) as { name?: unknown; status?: unknown; conclusion?: unknown };
+  return r.conclusion === 'action_required' ? [{ __typename: 'CheckRun', name: r.name, status: 'COMPLETED', conclusion: 'ACTION_REQUIRED' }] : [];
 }
 
 /** What a rollup answers, and when it answers nothing yet, why (for the no-final-answer issue). */
@@ -210,7 +245,13 @@ export class ExternalChecks implements ExternalPort {
     }
     const token = got.token;
     const sel = p.run.number !== undefined ? String(p.run.number) : p.run.branch!;
-    const r = await gh(this.#d.paths, ['pr', 'view', sel, '--repo', repoOf(key), '--json', 'statusCheckRollup,headRefOid,state'], token);
+    const repo = repoOf(key);
+    let r = await gh(this.#d.paths, ['pr', 'view', sel, '--repo', repo, '--json', 'statusCheckRollup,headRefOid,state'], token);
+    const refused = r.code !== 0 && NOT_ACCESSIBLE.test(r.stderr);
+    if (refused) {
+      // A fine-grained token on a private repo: the PR without its rollup; statuses and Actions jobs below.
+      r = await gh(this.#d.paths, ['pr', 'view', sel, '--repo', repo, '--json', 'headRefOid,state'], token);
+    }
     if (this.#polls.get(p.task) !== p) return;   // stopped or dropped while gh ran
     if (this.#d.store.tasks.get(p.task)?.state !== 'running') {
       this.#drop(p);
@@ -234,7 +275,15 @@ export class ExternalChecks implements ExternalPort {
       this.#window(p, t, key, sel, `the PR is at ${view.headRefOid}, not at the qa-run's head ${p.run.head}, so its checks are not this run's`);
       return;
     }
-    const a = rollupStatus(view.statusCheckRollup, project.merge?.ci_checks);
+    // Only a refused rollup is replaced by the REST reads (measured case); a readable rollup is trusted as before, and
+    // one that lacks a check only waits (the window issue says why), never answers success.
+    const sha = typeof view.headRefOid === 'string' ? view.headRefOid : p.run.head;
+    const rest = !refused ? { items: [], failed: [] }
+      : sha === undefined ? { items: [], failed: ['the PR reports no head commit'] } : await this.#restChecks(p, repo, sha, token);
+    if (this.#polls.get(p.task) !== p) return;   // stopped or dropped while gh ran
+    const items = refused ? rest.items : view.statusCheckRollup;
+    const a = rollupStatus(items, project.merge?.ci_checks);
+    if (a.status === 'pending' && rest.failed.length > 0) a.why = [a.why, `reading ${rest.failed.join('; ')}`].filter(Boolean).join('; ');
     if (a.status === 'pending') {
       this.#window(p, t, key, sel, a.why ?? 'no final answer');
       return;
@@ -242,6 +291,29 @@ export class ExternalChecks implements ExternalPort {
     if (this.#polls.get(p.task) !== p) return;   // stopped while gh ran
     // Dropped only once the answer is in: a failed delivery is tried again at the next poll.
     if (await this.#deliver(p.task, a.status) !== 'failed') this.#drop(p);
+  }
+
+  /** The head's commit statuses and Actions jobs as rollup items; what could not be read is named, not thrown. */
+  async #restChecks(p: Poll, repo: string, sha: string, token: string): Promise<{ items: unknown[]; failed: string[] }> {
+    const items: unknown[] = [];
+    const failed: string[] = [];
+    const api = async (path: string, what: string): Promise<unknown> => {
+      if (this.#polls.get(p.task) !== p) return undefined;   // stopped or dropped: no further gh
+      const r = await gh(this.#d.paths, ['api', path], token);
+      if (r.code === 0) {
+        try { return JSON.parse(r.stdout) as unknown; } catch { /* below */ }
+      }
+      failed.push(`${what} fails (exit ${r.code}): ${r.stderr.trim().slice(0, 200)}`);
+      return undefined;
+    };
+    items.push(...statusItems(await api(`repos/${repo}/commits/${sha}/status?per_page=100`, 'the commit statuses')));
+    const runs = (await api(`repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`, 'the Actions runs') as { workflow_runs?: unknown } | undefined)?.workflow_runs;
+    for (const run of Array.isArray(runs) ? runs.slice(0, RUNS_MAX) : []) {
+      const id = (run as { id?: unknown } | null)?.id;
+      if (!Number.isSafeInteger(id)) continue;
+      items.push(...jobItems(run, await api(`repos/${repo}/actions/runs/${id as number}/jobs?per_page=100`, `the jobs of run ${id as number}`)));
+    }
+    return { items, failed };
   }
 
   /** Past the window with no final answer: one engineer issue saying why; still never a success. */

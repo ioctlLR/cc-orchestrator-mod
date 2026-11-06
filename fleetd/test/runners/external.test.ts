@@ -66,7 +66,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ExternalChecks, type ExternalDeps } from '../../src/runners/external.ts';
+import { ExternalChecks, jobItems, rollupStatus, statusItems, type ExternalDeps } from '../../src/runners/external.ts';
 import { DiskArtifacts } from '../../src/ports/artifacts.ts';
 import type { EngineEvent } from '../../src/templates/engine.ts';
 import type { TaskRow } from '../../src/store/tasks.ts';
@@ -427,3 +427,49 @@ describe('external:ci: impl review 1 rows (NEUTRAL, the no-final-answer window)'
   });
 });
 
+
+// Owner's ruling 2026-11-05 (option A), measured the same day: on a private repo a fine-grained token's rollup is
+// refused, so the PR is read without it and the head's commit statuses and Actions jobs decide.
+describe('external:ci with the rollup refused (a fine-grained token on a private repo)', { skip: SKIP, timeout: 120_000 }, () => {
+  it('statuses and Actions jobs answer: all passed → success; a failed job → failure; ci_checks match job names', async () => {
+    for (const [checks, want] of [
+      [[{ name: 'test', bucket: 'pass' }, { name: 'lint', bucket: 'pass', type: 'status' }], 'success'],
+      [[{ name: 'test', bucket: 'fail' }], 'failure'],
+      [[{ name: 'test', bucket: 'pass' }, { name: 'other', bucket: 'fail' }], 'success'],   // PR_KEY's ci_checks: ['test']
+    ] as const) {
+      const fx = fixture(s, { keys: KEYS });
+      forge(fx, PR_KEY, [...checks], { private: true });
+      const t = qa(fx, PR_KEY, prRun);
+      const r = rig(fx);
+      r.ext.pollExternal(t);
+      await tick(fx);
+      assert.ok(await answered(r), JSON.stringify(checks));
+      assert.deepEqual(r.events, [{ kind: 'external', task: t.id, status: want }], JSON.stringify(checks));
+      assert.ok(ghCalls(s).some((c) => c.argv[0] === 'api' && String(c.argv[1]).includes('/actions/runs')), 'the Actions runs were read');
+      r.ext.stop();
+    }
+  });
+
+  it('a pending job waits', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    forge(fx, PR_KEY, [{ name: 'test', bucket: 'pending' }], { private: true });
+    const t = qa(fx, PR_KEY, prRun);
+    const r = rig(fx);
+    r.ext.pollExternal(t);
+    await tick(fx);
+    assert.equal(await until(() => r.events.length > 0, 1_000), false, 'no answer while a job is pending');
+    r.ext.stop();
+  });
+});
+
+describe('statusItems and jobItems: REST in the rollup\'s shapes', () => {
+  it('maps lowercase states, statuses and conclusions; an action_required run with no jobs is one pending item', () => {
+    assert.deepEqual(statusItems({ statuses: [{ context: 'ci/x', state: 'failure' }] }), [{ __typename: 'StatusContext', context: 'ci/x', state: 'FAILURE' }]);
+    assert.deepEqual(statusItems(undefined), []);
+    assert.deepEqual(jobItems({ name: 'w' }, { jobs: [{ name: 'build', status: 'completed', conclusion: 'success' }] }),
+      [{ __typename: 'CheckRun', name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS' }]);
+    assert.deepEqual(jobItems({ name: '.NET Core CI', status: 'completed', conclusion: 'action_required' }, { jobs: [] }),
+      [{ __typename: 'CheckRun', name: '.NET Core CI', status: 'COMPLETED', conclusion: 'ACTION_REQUIRED' }]);
+    assert.equal(rollupStatus(jobItems({ name: 'w', conclusion: 'action_required' }, { jobs: [] })).status, 'pending');
+  });
+});
