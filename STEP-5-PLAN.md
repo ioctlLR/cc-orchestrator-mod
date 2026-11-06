@@ -92,7 +92,7 @@ Human section checked: 2026-11-05 23:30 -06:00
 
 - `fleet project remove <key>` (owner, 2026-11-06 00:46, not urgent). It is the inverse of `fleet project add` (`project_add`, 2a): it refuses while the project has live pipelines, and decides what happens to fleet's clone and `projects/<key>/` (archive, not delete, by default).
 
-- `fleet project add` writes a starter `merge.json` (owner, 2026-11-06 01:18; G161 asked this). It sets `target` to the repo's default branch, has no CI checks, and prints what it wrote. Open: should `land` default to a PR or a fast-forward when the repo has a GitHub remote?
+- `fleet project add` writes a starter `merge.json` (owner, 2026-11-06 01:18; G161 asked this). It sets `target` to the repo's default branch, has no CI checks, and prints what it wrote. Ruled (owner, 2026-11-06 01:29): `land` is a PR when the repo has a GitHub remote, and a fast-forward otherwise.
 - Accept a short project name in `fleet_assign` when exactly one project matches (proposed 2026-11-06; a phone chat won't type `local/afward/…`).
 - `fleet_result` doesn't show a failed attempt's error (the launch error was only in the journal, 2026-11-06).
 

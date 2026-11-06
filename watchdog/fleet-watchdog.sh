@@ -77,7 +77,7 @@ check fleetd "$fleetd_probe" "sudo -n systemctl --user -M fleet@ restart fleetd.
   "sudo -n journalctl _UID=$(id -u fleet) _SYSTEMD_USER_UNIT=fleetd.service -n 20 --no-pager"
 check router "$router_probe" "systemctl --user restart llama-server-router.service" \
   "journalctl --user -u llama-server-router.service -n 20 --no-pager"
-check rc "$rc_probe" "systemctl --user restart fleet-rc.service" \
+[ "${RC_ENABLED:-1}" = 1 ] && check rc "$rc_probe" "systemctl --user restart fleet-rc.service" \
   "journalctl --user -u fleet-rc.service -n 20 --no-pager"
 
 last=$(cat "$STATE/last-beat" 2>/dev/null || echo 0)
