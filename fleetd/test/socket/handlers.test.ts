@@ -203,6 +203,15 @@ describe('create_task (create-task.ts)', () => {
     assert.equal(h.engine.assigned[0]!.project, SCRATCH_TWO);
   });
 
+  it('a project with no merge.json is refused up front: 400, nothing assigned (2026-11-06: every launch failed)', async () => {
+    const h = await start();
+    const a = await h.attach({ cwd: join(h.work, 'scratch') });
+    const r = await h.callAs(a, 'create_task', { project: 'local/afward/plain', template: 'linear', input: 'x' });
+    assert.equal(r.status, 400);
+    assert.match(r.text, /no merge\.json/);
+    assert.equal(h.engine.assigned.length, 0);
+  });
+
   it('a chat in no project and no project given assigns with project null', async () => {
     const h = await start();
     const a = await h.attach({ cwd: '/' });

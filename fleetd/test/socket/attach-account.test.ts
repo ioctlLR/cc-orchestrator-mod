@@ -154,9 +154,9 @@ describe('project_target in the reply (G63)', () => {
 
   it('is null for a project with no merge.json', async () => {
     const h = await startTestServer();
-    assert.equal(h.cfg.projects.get('local/afward/scratch-two')?.merge, undefined, 'precondition');
-    const d = ok(await h.call('attach', body({ account: 'owner', cwd: join(h.root, 'work', 'scratch-two') }), PEERS.owner));
-    assert.equal(d.project, 'local/afward/scratch-two');
+    assert.equal(h.cfg.projects.get('local/afward/plain')?.merge, undefined, 'precondition');
+    const d = ok(await h.call('attach', body({ account: 'owner', cwd: join(h.root, 'work', 'plain') }), PEERS.owner));
+    assert.equal(d.project, 'local/afward/plain');
     assert.ok(Object.hasOwn(d, 'project_target'), 'present, as null');
     assert.equal(d.project_target, null);
   });

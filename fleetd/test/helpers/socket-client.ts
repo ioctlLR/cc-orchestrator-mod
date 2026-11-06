@@ -226,6 +226,12 @@ export function harnessOverlay(root: string): ConfigTreeSpec {
       'local/afward/scratch-two': { account: 'owner', checkout: join(work, 'scratch-two') },
       'github/o/nested': { account: 'second', checkout: join(work, 'scratch', 'vendor', 'nested') },
       'local/afward/none': { account: 'owner' },
+      'local/afward/plain': { account: 'owner', checkout: join(work, 'plain') },   // no merge.json (G63's null)
+    },
+    // create_task refuses a project with no merge target (2026-11-06); the assignable ones get scratch's merge.json.
+    merge: {
+      'local/afward/scratch-two': basicJson('projects/local/afward/scratch.merge.json'),
+      'github/o/nested': basicJson('projects/local/afward/scratch.merge.json'),
     },
   };
 }

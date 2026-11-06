@@ -221,6 +221,30 @@ describe('ladder for escalations (§4 Escalation, G19)', () => {
     assert.deepEqual(one(h.store, root, '@escalation').performer, { kind: 'judge' });
   });
 
+  it('a rung node out of attempts climbs (judge → Fable → user) and never escalates itself (2026-11-06: 19k tasks)', async () => {
+    const root = h.engine.assign(req({ template: 'linear', max_attempts: 1 }));
+    const a = one(h.store, root, 'a');
+    await run(h, a.id);
+    await h.engine.handle({ kind: 'attempt-failed', task: a.id, failure: 'harness' });
+    const j = rung(root);
+    await run(h, j.id);
+    await h.engine.handle({ kind: 'attempt-failed', task: j.id, failure: 'harness' });
+    assert.equal(row(h.store, j.id).state, 'failed');
+    assert.deepEqual(h.store.escalations.open(j.id), [], 'the rung node is not escalated itself');
+    assert.equal(h.store.escalations.open(a.id)[0]?.rung, 'fable');
+    const f = rung(root);
+    assert.equal(f.agent_type, 'fable');
+    await run(h, f.id);
+    await h.engine.handle({ kind: 'attempt-failed', task: f.id, failure: 'harness' });
+    assert.equal(row(h.store, f.id).state, 'failed');
+    assert.equal(h.store.escalations.open(a.id)[0]?.rung, 'user');
+    const u = rung(root);
+    assert.deepEqual(u.performer, { kind: 'user' });
+    assert.ok(!h.engine.promote().includes(u.id), 'the user rung is never launched');
+    assert.equal(instances(h.store, root, '@escalation').length, 3, 'one rung node per rung, bounded');
+    assert.equal(h.store.escalations.open(a.id).length, 1);
+  });
+
   it('the judge\'s accept of an attempts escalation allows one more attempt (max_attempts + 1, as a retry)', async () => {
     const root = h.engine.assign(req({ template: 'linear', max_attempts: 1 }));
     const a = one(h.store, root, 'a');

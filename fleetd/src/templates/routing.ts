@@ -8,7 +8,7 @@ import type { AgentType, Backend, NodeDef } from '../config/types.ts';
 import { TERMINAL, type AttemptFailure, type RoundName, type Rung, type TaskId } from '../domain.ts';
 import type { TaskRow } from '../store/tasks.ts';
 import type { EngineEvent } from './engine.ts';
-import { ESCALATION_NODE, QUESTION_NODE, supersedeTask, landingRung, nextRung, notesText, openRungNode, requeue, withRollback } from './ladder.ts';
+import { ESCALATION_NODE, QUESTION_NODE, isRungNode, recordOf, supersedeTask, landingRung, nextRung, notesText, openRungNode, requeue, withRollback } from './ladder.ts';
 import { planEvent as planPlain, planJoin as planPlainJoin, type NodeCtx, type TemplateNodeCtx } from './plain.ts';
 import type { AppendFields, Op, Plan, View } from './plan.ts';
 import { RETRYABLE_STATES } from './states.ts';
@@ -240,7 +240,23 @@ function unpark(v: View, t: TaskRow): { ops: Op[]; task: TaskRow } {
 /** An attempt failure, from running or from a park (the session died while waiting). */
 export function planAttemptFailed(v: View, t: TaskRow, failure: AttemptFailure, handoff: unknown): Plan {
   const u = unpark(v, t);
+  if (isRungNode(u.task) && u.task.failed_attempts + 1 >= u.task.max_attempts) return [...u.ops, ...planRungSpent(v, u.task, failure, handoff)];
   return [...u.ops, ...planAttemptFailure(u.task, failure, handoff)];
+}
+
+/**
+ * A rung node out of attempts climbs its record to the next rung; it never escalates itself. Escalating a rung
+ * node opened a new ladder (and a new rung node) per failure: with every launch failing, task ids ran past 19,000
+ * (2026-11-06, a project with no merge.json). The climb ends at the user rung, which never launches.
+ */
+function planRungSpent(v: View, t: TaskRow, failure: AttemptFailure, handoff: unknown): Plan {
+  const rec = recordOf(t);
+  const row = rec.kind === 'escalation' ? v.escalation(rec.id) : v.question(rec.id);
+  const ops: Op[] = [end(t, 'failed', { failure, ...(handoff !== undefined ? { handoff } : {}) }),
+    { op: 'set', task: t.id, fields: { failed_attempts: t.failed_attempts + 1 } },
+    { op: 'state', task: t.id, to: 'failed', reason: `the ${row?.rung ?? '?'} rung's attempts are spent: ${failure}` }];
+  if (row === undefined || row.state !== 'open' || row.rung === 'user') return ops;
+  return [...ops, { op: 'climb', record: rec, to: nextRung(row.rung) }];
 }
 
 /** Under max_attempts: failed → queued with the handoff kept (a new start, steered); at max: escalated. */

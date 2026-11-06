@@ -4,7 +4,7 @@
 import { z } from 'zod';
 
 import type { AssignRequest } from '../../templates/engine.ts';
-import type { CallSpec } from '../protocol.ts';
+import { CallError, type CallSpec } from '../protocol.ts';
 import {
   assertPipelineAccount, attachmentAccount, attachmentOf, exactlyOne, forbidden, guard, idSchema, notFound, strict,
   taskAndPipeline,
@@ -48,6 +48,10 @@ export function createTaskCall(deps: HandlerDeps): CallSpec<Req, { root: number 
       // Then the account (G9): the project must be the attachment's account's, whether it came
       // from the body or from the chat's cwd.
       if (projectCfg && projectCfg.account !== account) throw forbidden(`project ${project} belongs to another account`);
+      // Every launch in a project starts from its merge target; without one, every launch fails (2026-11-06), so refuse here.
+      if (projectCfg && projectCfg.merge?.target === undefined) {
+        throw new CallError('bad_request', `project ${project} has no merge.json (its merge target); add one before assigning work there`);
+      }
       // A dep must be a task of the attachment's account too: a caller cannot hang work on another account's.
       for (const d of req.deps ?? []) assertPipelineAccount(taskAndPipeline(deps.store, d).pipeline, account);
 
