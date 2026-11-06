@@ -70,6 +70,13 @@ export function checkAccounts(accounts: ReadonlyMap<string, ResolvedAccount>, er
 		for (const owner of owners)
 			err(`accounts/${owner}.json`, 'ref', `name "${shown}" is used by more than one account (${[...owners].join(', ')})`);
 	}
+	// D-P8: the uplink maps a Google subject to one account; a shared one would let either act as the other.
+	const bySub = new Map<string, string[]>();
+	for (const a of accounts.values()) if (a.google_sub !== undefined) bySub.set(a.google_sub, [...(bySub.get(a.google_sub) ?? []), a.name]);
+	for (const owners of bySub.values()) {
+		if (owners.length < 2) continue;
+		for (const owner of owners) err(`accounts/${owner}.json`, 'ref', `google_sub is used by more than one account (${owners.join(', ')})`);
+	}
 }
 
 /** Projects: the account must be loaded (else the project is absent). */

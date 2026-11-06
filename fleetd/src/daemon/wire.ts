@@ -90,6 +90,9 @@ import { resumeCall } from '../socket/handlers/resume.ts';
 import { stopCall } from '../socket/handlers/stop.ts';
 import { tokenCall } from '../socket/handlers/token.ts';
 import { peerCred } from '../socket/peer.ts';
+import { issueCall, markSeenCall } from '../socket/handlers/issue.ts';
+import { readUplinkConfig, UplinkClient } from '../uplink/client.ts';
+import { makeDispatcher } from '../uplink/dispatch.ts';
 import { SocketServer } from '../socket/server.ts';
 import { Store } from '../store/store.ts';
 import { TemplateEngine, type EngineEvent } from '../templates/engine.ts';
@@ -642,6 +645,21 @@ export function wireFleetd(d: WireDeps): Fleetd {
       await server.listen(p.socket);
     },
     stop: async () => { await server?.close(); },
+  });
+  let uplink: UplinkClient | undefined;
+  add({
+    // STEP-5-PLAN §3: the outbound socket to the Worker, after the socket server (its route table) and stopped
+    // before it. No worker.json: off. A bad worker.json or uplink.key is logged and leaves it off; fleetd still runs.
+    name: 'uplink',
+    start: () => {
+      let cfg;
+      try { cfg = readUplinkConfig(p.configDir); } catch (e) { log('error', 'uplink: off', { err: errText(e) }); return; }
+      if (cfg === undefined || server === undefined) return;
+      const dispatch = makeDispatcher({ config, server, own: [issueCall({ store }), markSeenCall({ store })], now: () => clock.now() });
+      uplink = new UplinkClient({ ...cfg, clock, dispatch });
+      uplink.start();
+    },
+    stop: () => { uplink?.stop(); },
   });
   let startupStopping = false;
   let startupPass: Promise<unknown> = Promise.resolve();
