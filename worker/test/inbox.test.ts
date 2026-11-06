@@ -5,7 +5,7 @@ import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { seal } from '../src/app.ts';
 import type { Env } from '../src/env.ts';
-import { chatUrl, parseAct } from '../src/inbox.ts';
+import { chatUrl, itemBody, parseAct } from '../src/inbox.ts';
 
 const env = testEnv as unknown as Env;
 const worker = (exports as unknown as { default: Fetcher }).default;
@@ -88,6 +88,13 @@ describe('the inbox pages', () => {
 });
 
 describe('helpers', () => {
+  it('itemBody offers Dismiss only on an open item with nothing pending', () => {
+    const issue = { id: 7, title: 't', kind: 'completion', state: 'open' };
+    expect(itemBody({ issue, events: [], pending: [] }, undefined, null)).toContain('&#34;dismiss&#34;');
+    expect(itemBody({ issue: { ...issue, state: 'resolved' }, events: [], pending: [] }, undefined, null)).not.toContain('Dismiss');
+    expect(itemBody({ issue, events: [], pending: [{ kind: 'question', id: 1, task: 2, question: 'q' }] }, undefined, null)).not.toContain('Dismiss');
+  });
+
   it('parseAct', () => {
     expect(parseAct({ call: 'approve', ask: 1, scope: 'type' })).toEqual({ call: 'approve', body: { ask: 1, scope: 'type' } });
     expect(parseAct({ call: 'approve', ask: 1, scope: 'forever' })).toBeNull();
@@ -100,6 +107,9 @@ describe('helpers', () => {
     expect(parseAct({ call: 'answer', question: 3, text: '  ' })).toBeNull();
     expect(parseAct({ call: 'approve', ask: -1 })).toBeNull();
     expect(parseAct('approve')).toBeNull();
+    expect(parseAct({ call: 'dismiss', id: 4 })).toEqual({ call: 'issue_dismiss', body: { id: 4 } });
+    expect(parseAct({ call: 'dismiss', id: '4' })).toBeNull();
+    expect(parseAct({ call: 'issue_dismiss', id: 4 })).toBeNull();
   });
 
   it('chatUrl carries the nonce in both tags and stays short', () => {

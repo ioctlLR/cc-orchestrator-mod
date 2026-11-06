@@ -59,7 +59,7 @@ async function act(btn, body) {
   try {
     const r = await fetch('/app/act', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const t = await r.text();
-    if (r.ok) { out.textContent = 'Done.'; setTimeout(() => location.reload(), 800); return; }
+    if (r.ok) { out.textContent = 'Done.'; setTimeout(() => { if (body.call === 'dismiss') location.href = '/app'; else location.reload(); }, 800); return; }
     out.textContent = t; out.className = 'out err';
   } catch (e) { out.textContent = 'Failed: ' + e; out.className = 'out err'; }
   box.querySelectorAll('button').forEach((b) => b.disabled = false);
@@ -109,13 +109,14 @@ export function itemBody(data: unknown, report: unknown, link: string | null): s
 <p class="mute">Issue ${Number(i.id)} · ${s(i.kind)} · ${s(i.state)}${i.root ? ` · pipeline ${Number(i.root)}` : ''}</p>
 ${link ? `<p><a href="${esc(link)}" target="_blank" rel="noopener">Talk to Claude about this</a></p>` : ''}
 ${pending.map(pendingBox).join('')}
+${!pending.length && i.state === 'open' ? `<div class="box">Nothing waits on you here. ${button('Dismiss', { call: 'dismiss', id: Number(i.id) })}<div class="out mute" role="status"></div></div>` : ''}
 ${report !== undefined ? reportBox(report) : ''}
 <h2>History</h2>${events.map((e) => `<div class="box"><div class="mute">${when(e.at)} · ${s(e.kind)}</div><pre>${s(e.text)}</pre></div>`).reverse().join('')}
-${pending.length ? ACT_SCRIPT : ''}`;
+${pending.length || i.state === 'open' ? ACT_SCRIPT : ''}`;
 }
 
 /** A POST /app/act body, checked: only these shapes reach fleetd (and fleetd checks them again). */
-export function parseAct(b: unknown): { call: 'approve' | 'deny' | 'answer'; body: Record<string, unknown> } | null {
+export function parseAct(b: unknown): { call: 'approve' | 'deny' | 'answer' | 'issue_dismiss'; body: Record<string, unknown> } | null {
   if (!isPlainObject(b)) return null;
   const id = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : undefined);
   const ask = id(b.ask), check = id(b.check), question = id(b.question);
@@ -131,6 +132,7 @@ export function parseAct(b: unknown): { call: 'approve' | 'deny' | 'answer'; bod
     if ((ask === undefined) === (check === undefined)) return null;
     return { call: 'deny', body: { ...(ask !== undefined ? { ask } : { check }), ...(notes ? { notes } : {}) } };
   }
+  if (b.call === 'dismiss' && id(b.id) !== undefined) return { call: 'issue_dismiss', body: { id: b.id } };
   if (b.call === 'answer' && question !== undefined && typeof b.text === 'string' && b.text.trim() && b.text.length <= 8000) {
     return { call: 'answer', body: { question, text: b.text } };
   }

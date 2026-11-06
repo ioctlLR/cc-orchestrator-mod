@@ -24,7 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { buildCalls } from '../../src/socket/handlers/index.ts';
-import { issueCall, issueLinkCall, issueOpenCall, issuesCall } from '../../src/socket/handlers/issue.ts';
+import { issueCall, issueDismissCall, issueLinkCall, issueOpenCall, issuesCall } from '../../src/socket/handlers/issue.ts';
 import { makeDispatcher } from '../../src/uplink/dispatch.ts';
 import { fence } from '../../src/uplink/fence.ts';
 import {
@@ -164,6 +164,23 @@ describe('U1–U4 the dispatcher', () => {
     const after = await send(frame('issues', {}, 'web'));
     assert.deepEqual(after.data.items.map((i: any) => [i.id, i.unseen]), [[b, true], [a, false]], 'only the opened issue is seen');
     assert.equal((await send(frame('issue_open', { id: b }, 'web', SECOND_SUB))).error.code, 'not_found');
+  });
+
+  it('U10: issue_dismiss resolves an open issue with nothing pending, own issues only, web channel only', async () => {
+    const { h, send } = await world();
+    const rootA = pipeline(h.store, 'owner');
+    const busy = h.store.issues.raise({ account: 'owner', kind: 'ask', root: rootA, title: 'A', text: 'waits' });
+    ask(h.store, node(h.store, rootA), 'owner');
+    const done = h.store.issues.raise({ account: 'owner', kind: 'completion', root: pipeline(h.store, 'owner'), title: 'B', text: 'done' });
+    assert.equal((await send(frame('issue_dismiss', { id: busy }, 'web'))).error.code, 'conflict', 'an ask still waits');
+    assert.equal((await send(frame('issue_dismiss', { id: done }, 'connector'))).error.code, 'forbidden_peer');
+    assert.equal((await send(frame('issue_dismiss', { id: done }, 'web', SECOND_SUB))).error.code, 'not_found');
+    const r = await send(frame('issue_dismiss', { id: done }, 'web'));
+    assert.deepEqual(r.data, { id: done, state: 'resolved' });
+    assert.equal(h.store.issues.get(done)!.state, 'resolved');
+    assert.equal((await send(frame('issue_dismiss', { id: done }, 'web'))).error.code, 'conflict', 'already resolved');
+    const items = (await send(frame('issues', {}, 'web'))).data.items;
+    assert.deepEqual(items.find((i: any) => i.id === done) && [items.find((i: any) => i.id === done).state, items.find((i: any) => i.id === done).unseen], ['resolved', false]);
   });
 
   it("U8: a user check in a child pipeline shows on the child's own issue and on the top root's", async () => {
@@ -311,5 +328,5 @@ describe('U6, U7 the real socket and settings', () => {
 
 function ownCalls(h: { store: any; deps: { config: () => any } }) {
   const d = { store: h.store, config: h.deps.config };
-  return [issueCall(d), issueOpenCall(d), issuesCall(d), issueLinkCall(d)];
+  return [issueCall(d), issueOpenCall(d), issuesCall(d), issueLinkCall(d), issueDismissCall(d)];
 }

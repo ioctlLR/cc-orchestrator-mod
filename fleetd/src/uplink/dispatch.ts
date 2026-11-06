@@ -24,7 +24,7 @@ export const NEVER: ReadonlySet<string> = new Set(['token', 'gc', 'pause', 'resu
 export const ALLOW: Readonly<Record<Channel, ReadonlySet<string>>> = {
   connector: new Set(['create_task', 'status', 'result', 'answer', 'cancel', 'retry', 'unseen', 'parcel_list', 'parcel_read', 'issue', 'mark_seen', 'upload_link', 'download_link']),
   // result: a merge approval opens its report first (DESIGN §9). Push subscriptions never come here (ruling S1).
-  web: new Set(['approve', 'deny', 'answer', 'mark_seen', 'issue_open', 'issues', 'issue_link', 'result', 'upload_done']),
+  web: new Set(['approve', 'deny', 'answer', 'mark_seen', 'issue_open', 'issues', 'issue_link', 'issue_dismiss', 'result', 'upload_done']),
 };
 
 /** On a list but built in a later item: answered not_implemented. */

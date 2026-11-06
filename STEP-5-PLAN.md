@@ -2,8 +2,8 @@
 
 ## For humans
 
-What changed: 2026-11-06 07:35 -06:00. The two owner todos are built (short project names, launch errors in `fleet_result`); the R2 bucket and its expiry rules exist. 07:20: item 10 built on your rulings (not deployed); items 8, 9 and 11 deployed by you. 2026-11-06 02:34 -06:00: items 8, 9 and 11 built, reviewed and committed; item 10 blocked on R2. 2026-11-05 23:30 -06:00: first version.
-Human section checked: 2026-11-06 07:35 -06:00
+What changed: 2026-11-06 08:05 -06:00. A Dismiss button on inbox items (not deployed). The deployed `esa-profiles.json` is empty, so no local agent type loads; the fix waits for the 13:00 config and prompts session, and the Ask test with it. 07:35: The two owner todos are built (short project names, launch errors in `fleet_result`); the R2 bucket and its expiry rules exist. 07:20: item 10 built on your rulings (not deployed); items 8, 9 and 11 deployed by you. 2026-11-06 02:34 -06:00: items 8, 9 and 11 built, reviewed and committed; item 10 blocked on R2. 2026-11-05 23:30 -06:00: first version.
+Human section checked: 2026-11-06 08:05 -06:00
 
 **Read this first**
 
@@ -33,8 +33,14 @@ Human section checked: 2026-11-06 07:35 -06:00
 4. After deploying item 10: in a claude.ai chat, ask for an upload link, upload a file from the phone, and see the parcel arrive (`fleet_parcel_list`). Then ask for a download link for that file and download it. Opening a link only shows a page; the upload or the Download button uses it up.
 5. In a claude.ai chat, assign with a short project name (`fleet-s5` for `local/afward/fleet-s5`). It works when exactly one of your projects ends in that name; with several it asks which.
 6. `fleet_result` on a task whose launch failed shows the error under `attempts`. Only launch failures recorded after this deploy carry it.
+7. After the Dismiss deploy: an item with nothing waiting on you has a Dismiss button. It resolves the item and returns to the inbox, where it shows "resolved" and drops out after 7 days.
+8. Held until after the 13:00 session (owner, 2026-11-06): the Ask test, an implementer task on `local/afward/fleet-s5` running `npm publish --dry-run` (grey, so it asks; the sandbox has no network). It needs `esa-profiles.json` first.
 
-### Deploying item 10
+### Deploying Dismiss
+
+`fleetd/bin/fleet deploy`, the fleetd restart, then `worker/deploy.sh`, as for item 10. No store migration.
+
+### Deploying item 10 (done 2026-11-06)
 
 1. Done 2026-11-06 07:27: the bucket `fleet-files` with rules `up-7d` (up/, 7 days) and `dl-1d` (dl/, 1 day).
 2. `fleetd/bin/fleet deploy` (asks for your sudo password), then `sudo systemctl --user -M fleet@ restart fleetd.service`. This store migration (10, `attempts.error`) can't be undone, so an older release refuses the new store.
@@ -111,6 +117,8 @@ If you deploy only the Worker, the inbox shows an error until fleetd is updated.
 
 ### Owner todos outside step 5
 
+- **Found 2026-11-06 08:00: `~fleet/.config/fleet/esa-profiles.json` is `{}`.** Every local type names a missing profile (`flash`, `implement`, `fix`), so `checkAgents` drops all 7 of them and only the Anthropic types load. O7.3 copied `.profiles` from the owner's ESA config, which now has only `implement` (Qwen3.8-27B) and `scaffold` (Flash-Next). This is for the 13:00 config and prompts session (owner). Only `implementer` has grey entries, and Anthropic types write only to their artifacts dir, so no task can raise an ask until it is fixed.
+
 - `fleet project remove <key>` (owner, 2026-11-06 00:46, not urgent). It is the inverse of `fleet project add` (`project_add`, 2a): it refuses while the project has live pipelines, and decides what happens to fleet's clone and `projects/<key>/` (archive, not delete, by default).
 
 - `fleet project add` writes a starter `merge.json` (owner, 2026-11-06 01:18; G161 asked this). It sets `target` to the repo's default branch, has no CI checks, and prints what it wrote. Ruled (owner, 2026-11-06 01:29): `land` is a PR when the repo has a GitHub remote, and a fast-forward otherwise.
@@ -137,10 +145,14 @@ If you deploy only the Worker, the inbox shows an error until fleetd is updated.
 - **Mod:** `connectorTwin` in `mode.ts` denies `mcp__claude_ai_fleet__<name>` for any `<name>` in `TOOL_SCHEMAS`, in either mode and for subagents too. `fleet_issue` has no mod twin and passes when the mode is off.
 - **Item 10 options (settled 2026-11-06: R2, as designed):** the alternative was chunked frames down the uplink with no storage, refused while fleetd is offline.
 - **Pending items are matched by top root on both sides:** a user check raises its issue on its own pipeline's root (`templates/plain.ts`), while asks and completions raise theirs on the top root. One pipeline tree can therefore have two issues, which DESIGN §9's "one issue per top-level pipeline" doesn't intend. That predates this change and is not fixed here.
+### Dismiss as built (2026-11-06)
+
+- `issue_dismiss { id }` (web only, `issue.ts`): own issue, open, nothing in `pendingOf` → `issues.resolve` and `markIssue` in one transaction; otherwise conflict. The item page shows the button only on an open item with nothing pending. Nothing resolved a completion issue before this, so the inbox only grew.
+
 ### 10 as built (2026-11-06)
 
 - **Worker** (`worker/src/files.ts`): links are `seal`ed with `SESSION_KEY` and carry `k: 'up' | 'dl'`, so neither works as the other or as a session. Single use is the Uplink DO's `used_links` table (`useOnce`), spent only by the upload PUT and the download POST. A GET only shows a page, because chat apps and phones prefetch links. The download POST answers 409 "not ready" without spending the link until the object exists. `/files/*` is fleetd's, on the uplink key: list `up/`, get, PUT under `dl/` only, DELETE under `up/` only. The R2 binding is `FILES`, bucket `fleet-files`. Nothing in the Worker deletes `dl/` objects; the 1-day rule does.
 - **fleetd** (`fleetd/src/uplink/files.ts`): `upload_link` and `download_link` are on the connector allowlist, `upload_done` on the web one. File bytes never ride the uplink (frames over 1 MiB are dropped, calls time out at 25 s). `download_link` PUTs to `/files/<key>` and answers after at most 15 s with `ready`. The pull runs on `upload_done` and on each uplink connect, one at a time. Each upload becomes a parcel from the uploader (its `google_sub`) to the link's `to`, written by `writeParcel` (split out of `parcel_send`), then is deleted. The 100 MB cap is the uploads' own; `policy.parcel_caps` (50 MB a file by default) still governs `parcel_send`. A self-parcel's arrival issue reads "Your upload arrived".
 - **Shortcuts:** a failed R2 put still spends the upload link; a failed delete after the pull makes a second parcel on the next pull; an upload whose uploader or recipient is unknown is skipped and left for the 7-day rule. Each is noted in the code.
 - **Not reachable from claude.ai yet:** `parcel_import` is not on the connector allowlist, so an uploaded parcel is imported from a terminal chat.
-- **Tests at the todos' commit:** fleetd 6069/0 (4 skipped), integration 56/0, Worker 31/0; the mod is unchanged.
+- **Tests at Dismiss's commit:** fleetd 6070/0 (4 skipped), Worker 32/0; integration 56/0 at the todos' commit; the mod is unchanged.

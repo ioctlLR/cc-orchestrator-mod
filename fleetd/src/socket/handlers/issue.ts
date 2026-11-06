@@ -23,7 +23,7 @@ import type { IssueEvent, IssueRow } from '../../store/issues.ts';
 import { SeenRepo } from '../../store/seen.ts';
 import type { Store } from '../../store/store.ts';
 import type { CallSpec } from '../protocol.ts';
-import { attachmentAccount, idSchema, notFound, routedToOf, strict } from './common.ts';
+import { attachmentAccount, conflict, idSchema, notFound, routedToOf, strict } from './common.ts';
 
 /** How long a resolved issue stays in the inbox list. shortcut: fixed here until policy.json's inbox expiry (item 12). */
 export const INBOX_RESOLVED_DAYS = 7;
@@ -143,6 +143,22 @@ export function issuesCall(deps: IssueDeps): CallSpec<Record<string, never>, { i
         };
       });
       return { items };
+    },
+  };
+}
+
+/** The web app's Dismiss (owner, 2026-11-06): resolves an open issue with nothing waiting on its person; the inbox drops it after INBOX_RESOLVED_DAYS. */
+export function issueDismissCall(deps: IssueDeps): CallSpec<{ id: number }, { id: number; state: 'resolved' }> {
+  return {
+    name: 'issue_dismiss',
+    acting: false,
+    schema: strict({ id: idSchema }),
+    handler: (req, ctx) => {
+      const issue = ownIssue(deps.store, req.id, attachmentAccount(ctx));
+      if (issue.state !== 'open') throw conflict(`issue ${issue.id} is already ${issue.state}`);
+      if (pendingOf(deps.store, deps.config(), issue).length > 0) throw conflict('something still waits on you here: answer or approve it first');
+      deps.store.tx(() => { deps.store.issues.resolve(issue.id); new SeenRepo(deps.store).markIssue(issue.id); });
+      return { id: issue.id, state: 'resolved' };
     },
   };
 }
