@@ -7,6 +7,13 @@ Human section checked: 2026-11-04 13:26 -06:00
 
 **Read this first**
 
+- **New 2026-11-06 02:01.** Step 5's MVP and watchdog are live:
+  - the `fleet` Worker (connector, uplink, Web Push, web app);
+  - fleetd's uplink;
+  - the first real task, which passed (pipeline 6);
+  - the watchdog: units installed, sudo rule in place, the dead-man's switch tested (silent and back pushes both arrived).
+
+  Fixed live: an unbounded escalation ladder (72993ce) and snapshots in an empty repo (2028c7c). Left before the remote week: the reboot test (evening of 2026-11-06). Then STEP-5-PLAN items 8–11 and the todos.
 - **New 2026-11-05 23:30.** G610: G432's guard now faults a tool_result with no call id (your ruling). Spikes A and B passed (SPIKE.md §17): claude.ai's connector signs in to the Worker with a client metadata document and works on the web and Android, and `claude rc` from your shell sees the mod's tools. Step 5 is planned in STEP-5-PLAN.md, with items in your priority order. Needs you: a Google OAuth client (STEP-5-PLAN, item 2).
 - **New 2026-11-05 20:35. Next session's order:** (1) your answer on G432's guard skipping tool_results with no call id (STEP-3-PLAN follow-up); (2) step 5, now including the watchdog's alerts (BUILD-PLAN's step 5 row); (3) step 6. Goal: your side working before Saturday 2026-11-07 morning, then about a week of remote use. Done by you today: O7.0–O7.4, the client mod installed (`fleet@fleet-local`), and a user unit for llama-router. A prompts session by the evening of 2026-11-06 reads `reference/card-lessons-2026-11-05.md`.
 - **New 2026-11-05 19:05.** GitHub tokens, your option A, built and reviewed: one token per GitHub owner (`fleet github-token set owner --owner NVorbis`), and a CI wait that works without the Checks permission fine-grained tokens lack (probed with your two real tokens: on a private repo check runs are refused, statuses and Actions jobs are not). O7.3 has the extra line; deploy a release from cc2945e or later first.
