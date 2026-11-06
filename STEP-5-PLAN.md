@@ -34,7 +34,7 @@ Human section checked: 2026-11-05 23:30 -06:00
 
 ### What you set up for item 2: the Google OAuth client
 
-1. In Google Cloud Console, under APIs & Services → Credentials, create an OAuth client ID of type **Web application**.
+1. Open Google's console at <https://console.cloud.google.com/apis/credentials>. Create or pick a project (any name, such as `fleet`), then **Create credentials → OAuth client ID**, type **Web application**. The client is Google's because the web app and connector sign in with Google (DESIGN §9).
 2. Authorized redirect URI: `https://cc-orchestrator.example.com/google/callback`.
 3. If Google asks for a consent screen, choose External, in Testing, with your two addresses as test users.
 4. Save the client ID and secret, one per line, to `~/.config/fleet/google-oauth` (mode 600). I put them into the Worker as secrets and never print them.
@@ -90,4 +90,8 @@ Human section checked: 2026-11-05 23:30 -06:00
 
 ### Rulings made while building
 
-(none yet)
+- **S1 (orchestrator, 2026-11-05 23:35; the owner may veto):** the Worker is the only Web Push sender and the only holder of the VAPID key. The reason: watchdog alerts must work while fleetd is down. fleetd asks for a push with an uplink frame `{type:'push', google_sub, title, body, tag, url}`. Subscriptions live in the Uplink DO's SQLite (`push_subs`). fleetd's store keeps none for now, which deviates from the 2026-11-05 ruling "subscriptions are state in fleetd's store": fleetd only asks the DO for a count (`push_subs` frame). Revisit with item 8. This overrides §6's "VAPID via web-push in fleetd".
+- **S2:** claude.ai sign-in is CIMD-only; DCR is off. The Google step comes after consent (the library's flow). Google's ID token is checked for issuer, audience, expiry and email_verified, but not its signature (it comes straight from Google's token endpoint over TLS, as OIDC allows). The web app and the connector share the one redirect URI `/google/callback`, told apart by a state starting `app.`.
+- **S3:** Web Push is implemented in `worker/src/push.ts` (aes128gcm + VAPID ES256). `@pushforge/builder` 2.0.5 was rejected because it sends the legacy `aesgcm` encoding. `VAPID_PRIVATE_KEY` is a JWK, from which the public key is derived. Pushes carry TTL 24 h, Urgency high, and a Topic derived from the tag.
+- **S4:** `worker/` has its own lockfile (`npm install --no-workspaces`). Tests run on `@cloudflare/vitest-plugin` 1.6.0, which replaced the deprecated vitest-pool-workers.
+- Worker secrets: `UPLINK_KEY`, `WATCHDOG_KEY`, `SESSION_KEY`, `VAPID_PRIVATE_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`. Vars: `ALLOWED_EMAILS`, `OWNER_GOOGLE_SUB`, `VAPID_SUBJECT`.
