@@ -159,6 +159,32 @@ function errno(e: unknown): string | undefined {
  * component swapped meanwhile cannot lead out), fstat a regular file; its first ARTIFACT_READ_BYTES read.
  */
 function readArtifact(deps: ResultDeps, task: number, name: string): ArtifactOut {
+  const { buf, size } = readArtifactBytes(deps, task, name, ARTIFACT_READ_BYTES);
+  const truncated = size > ARTIFACT_READ_BYTES;
+  const text = truncated ? wholeChars(buf) : buf.toString('utf8');
+  return { name, bytes: size, truncated, text };
+}
+
+/** The named artifact's first `max` bytes (all of it when smaller) and its size, through openArtifact's checks. */
+export function readArtifactBytes(deps: Pick<ResultDeps, 'store' | 'paths'>, task: number, name: string, max: number): { buf: Buffer; size: number } {
+  const { fd, size } = openArtifact(deps, task, name);
+  try {
+    const want = Math.min(size, max);
+    const buf = Buffer.alloc(want);
+    let n = 0;
+    while (n < want) {
+      const r = readSync(fd, buf, n, want - n, n);
+      if (r === 0) break;
+      n += r;
+    }
+    return { buf: buf.subarray(0, n), size };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The artifact's file opened for reading (the caller closes it), with its size. */
+function openArtifact(deps: Pick<ResultDeps, 'store' | 'paths'>, task: number, name: string): { fd: number; size: number } {
   const row = deps.store.artifacts.get(task, name);
   if (row === undefined) throw notFound('artifact');
   if (!isAbsolute(row.path)) throw unreadable();
@@ -196,18 +222,9 @@ function readArtifact(deps: ResultDeps, task: number, name: string): ArtifactOut
     if (!inside(opened, base) || opened === base) throw unreadable();
     const st = fstatSync(fd);
     if (!st.isFile()) throw unreadable();
-    const want = Math.min(st.size, ARTIFACT_READ_BYTES);
-    const buf = Buffer.alloc(want);
-    let n = 0;
-    while (n < want) {
-      const r = readSync(fd, buf, n, want - n, n);
-      if (r === 0) break;
-      n += r;
-    }
-    const truncated = st.size > ARTIFACT_READ_BYTES;
-    const text = truncated ? wholeChars(buf.subarray(0, n)) : buf.subarray(0, n).toString('utf8');
-    return { name, bytes: st.size, truncated, text };
-  } finally {
+    return { fd, size: st.size };
+  } catch (e) {
     closeSync(fd);
+    throw e;
   }
 }

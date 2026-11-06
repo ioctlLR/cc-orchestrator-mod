@@ -3,6 +3,7 @@
 // and the uplink fleetd dials.
 import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
 import { appFetch } from './app.ts';
+import { filesFetch } from './files.ts';
 import { authHandler } from './auth.ts';
 import type { Env } from './env.ts';
 import { mcpHandler } from './mcp.ts';
@@ -51,6 +52,8 @@ export default {
     const path = new URL(req.url).pathname;
     if (path === '/uplink') return uplinkUpgrade(req, env);
     if (path.startsWith('/watchdog/')) return watchdog(req, env, path);
+    const files = await filesFetch(req, env);
+    if (files) return files;
     const app = await appFetch(req, env);
     if (app) return app;
     provider ??= new OAuthProvider<Env>({

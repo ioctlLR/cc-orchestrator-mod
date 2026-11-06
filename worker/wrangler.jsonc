@@ -4,6 +4,8 @@
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  // Item 10. Lifecycle rules (set once, STEP-5-PLAN "Deploying item 10"): up/ expires after 7 days, dl/ after 1.
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "fleet-files" }],
   "durable_objects": { "bindings": [{ "name": "UPLINK", "class_name": "Uplink" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Uplink"] }],
   // The watchdog's silence check (STEP-5-PLAN item 7): every 5 minutes, alert after 15 without a beat.

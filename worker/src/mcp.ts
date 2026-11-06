@@ -2,11 +2,22 @@
 // response per POST, no sessions, no SSE (SPIKE §17 B: claude.ai accepts it). Every tool call goes down
 // the uplink on the 'connector' channel with the token's Google subject; fleetd picks the account.
 import type { Env, Props } from './env.ts';
+import { downloadLink, uploadLink } from './files.ts';
 import type { Reply } from './uplink.ts';
 import { isPlainObject } from './util.ts';
 
 type Schema = { type: 'object'; properties: Record<string, unknown>; required?: string[]; additionalProperties: false };
-interface Tool { name: string; call: string; description: string; inputSchema: Schema }
+interface Tool {
+  name: string; call: string; description: string; inputSchema: Schema;
+  /** The Worker's own step around the call (item 10's links); absent, the call's reply is the result. */
+  run?: (env: Env, googleSub: string, args: Record<string, unknown>) => Promise<Reply>;
+}
+
+type Call = (env: Env, sub: string, call: string, body: Record<string, unknown>) => Promise<Reply>;
+const down: Call = async (env, sub, call, body) =>
+  (await env.UPLINK.get(env.UPLINK.idFromName('fleet')).call({ channel: 'connector', google_sub: sub, call, body })) as Reply;
+/** A connector answer's inner data (fleetd fences connector answers as { note, data }). */
+const inner = (r: Extract<Reply, { ok: true }>) => ((r.data as { data?: Record<string, unknown> } | null)?.data ?? {});
 
 const id = { type: 'integer', minimum: 1 };
 const text = { type: 'string', minLength: 1 };
@@ -68,6 +79,27 @@ export const TOOLS: readonly Tool[] = [
     inputSchema: { type: 'object', properties: { items: { type: 'array', minItems: 1, items: {
       type: 'object', properties: { kind: { type: 'string', enum: ['completion', 'wait', 'parcel'] }, id },
       required: ['kind', 'id'], additionalProperties: false } } }, required: ['items'], additionalProperties: false } },
+  { name: 'fleet_upload_link', call: 'upload_link',
+    description: "Returns a one-time link to the fleet web app's upload page, valid for 1 hour. Give it to the person: on that page they pick one file (at most 100 MB), which becomes a parcel in the fleet. "
+      + "Use it for a file uploaded into this chat or an artifact you have, since files cannot pass through the chat itself. `to` names the account the parcel goes to (default: this person); `note` is the parcel's note.",
+    inputSchema: { type: 'object', properties: { to: text, note: { type: 'string', maxLength: 500 } }, additionalProperties: false },
+    run: async (env, sub, args) => {
+      const r = await down(env, sub, 'upload_link', args.to === undefined ? {} : { to: args.to });
+      if (!r.ok) return r;
+      const to = String(inner(r).to);
+      return { ok: true, data: { link: await uploadLink(env, sub, to, typeof args.note === 'string' ? args.note : undefined), to, valid_for: '1 hour, one upload' } };
+    } },
+  { name: 'fleet_download_link', call: 'download_link',
+    description: "Returns a one-time link, valid for 24 hours, that downloads one file from the fleet: a parcel's file (`parcel` and its item `name`, from fleet_parcel_read) or a task's artifact (`task` and `artifact`, from fleet_result). "
+      + 'Give the link to the person. If `ready` is false the fleet is still sending the file, and the page says to try again shortly.',
+    inputSchema: { type: 'object', properties: { parcel: id, name: text, task: id, artifact: { type: 'string', minLength: 1, maxLength: 4096 } }, additionalProperties: false },
+    run: async (env, sub, args) => {
+      const key = `dl/${crypto.randomUUID()}`;
+      const r = await down(env, sub, 'download_link', { ...args, key });
+      if (!r.ok) return r;
+      const d = inner(r);
+      return { ok: true, data: { link: await downloadLink(env, key, String(d.name)), name: d.name, bytes: d.bytes, ready: d.ready, valid_for: '24 hours, one download' } };
+    } },
 ];
 
 const byName = new Map(TOOLS.map((t) => [t.name, t]));
@@ -105,9 +137,8 @@ export const mcpHandler = {
         if (!tool) return rpcErr(msg.id, -32602, `unknown tool: ${String(p.name)}`);
         const args = p.arguments ?? {};
         if (!isPlainObject(args)) return rpcErr(msg.id, -32602, 'arguments must be an object');
-        const stub = env.UPLINK.get(env.UPLINK.idFromName('fleet'));
-        const reply = await stub.call({ channel: 'connector', google_sub: ctx.props.google_sub, call: tool.call, body: args });
-        return rpcOk(msg.id, toolResult(reply as Reply));
+        const reply = await (tool.run ?? ((e, s, a) => down(e, s, tool.call, a)))(env, ctx.props.google_sub, args);
+        return rpcOk(msg.id, toolResult(reply));
       }
       default:
         return rpcErr(msg.id, -32601, `no method ${msg.method}`);

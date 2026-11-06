@@ -93,6 +93,7 @@ import { peerCred } from '../socket/peer.ts';
 import { issueCall, issueLinkCall, issueOpenCall, issuesCall } from '../socket/handlers/issue.ts';
 import { readUplinkConfig, UplinkClient } from '../uplink/client.ts';
 import { makeDispatcher } from '../uplink/dispatch.ts';
+import { fileCalls, pullUploads, type FilesDeps } from '../uplink/files.ts';
 import { ProjectInference } from '../uplink/project.ts';
 import { issuePusher } from '../uplink/push.ts';
 import { SocketServer } from '../socket/server.ts';
@@ -660,11 +661,13 @@ export function wireFleetd(d: WireDeps): Fleetd {
       let cfg;
       try { cfg = readUplinkConfig(p.configDir); } catch (e) { log('error', 'uplink: off', { err: errText(e) }); return; }
       if (cfg === undefined || server === undefined) return;
+      const files: FilesDeps = { store, config, paths: { tasks: p.tasks, parcels: p.parcels }, base: cfg.base, key: cfg.key };
       const dispatch = makeDispatcher({
-        config, server, own: [issueCall({ store, config }), issueOpenCall({ store, config }), issuesCall({ store, config }), issueLinkCall({ store, config })], now: () => clock.now(),
+        config, server, now: () => clock.now(),
+        own: [issueCall({ store, config }), issueOpenCall({ store, config }), issuesCall({ store, config }), issueLinkCall({ store, config }), ...fileCalls(files)],
         ...(projectInference !== undefined ? { project: projectInference } : {}),
       });
-      const client = new UplinkClient({ url: cfg.url, key: cfg.key, clock, dispatch });
+      const client = new UplinkClient({ url: cfg.url, key: cfg.key, clock, dispatch, onConnect: () => { void pullUploads(files); } });
       uplink = client;
       store.issues.onChange = issuePusher({ store, config, workerUrl: cfg.base, uplink: client });
       client.start();

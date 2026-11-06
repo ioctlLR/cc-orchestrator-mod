@@ -82,6 +82,8 @@ export interface UplinkDeps {
   dispatch: (frame: unknown) => Promise<unknown>;
   socket?: SocketFactory;
   random?: () => number;
+  /** Called on each connect (the upload pull, item 10). */
+  onConnect?: () => void;
 }
 
 export class UplinkClient {
@@ -132,6 +134,7 @@ export class UplinkClient {
       if (this.#ws !== ws) return;
       this.#openedAt = this.#d.clock.now();
       log('info', 'uplink: connected');
+      try { this.#d.onConnect?.(); } catch (error) { log('warn', 'uplink: onConnect failed', { error: String(error) }); }
       this.#ping = this.#d.clock.setInterval(() => { try { ws.send(JSON.stringify({ type: 'ping' })); } catch { /* onclose follows */ } }, PING_MS);
     };
     ws.onmessage = (ev) => { if (this.#ws === ws) void this.#onFrame(ws, ev.data); };

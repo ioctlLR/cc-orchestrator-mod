@@ -66,6 +66,7 @@ describe('helpers', () => {
       fleet_assign: 'create_task', fleet_status: 'status', fleet_result: 'result', fleet_answer: 'answer',
       fleet_cancel: 'cancel', fleet_retry: 'retry', fleet_unseen: 'unseen', fleet_parcel_list: 'parcel_list',
       fleet_parcel_read: 'parcel_read', fleet_issue: 'issue', fleet_mark_seen: 'mark_seen',
+      fleet_upload_link: 'upload_link', fleet_download_link: 'download_link',
     });
     for (const t of TOOLS) expect(t.inputSchema.additionalProperties).toBe(false);
   });

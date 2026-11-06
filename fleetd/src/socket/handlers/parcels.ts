@@ -51,7 +51,7 @@ function isCanonicalBase64(s: string): boolean {
 }
 
 /** A plain basename: not empty, at most 255 UTF-8 bytes, no '/', no NUL, no newline, not '.', '..' or '.git' (any case). */
-function isPlainName(n: string): boolean {
+export function isPlainName(n: string): boolean {
   if (n === '' || Buffer.byteLength(n, 'utf8') > 255 || n.includes('/') || n.includes('\0') || n.includes('\n')) return false;
   if (n === '.' || n === '..' || n.toLowerCase() === '.git') return false;
   return true;
@@ -91,16 +91,18 @@ const sendSchema = strict({
  * recipient is the other one whatever `to` says, unless `to` names the sender; with more accounts
  * `to` is required and must name another account.
  */
+/** The account whose key or one of whose names is `name`, case-insensitively. */
+export function matchAccount(cfg: FleetConfig, name: string): AccountName | undefined {
+  const lower = name.toLowerCase();
+  for (const [key, a] of cfg.accounts) {
+    if (key.toLowerCase() === lower || a.names.some((n) => n.toLowerCase() === lower)) return key;
+  }
+  return undefined;
+}
+
 function resolveRecipient(cfg: FleetConfig, sender: AccountName, to: string | undefined): AccountName {
   const keys = [...cfg.accounts.keys()];
-  const match = (name: string): AccountName | undefined => {
-    const lower = name.toLowerCase();
-    for (const key of keys) {
-      const a = cfg.accounts.get(key)!;
-      if (key.toLowerCase() === lower || a.names.some((n) => n.toLowerCase() === lower)) return key;
-    }
-    return undefined;
-  };
+  const match = (name: string) => matchAccount(cfg, name);
   if (keys.length === 2) {
     if (to !== undefined && match(to) === sender) throw badRequest(`a parcel cannot be sent to its sender (${sender})`);
     return keys.find((k) => k !== sender)!;
@@ -151,38 +153,52 @@ function parcelSend(deps: ParcelDeps): CallSpec<ParcelSendReq, ParcelSendRes> {
       }
       if (total > caps.total_bytes) throw new CallError('too_large', `a parcel's files are at most ${caps.total_bytes} bytes`);
 
-      // The id a rolled-back rowid leaves for the next insert: clear a stale <id>/ first.
-      const id = deps.store.parcels.nextId();
-      const dir = join(deps.parcelsDir, String(id));
-      const rows: NewParcelItem[] = items.map((it, i) =>
+      const id = writeParcel(deps, sender, recipient, req.note, items.map((it, i) =>
         it.kind === 'text' ? { kind: 'text', value: it.text }
           : it.kind === 'link' ? { kind: 'link', value: it.url }
-            : { kind: it.kind, value: it.name, path: `${id}/${it.name}`, bytes: bytes[i]!.length });
-      try {
-        // A failure anywhere from here (ENOSPC, ENAMETOOLONG, the insert) leaves nothing under parcelsDir.
-        rmSync(dir, { recursive: true, force: true });
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
-        items.forEach((it, i) => {
-          if (it.kind === 'file' || it.kind === 'git') writeFileSync(join(dir, it.name), bytes[i]!, { mode: 0o600 });
-        });
-        deps.store.tx(() => {
-          const pid = deps.store.parcels.create({ sender, recipient, note: req.note, items: rows });
-          if (pid !== id) throw new Error(`parcel id moved: expected ${id}, got ${pid}`);
-          // The arrival issue names only the sender: none of the note, text, URLs or item names.
-          deps.store.issues.raise({
-            account: recipient, kind: 'parcel', standalone_key: `parcel:${pid}`,
-            title: `Parcel from ${sender}`, text: `A parcel arrived from ${sender}.`,
-          });
-        });
-      } catch (e) {
-        try {
-          rmSync(dir, { recursive: true, force: true });
-        } catch { /* the original error is the one answered (and logged) */ }
-        throw e;
-      }
+            : { kind: it.kind, name: it.name, data: bytes[i]! }));
       return { parcel: id };
     }),
   };
+}
+
+export type ParcelContent = { kind: 'text'; value: string } | { kind: 'link'; value: string }
+  | { kind: 'file'; name: string; data: Buffer } | { kind: 'git'; name: string; data: Buffer };
+
+/**
+ * Stores a checked parcel: its file and git bytes under <parcelsDir>/<id>/, and in one transaction the parcel and the
+ * recipient's arrival issue. Callers have checked names, caps and the recipient; sender may equal recipient (an upload, §10).
+ */
+export function writeParcel(deps: Pick<ParcelDeps, 'store' | 'parcelsDir'>, sender: AccountName, recipient: AccountName, note: string, items: ParcelContent[]): number {
+  // The id a rolled-back rowid leaves for the next insert: clear a stale <id>/ first.
+  const id = deps.store.parcels.nextId();
+  const dir = join(deps.parcelsDir, String(id));
+  const rows: NewParcelItem[] = items.map((it) =>
+    it.kind === 'text' || it.kind === 'link' ? { kind: it.kind, value: it.value }
+      : { kind: it.kind, value: it.name, path: `${id}/${it.name}`, bytes: it.data.length });
+  try {
+    // A failure anywhere from here (ENOSPC, ENAMETOOLONG, the insert) leaves nothing under parcelsDir.
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    for (const it of items) if (it.kind !== 'text' && it.kind !== 'link') writeFileSync(join(dir, it.name), it.data, { mode: 0o600 });
+    deps.store.tx(() => {
+      const pid = deps.store.parcels.create({ sender, recipient, note, items: rows });
+      if (pid !== id) throw new Error(`parcel id moved: expected ${id}, got ${pid}`);
+      // The arrival issue names only the sender: none of the note, text, URLs or item names.
+      deps.store.issues.raise({
+        account: recipient, kind: 'parcel', standalone_key: `parcel:${pid}`,
+        ...(sender === recipient
+          ? { title: 'Your upload arrived', text: 'A file you uploaded through the web app is now a parcel in your inbox.' }
+          : { title: `Parcel from ${sender}`, text: `A parcel arrived from ${sender}.` }),
+      });
+    });
+  } catch (e) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch { /* the original error is the one answered (and logged) */ }
+    throw e;
+  }
+  return id;
 }
 
 // ---------------------------------------------------------------------------------------------

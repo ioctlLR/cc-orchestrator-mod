@@ -63,7 +63,8 @@ export class Uplink extends DurableObject<Env> {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, google_sub TEXT NOT NULL,
       p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v INTEGER NOT NULL);`);
+      CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS used_links (n TEXT PRIMARY KEY, exp INTEGER NOT NULL);`);
   }
 
   // ---- Web Push (STEP-5-PLAN item 6): subscriptions live here so alerts work while fleetd is down. ----
@@ -96,6 +97,12 @@ export class Uplink extends DurableObject<Env> {
       }
     }
     return sent;
+  }
+
+  /** Uses up a one-time link (item 10): true the first time for `n`, false after. Expired rows are dropped. */
+  async useOnce(n: string, exp: number): Promise<boolean> {
+    this.ctx.storage.sql.exec('DELETE FROM used_links WHERE exp < ?', Date.now());
+    return this.ctx.storage.sql.exec('INSERT OR IGNORE INTO used_links (n, exp) VALUES (?, ?)', n, exp).rowsWritten > 0;
   }
 
   // ---- The watchdog (STEP-5-PLAN item 7). ----

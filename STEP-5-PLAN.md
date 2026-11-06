@@ -2,31 +2,46 @@
 
 ## For humans
 
-What changed: 2026-11-06 02:34 -06:00. Items 8, 9 and 11 built, reviewed and committed (not deployed); item 10 blocked on R2. 2026-11-05 23:30 -06:00: first version.
-Human section checked: 2026-11-06 02:34 -06:00
+What changed: 2026-11-06 07:20 -06:00. Item 10 built on your rulings (not deployed); items 8, 9 and 11 deployed by you; two owner todos added to your checklist. 2026-11-06 02:34 -06:00: items 8, 9 and 11 built, reviewed and committed; item 10 blocked on R2. 2026-11-05 23:30 -06:00: first version.
+Human section checked: 2026-11-06 07:20 -06:00
 
 **Read this first**
 
 - **Goal:** chat with the fleet from claude.ai (web and Android) before Saturday 2026-11-07 morning, with a watchdog for the remote week. Items 1–7 have been live since 2026-11-06 02:06.
-- **New 2026-11-06 02:34: items 8, 9 and 11 are built but not deployed.** All suites pass, and a fresh review's findings are fixed. The fleetd half needs your sudo password, so the Worker waits too and both go out together. Deploy steps are in "Deploying items 8–9" below.
+- **New 2026-11-06 07:20: item 10 is built, not deployed.** A claude.ai chat hands out one-time links: an upload page whose file becomes a parcel, and a download of a parcel's file or a task's artifact. Your rulings: 100 MB a file, upload links last 1 hour, download links 24 hours, unpulled uploads are kept 7 days, and an upload is a parcel to the asker unless the chat names someone. Deploy steps are in "Deploying item 10" below. Items 8, 9 and 11 are deployed (you, 2026-11-06).
 - **Item 11, your rulings (2026-11-06), all built:** fleetd never reads artifacts, so the chat that has one sends the file. `fleet_unseen` no longer marks anything seen, and `fleet_mark_seen` exists at the terminal too. Claude Code denies the claude.ai connector's copies of the mod's tools. You picked "when the mod is attached"; I built it as always, in either mode, since the connector's copy needs fleetd up too. Say if you want it narrower. S1 stands, and DESIGN now says so.
-- **Item 10 is blocked:** R2 isn't enabled on the Cloudflare account. Enabling it in the dashboard needs a payment method, even on the free tier. Alternatively, uploads could stream down the uplink with no storage at all. Your choice; nothing is built.
-- **Yours to check on the phone after deploying:** that the inbox opens, that a push opens its item, that "Talk to Claude about this" prefills a chat in the Claude Android app, and that an ask's Approve button works.
+- **Yours to check on the phone:** the list under "Your testing checklist" below.
 
 ### The items
 
-| # | Item | Priority | State (2026-11-06 02:34) |
+| # | Item | Priority | State (2026-11-06 07:20) |
 |---|---|---|---|
 | 1–7 | Records, Worker, uplink, allowlist, connector tools, Web Push, watchdog | MVP / required | live |
-| 8 | Web-app inbox: items, seen-acks, answers, approval buttons, merge report | good to have | built, not deployed |
-| 9 | "Talk to Claude about this" link with a nonce | good to have | built, not deployed; Android check is yours |
-| 10 | Uploads and downloads through R2 | good to have | blocked: R2 not enabled |
+| 8 | Web-app inbox: items, seen-acks, answers, approval buttons, merge report | good to have | deployed; phone checks are yours |
+| 9 | "Talk to Claude about this" link with a nonce | good to have | deployed; Android check is yours |
+| 10 | Uploads and downloads through R2 | good to have | built, not deployed |
 | 11 | Your rulings (above) | good to have | built; DESIGN updated |
 | 12 | `policy.json` settings for links and items | after the week | |
 | 13 | The second person end to end | after the week | |
 | 14 | Step 6: band, pane, `/fleet` commands | after the week | |
 
-### Deploying items 8–9
+### Your testing checklist
+
+1. The inbox opens on the phone, and a push opens its item.
+2. "Talk to Claude about this" prefills a chat in the Claude Android app.
+3. An ask's Approve button works, from the notification and from the item page.
+4. After deploying item 10: in a claude.ai chat, ask for an upload link, upload a file from the phone, and see the parcel arrive (`fleet_parcel_list`). Then ask for a download link for that file and download it. Opening a link only shows a page; the upload or the Download button uses it up.
+5. Owner todo, not built: `fleet_assign` wants the full project key (`local/afward/…`). See how much it gets in the way when typing on the phone.
+6. Owner todo, not built: `fleet_result` doesn't show why a failed attempt failed (the error is only in fleetd's log). Note whether you need it while away.
+
+### Deploying item 10
+
+1. Create the bucket and its two expiry rules, once: in `worker/`, `npx wrangler r2 bucket create fleet-files`, then `npx wrangler r2 bucket lifecycle add fleet-files up-7d up/ --expire-days 7 -y` and `npx wrangler r2 bucket lifecycle add fleet-files dl-1d dl/ --expire-days 1 -y`.
+2. `fleetd/bin/fleet deploy` (asks for your sudo password), then `sudo systemctl --user -M fleet@ restart fleetd.service`. No store migration this time.
+3. `worker/deploy.sh` (no `--secrets`).
+4. Reconnect the claude.ai connector, or start a new chat, so it lists the two new tools.
+
+### Deploying items 8–9 (done 2026-11-06)
 
 Run these in order from the repo, on the latest `build/step-2` commit:
 
@@ -120,6 +135,12 @@ If you deploy only the Worker, the inbox shows an error until fleetd is updated.
 - **Chat link:** `chatUrl(id, nonce)` puts only fleetd's values inside `<fleetMessage>`. A title can carry agent text, and the wrapper vouches for its contents, so the model reads the title from `fleet_issue`'s fenced answer. The nonce is one per issue, minted on first use, and never expires (shortcut until item 12).
 - **Known and accepted:** opening an item is a GET that marks it seen, so a cross-site top-level link can clear an unseen mark and do nothing more (shortcut noted in `app.ts`). `/app/act` needs JSON, a same-origin `Origin` and the session cookie.
 - **Mod:** `connectorTwin` in `mode.ts` denies `mcp__claude_ai_fleet__<name>` for any `<name>` in `TOOL_SCHEMAS`, in either mode and for subagents too. `fleet_issue` has no mod twin and passes when the mode is off.
-- **Item 10 options for the owner:** (a) R2, as designed, after enabling it in the dashboard; (b) chunked frames down the uplink while fleetd is connected, with no storage, refused when fleetd is offline (check the Workers WebSocket message-size limit first; not verified here).
+- **Item 10 options (settled 2026-11-06: R2, as designed):** the alternative was chunked frames down the uplink with no storage, refused while fleetd is offline.
 - **Pending items are matched by top root on both sides:** a user check raises its issue on its own pipeline's root (`templates/plain.ts`), while asks and completions raise theirs on the top root. One pipeline tree can therefore have two issues, which DESIGN §9's "one issue per top-level pipeline" doesn't intend. That predates this change and is not fixed here.
-- **Tests at the final commit:** fleetd 6063/0 (full suite on the final code), integration 10/0, mod 489/0, Worker 24/0.
+### 10 as built (2026-11-06)
+
+- **Worker** (`worker/src/files.ts`): links are `seal`ed with `SESSION_KEY` and carry `k: 'up' | 'dl'`, so neither works as the other or as a session. Single use is the Uplink DO's `used_links` table (`useOnce`), spent only by the upload PUT and the download POST. A GET only shows a page, because chat apps and phones prefetch links. The download POST answers 409 "not ready" without spending the link until the object exists. `/files/*` is fleetd's, on the uplink key: list `up/`, get, PUT under `dl/` only, DELETE under `up/` only. The R2 binding is `FILES`, bucket `fleet-files`. Nothing in the Worker deletes `dl/` objects; the 1-day rule does.
+- **fleetd** (`fleetd/src/uplink/files.ts`): `upload_link` and `download_link` are on the connector allowlist, `upload_done` on the web one. File bytes never ride the uplink (frames over 1 MiB are dropped, calls time out at 25 s). `download_link` PUTs to `/files/<key>` and answers after at most 15 s with `ready`. The pull runs on `upload_done` and on each uplink connect, one at a time. Each upload becomes a parcel from the uploader (its `google_sub`) to the link's `to`, written by `writeParcel` (split out of `parcel_send`), then is deleted. The 100 MB cap is the uploads' own; `policy.parcel_caps` (50 MB a file by default) still governs `parcel_send`. A self-parcel's arrival issue reads "Your upload arrived".
+- **Shortcuts:** a failed R2 put still spends the upload link; a failed delete after the pull makes a second parcel on the next pull; an upload whose uploader or recipient is unknown is skipped and left for the 7-day rule. Each is noted in the code.
+- **Not reachable from claude.ai yet:** `parcel_import` is not on the connector allowlist, so an uploaded parcel is imported from a terminal chat.
+- **Tests at item 10's commit:** fleetd 6067/0 (4 skipped), integration 56/0, Worker 31/0; the mod is unchanged.

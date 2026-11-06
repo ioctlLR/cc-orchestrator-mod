@@ -4,6 +4,8 @@ import type { Uplink } from './uplink.ts';
 export interface Env {
   OAUTH_KV: KVNamespace;
   UPLINK: DurableObjectNamespace<Uplink>;
+  /** Uploads (up/) and downloads (dl/) in transit (item 10); the bucket's lifecycle rules expire them. */
+  FILES: R2Bucket;
   OAUTH_PROVIDER: OAuthHelpers;
   /** The Worker's own origin, e.g. https://cc-orchestrator.example.com (no trailing slash). */
   BASE: string;
