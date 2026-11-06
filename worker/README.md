@@ -20,7 +20,7 @@ The fleet's Cloudflare Worker: the claude.ai connector (`/mcp`, OAuth with clien
 
 ## Commands (from `worker/`)
 
-- `npm install --no-workspaces` (its own lockfile; the root `npm install` would also hoist it)
+- `npm install --no-workspaces` (its own lockfile; not a root workspace, since the root workspaces feed `fleet deploy stage`)
 - `npm run check` (tsc), `npm test` (vitest in workerd via `@cloudflare/vitest-plugin`), `npm run build` (bundle, no upload)
 - Deploy: `printf %s "$(sed -n 1p ~/.config/fleet/google-oauth)" | npx wrangler secret put GOOGLE_CLIENT_ID`, the same with line 2 for `GOOGLE_CLIENT_SECRET`, `UPLINK_KEY` from fleetd's key file, then `npx wrangler deploy`. Wrangler is already logged in as the owner.
 
