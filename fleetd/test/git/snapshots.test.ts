@@ -84,12 +84,12 @@ interface Fx {
 const startAttempt = (store: Store, task: TaskId) =>
   store.attempts.start({ task, endpoint: 'local', model: 'm', account: 'owner', agent_type_def: {}, template_def: {} });
 
-async function fixture(o: { before?: (src: string, clone: string) => void } = {}): Promise<Fx> {
+async function fixture(o: { before?: (src: string, clone: string) => void; files?: Record<string, string> } = {}): Promise<Fx> {
   const root = tmpDir('fleetd-snap-');
   const p = paths({ stateDir: path.join(root, 'state'), configDir: path.join(root, 'config'), socket: path.join(root, 'run', 'fleetd.sock') });
   ensureGitconfig(p);
   const cfg = loadHarnessConfig(root);
-  const c = fleetClone(path.join(p.projects, ...KEY.split('/')), path.join(root, 'src'), { files: BASE });
+  const c = fleetClone(path.join(p.projects, ...KEY.split('/')), path.join(root, 'src'), { files: o.files ?? BASE });
   o.before?.(c.src, c.clone);
   const store = memoryStore();
   const wt = new GitWorktrees({ paths: p, store, config: () => cfg });
@@ -217,6 +217,15 @@ describe('snapshot: refs/fleet/<root>/<task>/<attempt>/<seq>, off the branch (§
     fx.store.attempts.end(fx.attempt, { state: 'failed' });
     const next = startAttempt(fx.store, fx.impl);
     assert.equal((await fx.snaps.snapshot(next, 'end')).ref, `refs/fleet/${fx.card}/${fx.impl}/${next}/1`);
+  });
+
+  it('a repo that tracks nothing (an empty first commit) snapshots without `add -u` failing (2026-11-06, fleet-s5)', async () => {
+    const fx = await fixture({ files: {} });
+    assert.equal(sh(fx.clone, ['ls-tree', '-r', '--name-only', fx.head]), '', 'precondition: nothing tracked');
+    write(fx.rec.worktree, { 'new.txt': 'n\n' });
+    const s1 = await fx.snaps.snapshot(fx.attempt, 'end');
+    assert.deepEqual(s1.violations, []);
+    assert.equal(sh(fx.clone, ['ls-tree', '-r', '--name-only', s1.ref]), 'new.txt');
   });
 
   it('concurrent snapshots of one attempt never collide, and a leftover ref with no row is neither overwritten nor reused', async () => {

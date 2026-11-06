@@ -384,7 +384,11 @@ export async function buildTree(e: GitEnv, worktree: string, head: string, index
   for (const b of [...badNames].sort()) violations.push({ kind: 'path-encoding', path: cQuote(b) });
 
   const keep = [...gitlinks, ...pinned].map((x) => `:(exclude,literal,top)${x.path}`);
-  await git(ie, ['add', '-u', '--pathspec-from-file=-'], { input: specInput([':(top)', ...keep]) });
+  // With nothing tracked (a repo whose head is an empty commit), `add -u ':(top)'` exits 128: "did not match any
+  // file(s) known to git" (2026-11-06, fleet-s5). Nothing tracked means nothing to update, so it is skipped.
+  if ((await git(ie, ['ls-files', '-z', '--cached'])).bytes.length > 0) {
+    await git(ie, ['add', '-u', '--pathspec-from-file=-'], { input: specInput([':(top)', ...keep]) });
+  }
   if (untracked.length > 0) {
     await git(ie, ['--literal-pathspecs', 'add', '-A', '-f', '--pathspec-from-file=-'], { input: specInput(untracked) });
   }
