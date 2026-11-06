@@ -11,7 +11,7 @@ import { seal, unseal } from './app.ts';
 import { shell, webCall } from './inbox.ts';
 import { bearer, esc, safeEqual } from './util.ts';
 
-export const FILE_MAX_BYTES = 100 * 1024 * 1024;
+export const FILE_MAX_BYTES = 100_000_000;   // Cloudflare's free-plan body limit is 100 MB, not MiB
 export const UPLOAD_LINK_MS = 3_600_000;
 export const DOWNLOAD_LINK_MS = 86_400_000;
 
@@ -63,7 +63,7 @@ export async function filesFetch(req: Request, env: Env): Promise<Response | nul
     if (req.method !== 'PUT') return new Response('method not allowed', { status: 405 });
     const size = Number(req.headers.get('Content-Length') ?? NaN);
     if (!Number.isInteger(size) || size < 0) return new Response('a length is required', { status: 411 });
-    if (size > FILE_MAX_BYTES) return new Response(`a file is at most ${FILE_MAX_BYTES / 1048576} MB`, { status: 413 });
+    if (size > FILE_MAX_BYTES) return new Response('a file is at most 100 MB', { status: 413 });
     let name: string;
     try { name = decodeURIComponent(req.headers.get('X-File-Name') ?? ''); } catch { name = ''; }
     if (!plainName(name)) name = 'upload';

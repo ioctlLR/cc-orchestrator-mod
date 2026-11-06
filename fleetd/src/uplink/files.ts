@@ -27,7 +27,7 @@ import { log } from '../util/log.ts';
 import { accountOf } from './dispatch.ts';
 
 /** The most one upload or download carries (owner, 2026-11-06; the free plan's request-body limit). Uploads use this, not policy.parcel_caps. */
-export const FILE_MAX_BYTES = 100 * 1024 * 1024;
+export const FILE_MAX_BYTES = 100_000_000;   // Cloudflare's free-plan body limit is 100 MB, not MiB
 /** How long download_link waits for its PUT before answering anyway (the Worker's call times out at 25 s). */
 export const DOWNLOAD_WAIT_MS = 15_000;
 
