@@ -2,40 +2,40 @@
 
 ## For humans
 
-What changed: 2026-11-05 23:30 -06:00. First version, from the owner's priorities after spikes A and B (SPIKE.md §17).
-Human section checked: 2026-11-05 23:30 -06:00
+What changed: 2026-11-06 02:34 -06:00. Items 8, 9 and 11 built, reviewed and committed (not deployed); item 10 blocked on R2. 2026-11-05 23:30 -06:00: first version.
+Human section checked: 2026-11-06 02:34 -06:00
 
 **Read this first**
 
-- **Goal:** chat with the fleet from claude.ai (web and Android) before Saturday 2026-11-07 morning, with a watchdog for the remote week. The second person's side and step 6 come after the week.
-- **Order (owner, 2026-11-05 23:25):** items 1–5 are the MVP; item 6 (Web Push) is required because this is a trial-by-fire deployment; item 7 (the watchdog) was ruled part of step 5 on 2026-11-05; items 8–11 are good to have; item 12 can wait until after the week; items 13–14 come after the week.
-- **Needs you now:** a Google OAuth client (item 2, steps below). Later: the NOPASSWD sudo rule for the watchdog (item 7).
-- **Decided:** settings live as proposed (below); deploys use pinned wrangler, already logged in; the heartbeat is stored in the uplink's Durable Object, beats every 5 minutes and alerts after 15.
-- **Status 2026-11-06 02:06:** items 1–7 are live and tested: the connector on web and Android, Web Push, the first task, the watchdog's dead-man's switch, and the way in through `claude rc`. A new session takes items 8–11.
-- **Item 11 rulings (owner, 2026-11-06):**
-  - Artifacts: fleetd never reads one. The chat that has it materializes it: a Claude Code chat reads it with its Artifact tool and sends the file in the parcel; a claude.ai chat uses `fleet_upload_link` (item 10). A bare artifact URL is stored as a link only.
-  - Connector tools in Claude Code: the client mod's allowlist guard denies `mcp__claude_ai_fleet__*` while the mod is attached, with a reason naming the matching `fleet_*` tool.
-  - `fleet_unseen`: follow DESIGN §10. Reading leaves the seen state alone everywhere; the terminal mod gets `fleet_mark_seen` too.
-  - S1 stands (owner, 2026-11-06): the Worker is the only push sender and its Durable Object holds the subscriptions; DESIGN §8/§9 are amended to match.
+- **Goal:** chat with the fleet from claude.ai (web and Android) before Saturday 2026-11-07 morning, with a watchdog for the remote week. Items 1–7 have been live since 2026-11-06 02:06.
+- **New 2026-11-06 02:34: items 8, 9 and 11 are built but not deployed.** All suites pass, and a fresh review's findings are fixed. The fleetd half needs your sudo password, so the Worker waits too and both go out together. Deploy steps are in "Deploying items 8–9" below.
+- **Item 11, your rulings (2026-11-06), all built:** fleetd never reads artifacts, so the chat that has one sends the file. `fleet_unseen` no longer marks anything seen, and `fleet_mark_seen` exists at the terminal too. Claude Code denies the claude.ai connector's copies of the mod's tools, in either mode. S1 stands, and DESIGN now says so.
+- **Item 10 is blocked:** R2 isn't enabled on the Cloudflare account. Enabling it in the dashboard needs a payment method, even on the free tier. Alternatively, uploads could stream down the uplink with no storage at all. Your choice; nothing is built.
+- **Yours to check on the phone after deploying:** that the inbox opens, that a push opens its item, that "Talk to Claude about this" prefills a chat in the Claude Android app, and that an ask's Approve button works.
 
 ### The items
 
-| # | Item | Priority |
-|---|---|---|
-| 1 | Records: SPIKE §17, DESIGN §15, this plan | MVP (done) |
-| 2 | Worker skeleton: `worker/` workspace, claude.ai sign-in (CIMD), Google sign-in, two-address allowlist | MVP |
-| 3 | Uplink: Durable Object (hibernating WebSocket), fleetd's outbound client, "fleet offline" | MVP |
-| 4 | fleetd's per-channel allowlist, the account from the Google subject | MVP |
-| 5 | Connector tools over the uplink: the terminal set plus `fleet_issue` and `fleet_mark_seen` | MVP |
-| 6 | Web Push: VAPID keys, a subscribe page, subscriptions in fleetd's store, a push per issue | required |
-| 7 | Watchdog: host unit, restarts, logs, `claude rc` launch, alerts, heartbeat | required |
-| 8 | Web-app inbox: items, seen-acks, answers, approval buttons, merge report | good to have |
-| 9 | "Talk to Claude about this" link with a nonce (spike first) | good to have |
-| 10 | Uploads and downloads through R2 | good to have |
-| 11 | Your two rulings (above) | good to have |
-| 12 | `policy.json` settings for links and items | after the week |
-| 13 | The second person end to end | after the week |
-| 14 | Step 6: band, pane, `/fleet` commands | after the week |
+| # | Item | Priority | State (2026-11-06 02:34) |
+|---|---|---|---|
+| 1–7 | Records, Worker, uplink, allowlist, connector tools, Web Push, watchdog | MVP / required | live |
+| 8 | Web-app inbox: items, seen-acks, answers, approval buttons, merge report | good to have | built, not deployed |
+| 9 | "Talk to Claude about this" link with a nonce | good to have | built, not deployed; Android check is yours |
+| 10 | Uploads and downloads through R2 | good to have | blocked: R2 not enabled |
+| 11 | Your rulings (above) | good to have | built; DESIGN updated |
+| 12 | `policy.json` settings for links and items | after the week | |
+| 13 | The second person end to end | after the week | |
+| 14 | Step 6: band, pane, `/fleet` commands | after the week | |
+
+### Deploying items 8–9
+
+Run these in order from the repo, on commit 907034e or later:
+
+1. `fleetd/bin/fleet deploy`. It asks for your sudo password, for `sudo -u fleet`.
+2. `sudo systemctl --user -M fleet@ restart fleetd.service`. This store migration (9) can't be undone, so an older release refuses the new store.
+3. `worker/deploy.sh` (no `--secrets`).
+4. Restart Claude Code sessions, including `claude rc`, so they load the new mod. After that, `mcp__claude_ai_fleet__*` calls are denied in Claude Code.
+
+If you deploy only the Worker, the inbox shows an error until fleetd is updated. Pushes still arrive.
 
 ### What you set up for item 2: the Google OAuth client
 
@@ -46,7 +46,7 @@ Human section checked: 2026-11-05 23:30 -06:00
 
 ### Where settings live (owner, 2026-11-05)
 
-- **fleetd side:** `~/.config/fleet/worker.json` holds the Worker's URL. The uplink key, the VAPID private key and the watchdog key are secret files beside the account tokens. Push subscriptions are kept in fleetd's store.
+- **fleetd side:** `~/.config/fleet/worker.json` holds the Worker's URL. The uplink key, the VAPID private key and the watchdog key are secret files beside the account tokens. Push subscriptions live in the Worker's Durable Object (ruling S1).
 - **Worker side:** wrangler secrets. The two-address Google allowlist is a Worker variable, because the Worker does the sign-in.
 
 <!-- agents: read the whole file. Humans can stop here. -->
@@ -104,8 +104,21 @@ Human section checked: 2026-11-05 23:30 -06:00
 
 ### Rulings made while building
 
-- **S1 (orchestrator, 2026-11-05 23:35; the owner may veto):** the Worker is the only Web Push sender and the only holder of the VAPID key. The reason: watchdog alerts must work while fleetd is down. fleetd asks for a push with an uplink frame `{type:'push', google_sub, title, body, tag, url}`. Subscriptions live in the Uplink DO's SQLite (`push_subs`). fleetd's store keeps none for now, which deviates from the 2026-11-05 ruling "subscriptions are state in fleetd's store": fleetd only asks the DO for a count (`push_subs` frame). Revisit with item 8. This overrides §6's "VAPID via web-push in fleetd".
+- **S1 (orchestrator, 2026-11-05 23:35; the owner may veto):** the Worker is the only Web Push sender and the only holder of the VAPID key. The reason: watchdog alerts must work while fleetd is down. fleetd asks for a push with an uplink frame `{type:'push', google_sub, title, body, tag, url}`. Subscriptions live in the Uplink DO's SQLite (`push_subs`). fleetd's store keeps none: fleetd only asks the DO for a count (`push_subs` frame). The owner upheld this on 2026-11-06, and DESIGN §8, §9 and §11 now say so. This overrides §6's "VAPID via web-push in fleetd".
 - **S2:** claude.ai sign-in is CIMD-only; DCR is off. The Google step comes after consent (the library's flow). Google's ID token is checked for issuer, audience, expiry and email_verified, but not its signature (it comes straight from Google's token endpoint over TLS, as OIDC allows). The web app and the connector share the one redirect URI `/google/callback`, told apart by a state starting `app.`.
 - **S3:** Web Push is implemented in `worker/src/push.ts` (aes128gcm + VAPID ES256). `@pushforge/builder` 2.0.5 was rejected because it sends the legacy `aesgcm` encoding. `VAPID_PRIVATE_KEY` is a JWK, from which the public key is derived. Pushes carry TTL 24 h, Urgency high, and a Topic derived from the tag.
 - **S4:** `worker/` has its own lockfile (`npm install --no-workspaces`). Tests run on `@cloudflare/vitest-plugin` 1.6.0, which replaced the deprecated vitest-pool-workers.
 - Worker secrets: `UPLINK_KEY`, `WATCHDOG_KEY`, `SESSION_KEY`, `VAPID_PRIVATE_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`. Vars: `ALLOWED_EMAILS`, `OWNER_GOOGLE_SUB`, `VAPID_SUBJECT`.
+
+### 8–9 and 11 as built (2026-11-06)
+
+- **fleetd** (`socket/handlers/issue.ts`): these are the uplink's own calls, `issue { id, nonce? }`, `issue_open { id }`, `issues {}` and `issue_link { id }`; `mark_seen` is now also on the Unix socket (`buildCalls`).
+  - `pendingOf` lists what waits on the issue's person in its top-root tree: asks `routed_to` them, open `user`-rung questions routed to them, and `needs-approval` user checks of their pipelines. The handlers `approve`, `deny` and `answer` stay authoritative.
+  - The web allowlist is `approve`, `deny`, `answer`, `mark_seen`, `issue_open`, `issues`, `issue_link` and `result`. `result` is the merge report: the Worker calls it for the issue's root only when a check is pending. `push_subscribe` is gone (S1).
+- **Seen state:** `SeenRepo.peek` only. `SeenRepo.mark` moves the per-account cursor, so it also marks older items of the same kind seen. `markIssue` writes `issue_seen` (migration 9), so opening one item marks only it. With a fixed cursor, the first page repeats until something is marked seen (shortcut noted in `seen.ts`).
+- **Push buttons:** an ask's push carries `ask` only while exactly one ask is pending in the tree. The review found that `Gate.sweep` raises asks oldest first after an age, so "the newest pending ask" could be one the notice doesn't describe. The service worker's Approve button sends `approve { ask }`, which `parseAct` turns into scope `once`.
+- **Chat link:** `chatUrl(id, nonce)` puts only fleetd's values inside `<fleetMessage>`. A title can carry agent text, and the wrapper vouches for its contents, so the model reads the title from `fleet_issue`'s fenced answer. The nonce is one per issue, minted on first use, and never expires (shortcut until item 12).
+- **Known and accepted:** opening an item is a GET that marks it seen, so a cross-site top-level link can clear an unseen mark and do nothing more (shortcut noted in `app.ts`). `/app/act` needs JSON, a same-origin `Origin` and the session cookie.
+- **Mod:** `connectorTwin` in `mode.ts` denies `mcp__claude_ai_fleet__<name>` for any `<name>` in `TOOL_SCHEMAS`, in either mode and for subagents too. `fleet_issue` has no mod twin and passes when the mode is off.
+- **Item 10 options for the owner:** (a) R2, as designed, after enabling it in the dashboard; (b) chunked frames down the uplink while fleetd is connected, with no storage, refused when fleetd is offline (check the Workers WebSocket message-size limit first; not verified here).
+- **Tests at 907034e:** fleetd 6062/0 (full suite on the final code), integration 10/0, mod 489/0, Worker 24/0.
