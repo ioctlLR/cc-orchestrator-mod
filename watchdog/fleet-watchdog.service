@@ -1,0 +1,6 @@
+[Unit]
+Description=fleet watchdog: health checks, restarts of hung units, alerts and heartbeat (STEP-5-PLAN item 7)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/share/fleet-watchdog/fleet-watchdog.sh
