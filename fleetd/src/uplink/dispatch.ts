@@ -12,6 +12,8 @@ import type { AccountName } from '../domain.ts';
 import type { AttachmentRow } from '../store/attachments.ts';
 import { routeOf, runRoute, type Route } from '../socket/server.ts';
 import type { CallSpec, Err, HandlerCtx, Ok } from '../socket/protocol.ts';
+import { fenceAnswer } from './fence.ts';
+import type { ProjectInference } from './project.ts';
 
 export type Channel = 'connector' | 'web';
 
@@ -44,6 +46,8 @@ export interface DispatchDeps {
   /** The uplink's own calls (issue, mark_seen): not on the Unix socket. */
   own: CallSpec<any, any>[];
   now: () => number;
+  /** fleet_assign with no project on the connector channel (DESIGN §9); absent, such a call fails as before. */
+  project?: Pick<ProjectInference, 'infer' | 'base' | 'keys'>;
 }
 
 const fail = (id: string | number, code: Err['error']['code'], message: string): Reply => ({ id, ok: false, error: { code, message } });
@@ -62,9 +66,24 @@ export function makeDispatcher(deps: DispatchDeps): (raw: unknown) => Promise<Re
     if (account === undefined) return fail(id, 'forbidden_peer', 'this Google account is not an account of this fleet');
     if (LATER.has(call)) return fail(id, 'not_implemented', `${call} is not implemented yet`);
     const ctx: HandlerCtx = { peer: { pid: 0, uid: -1, gid: -1 }, attachment: uplinkAttachment(account, deps.now()), actingAccount: account };
+    let picked: { project: string; base_ref: string; base_commit: string | null } | undefined;
+    let args = body;
+    if (channel === 'connector' && call === 'create_task' && body.project === undefined && deps.project !== undefined) {
+      const key = await deps.project.infer(account, body.input);
+      if (key === undefined) {
+        const keys = deps.project.keys(account);
+        return fail(id, 'bad_request', keys.length === 0 ? 'this account has no projects'
+          : `which project is this for? Ask the person to name one of: ${keys.join(', ')}`);
+      }
+      const b = await deps.project.base(key);
+      picked = { project: key, base_ref: b.ref, base_commit: b.commit ?? null };
+      args = { ...body, project: key };
+    }
     const route = own.get(call);
-    const reply = route !== undefined ? await runRoute(route, body, ctx) : await deps.server.dispatch(call, body, ctx);
-    return { id, ...reply };
+    const reply = route !== undefined ? await runRoute(route, args, ctx) : await deps.server.dispatch(call, args, ctx);
+    if (!reply.ok || channel !== 'connector') return { id, ...reply };
+    const data = picked !== undefined && typeof reply.data === 'object' && reply.data !== null ? { ...reply.data, ...picked } : reply.data;
+    return { id, ok: true, data: fenceAnswer(data) };
   };
 }
 

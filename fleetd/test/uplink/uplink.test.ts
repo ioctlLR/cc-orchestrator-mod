@@ -20,6 +20,7 @@ import path from 'node:path';
 import { buildCalls } from '../../src/socket/handlers/index.ts';
 import { issueCall, markSeenCall } from '../../src/socket/handlers/issue.ts';
 import { makeDispatcher } from '../../src/uplink/dispatch.ts';
+import { fence } from '../../src/uplink/fence.ts';
 import {
   BACKOFF_MAX_MS, PING_MS, UplinkClient, nodeSocket, readUplinkConfig, uplinkUrl, type SocketLike,
 } from '../../src/uplink/client.ts';
@@ -110,8 +111,8 @@ describe('U1–U4 the dispatcher', () => {
     const theirs = h.store.issues.raise({ account: 'second', kind: 'completion', root: pipeline(h.store, 'second'), title: 't', text: 'x' });
     const r = await send(frame('issue', { id: mine }));
     assert.equal(r.ok, true, JSON.stringify(r));
-    assert.equal(r.data.issue.id, mine);
-    assert.deepEqual(r.data.events.map((e: any) => e.text), ['done']);
+    assert.equal(r.data.data.issue.id, mine, 'connector answers are fenced (connector.test.ts C1)');
+    assert.deepEqual(r.data.data.events.map((e: any) => e.text), [fence('done')]);
     assert.equal((await send(frame('issue', { id: theirs }))).error.code, 'not_found');
 
     const seen = new SeenRepo(h.store);
@@ -232,7 +233,7 @@ describe('U6, U7 the real socket and settings', () => {
       fs.chmodSync(path.join(dir, 'uplink.key'), 0o644);
       assert.throws(() => readUplinkConfig(dir), /chmod 600/);
       fs.chmodSync(path.join(dir, 'uplink.key'), 0o600);
-      assert.deepEqual(readUplinkConfig(dir), { url: 'wss://cc-orchestrator.example.com/uplink', key: 'k-123' });
+      assert.deepEqual(readUplinkConfig(dir), { url: 'wss://cc-orchestrator.example.com/uplink', base: 'https://cc-orchestrator.example.com', key: 'k-123' });
       fs.writeFileSync(path.join(dir, 'worker.json'), JSON.stringify({ url: 'https://x.dev', extra: 1 }));
       assert.throws(() => readUplinkConfig(dir), /worker\.json/);
     } finally {

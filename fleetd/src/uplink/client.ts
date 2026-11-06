@@ -5,7 +5,11 @@
 // by a connection that lasted 60 s); sends `{ type: 'ping' }` every 30 s. Each incoming text frame is one call for
 // the dispatcher; its reply goes back on the same socket. A frame of another type (`pong`) is ignored.
 //
-// Settings: `<configDir>/worker.json` { url } and `<configDir>/uplink.key` (mode 600). Neither: the uplink is off.
+// Settings: `<configDir>/worker.json` { "url": "https://<worker>.workers.dev" } and `<configDir>/uplink.key` (mode 600,
+// one line of printable ASCII, the Worker's UPLINK_KEY secret). No worker.json: the uplink is off. They are not in
+// config.example/, whose test requires every file there to be read by the config loader (this reads them at start).
+// The account's `google_sub` (accounts/<a>.json, the `sub` of the person's Google sign-in) maps calls and pushes;
+// config.example's accounts carry none (G455's test pins owner.json's keys), so an example fleet has no uplink account.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,7 +29,7 @@ const WorkerSchema = z.strictObject({ url: z.url() });
 
 /** worker.json and uplink.key; undefined when worker.json is absent (the uplink is off); throws a readable error when either is bad. */
 // shortcut: read once at start (no hot reload like the watched config); a change needs a fleetd restart.
-export function readUplinkConfig(configDir: string): { url: string; key: string } | undefined {
+export function readUplinkConfig(configDir: string): { url: string; base: string; key: string } | undefined {
   const file = path.join(configDir, 'worker.json');
   let text: string;
   try { text = fs.readFileSync(file, 'utf8'); } catch (e) {
@@ -39,7 +43,7 @@ export function readUplinkConfig(configDir: string): { url: string; key: string 
   const url = uplinkUrl(r.data.url);
   const k = readRouterKey(path.join(configDir, 'uplink.key'));
   if (!k.ok) throw new Error(k.message.replace('router key file', 'uplink key file'));
-  return { url, key: k.key };
+  return { url, base: r.data.url, key: k.key };
 }
 
 /** The Worker's base URL as the uplink's WebSocket URL; plain http only to a loopback host. */
@@ -92,6 +96,13 @@ export class UplinkClient {
   constructor(d: UplinkDeps) { this.#d = d; }
 
   get connected(): boolean { return this.#ws?.readyState === 1; }
+
+  /** A typed frame fleetd sends unasked (`{ type: 'push', … }`); false when not connected or the send throws. */
+  send(frame: { type: string } & Record<string, unknown>): boolean {
+    const ws = this.#ws;
+    if (ws === undefined || ws.readyState !== 1) return false;
+    try { ws.send(JSON.stringify(frame)); return true; } catch { return false; }
+  }
 
   start(): void {
     if (!this.#stopped) return;

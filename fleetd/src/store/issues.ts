@@ -39,9 +39,16 @@ function toIssue(r: Raw): IssueRow {
 
 export class IssueRepo {
   readonly store: Store;
+  /** Called after a raise or an appended event lands (STEP-5-PLAN item 6: the issue's push); never for a re-issue. */
+  onChange: ((id: number) => void) | undefined;
 
   constructor(store: Store) {
     this.store = store;
+  }
+
+  #changed(id: number): void {
+    // After the outermost transaction: a raise inside a caller's tx that rolls back must not push. The listener re-reads.
+    if (this.onChange !== undefined) { const f = this.onChange; setImmediate(() => f(id)); }
   }
 
   /**
@@ -55,10 +62,11 @@ export class IssueRepo {
     const hasRoot = i.root !== undefined;
     const hasKey = i.standalone_key !== undefined;
     if (hasRoot === hasKey) throw new Error('raise: exactly one of root and standalone_key is required');
-    return this.store.tx(() => {
+    let fresh = true;
+    const out = this.store.tx(() => {
       if (effect !== undefined) {
         const done = row(this.store.db, 'SELECT issue FROM issue_events WHERE effect = ?', effect);
-        if (done) return done.issue as number;
+        if (done) { fresh = false; return done.issue as number; }
       }
       const at = this.store.clock.now();
       const existing = hasRoot
@@ -88,6 +96,8 @@ export class IssueRepo {
         .run(id, at, i.kind, i.text, effect ?? null);
       return id;
     });
+    if (fresh) this.#changed(out);
+    return out;
   }
 
   get(id: number): IssueRow | undefined {
@@ -119,6 +129,7 @@ export class IssueRepo {
       this.store.db.prepare('INSERT INTO issue_events (issue, at, kind, text) VALUES (?, ?, ?, ?)')
         .run(issue, this.store.clock.now(), kind, text);
     });
+    this.#changed(issue);
   }
 
   /** state 'resolved', resolved_at = now; throws on an unknown issue and on one not open. */

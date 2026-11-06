@@ -93,6 +93,8 @@ import { peerCred } from '../socket/peer.ts';
 import { issueCall, markSeenCall } from '../socket/handlers/issue.ts';
 import { readUplinkConfig, UplinkClient } from '../uplink/client.ts';
 import { makeDispatcher } from '../uplink/dispatch.ts';
+import { ProjectInference } from '../uplink/project.ts';
+import { issuePusher } from '../uplink/push.ts';
 import { SocketServer } from '../socket/server.ts';
 import { Store } from '../store/store.ts';
 import { TemplateEngine, type EngineEvent } from '../templates/engine.ts';
@@ -242,6 +244,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
   let expiry: { stop(): void } | undefined;
   let githubExpiry: { stop(): void } | undefined;
   let digester!: Digester;
+  let projectInference: ProjectInference | undefined;
   let digestTimer: TimerHandle | undefined;
   const config = (): FleetConfig => source.current();
   const kick = (): void => { scheduler?.kick(); };
@@ -449,6 +452,8 @@ export function wireFleetd(d: WireDeps): Fleetd {
       ports.set({
         chooser: new HaikuChooser({ call, deps: parts.haikuDeps, config, store, meter, configDir: p.configDir, systemHead }),
       });
+      // STEP-5-PLAN item 5: the connector's fleet_assign with no project.
+      projectInference = new ProjectInference({ call, deps: parts.haikuDeps, config, store, paths: p, meter, systemHead });
       // 3j: digests prepared off the poll; ticked well inside policy.haiku.digest_quiet_ms (5 s by default).
       digester = new Digester({ store, call, deps: parts.haikuDeps, config, clock, meter, systemHead });
       parts.digester = digester;
@@ -655,11 +660,16 @@ export function wireFleetd(d: WireDeps): Fleetd {
       let cfg;
       try { cfg = readUplinkConfig(p.configDir); } catch (e) { log('error', 'uplink: off', { err: errText(e) }); return; }
       if (cfg === undefined || server === undefined) return;
-      const dispatch = makeDispatcher({ config, server, own: [issueCall({ store }), markSeenCall({ store })], now: () => clock.now() });
-      uplink = new UplinkClient({ ...cfg, clock, dispatch });
-      uplink.start();
+      const dispatch = makeDispatcher({
+        config, server, own: [issueCall({ store }), markSeenCall({ store })], now: () => clock.now(),
+        ...(projectInference !== undefined ? { project: projectInference } : {}),
+      });
+      const client = new UplinkClient({ url: cfg.url, key: cfg.key, clock, dispatch });
+      uplink = client;
+      store.issues.onChange = issuePusher({ store, config, workerUrl: cfg.base, uplink: client });
+      client.start();
     },
-    stop: () => { uplink?.stop(); },
+    stop: () => { store.issues.onChange = undefined; uplink?.stop(); },
   });
   let startupStopping = false;
   let startupPass: Promise<unknown> = Promise.resolve();
