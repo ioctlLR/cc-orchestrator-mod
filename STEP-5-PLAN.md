@@ -118,6 +118,18 @@ If you deploy only the Worker, the inbox shows an error until fleetd is updated.
 ### Owner todos outside step 5
 
 - **Found 2026-11-06 08:00: `~fleet/.config/fleet/esa-profiles.json` is `{}`.** Every local type names a missing profile (`flash`, `implement`, `fix`), so `checkAgents` drops all 7 of them and only the Anthropic types load. O7.3 copied `.profiles` from the owner's ESA config, which now has only `implement` (Qwen3.8-27B) and `scaffold` (Flash-Next). This is for the 13:00 config and prompts session (owner). Only `implementer` has grey entries, and Anthropic types write only to their artifacts dir, so no task can raise an ask until it is fixed.
+  - Proposed fix (not applied; model ids from the owner's ESA config, not checked against the router's list). `implement` on Qwen3.8-27B means the Ask test swaps the GPU off Flash-Next; the owner may point it at Flash-Next for that test instead.
+    ```
+    sudo -u fleet tee ~fleet/.config/fleet/esa-profiles.json >/dev/null <<'EOF'
+    {
+      "flash": { "model": "Qwen3.8-Flash-Next", "kinds": ["code", "research"], "thinking": "medium", "description": "Tests, review, triage." },
+      "implement": { "model": "Qwen3.8-27B", "kinds": ["code"], "thinking": "medium", "sampling": { "temperature": 0.4 }, "description": "Implementing a card against its tests." },
+      "fix": { "model": "Qwen3.8-27B", "kinds": ["code"], "thinking": "medium", "sampling": { "temperature": 0.4, "top_p": 0.95 }, "description": "Fixing what review found." }
+    }
+    EOF
+    ```
+    fleetd watches its config; restart it if `implementer` is still not found.
+- `fleet project create` (offered 2026-11-06, not asked for): fleetd cannot create GitHub repos. Its fine-grained tokens have no Administration permission and agents never hold one, so this week repos are made through `fleet-rc` with the owner's `gh`. Building it needs a broader token, which is a DESIGN change.
 
 - `fleet project remove <key>` (owner, 2026-11-06 00:46, not urgent). It is the inverse of `fleet project add` (`project_add`, 2a): it refuses while the project has live pipelines, and decides what happens to fleet's clone and `projects/<key>/` (archive, not delete, by default).
 
