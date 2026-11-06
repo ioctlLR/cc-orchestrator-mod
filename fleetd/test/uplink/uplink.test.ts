@@ -34,6 +34,7 @@ import { SeenRepo } from '../../src/store/seen.ts';
 import { loadConfig } from '../../src/config/load.ts';
 import { FakeClock } from '../helpers/clock.ts';
 import { basicJson, copyBasic, loadDeps } from '../helpers/config-tree.ts';
+import { seedPipeline } from '../helpers/store.ts';
 import { ask, closeAllHandlerServers, node, pipeline, userCheck, startHandlerServer, type HandlerHarness } from '../socket/handler-fakes.ts';
 
 afterEach(closeAllHandlerServers);
@@ -163,6 +164,19 @@ describe('U1–U4 the dispatcher', () => {
     const after = await send(frame('issues', {}, 'web'));
     assert.deepEqual(after.data.items.map((i: any) => [i.id, i.unseen]), [[b, true], [a, false]], 'only the opened issue is seen');
     assert.equal((await send(frame('issue_open', { id: b }, 'web', SECOND_SUB))).error.code, 'not_found');
+  });
+
+  it("U8: a user check in a child pipeline shows on the child's own issue and on the top root's", async () => {
+    const { h, send } = await world();
+    const top = pipeline(h.store, 'owner');
+    const child = seedPipeline(h.store, { account: 'owner', project: 'local/afward/scratch', template: 'linear', parent_task: node(h.store, top) });
+    const check = userCheck(h.store, child);
+    const own = h.store.issues.raise({ account: 'owner', kind: 'approval', root: child, title: 'Approval', text: 'waits' });
+    const topIssue = h.store.issues.raise({ account: 'owner', kind: 'completion', root: top, title: 'Top', text: 'x' });
+    for (const id of [own, topIssue]) {
+      const r = await send(frame('issue_open', { id }, 'web'));
+      assert.deepEqual(r.data.pending.map((p: any) => [p.kind, p.task]), [['check', check]], `issue ${id}`);
+    }
   });
 
   it('U9: issue_link makes one nonce per issue; issue checks it', async () => {

@@ -50,8 +50,10 @@ function ownIssue(store: Store, id: number, account: AccountName): IssueRow {
 
 /** What waits on this issue's person, in its pipeline tree: none for a standalone issue. */
 export function pendingOf(store: Store, cfg: FleetConfig, issue: IssueRow): Pending[] {
-  const root = issue.root;
-  if (root === null) return [];
+  if (issue.root === null) return [];
+  // Asks and completions raise on the top root, a user check on its own pipeline's root (templates/plain.ts):
+  // both sides go to the top, so a check in a child pipeline shows on its issue.
+  const root = topRoot(store, issue.root);
   const inTree = (task: TaskId): { node: string } | undefined => {
     const t = store.tasks.get(task);
     return t !== undefined && topRoot(store, t.root) === root ? t : undefined;

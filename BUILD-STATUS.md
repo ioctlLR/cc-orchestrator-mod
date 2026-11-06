@@ -7,7 +7,7 @@ Human section checked: 2026-11-04 13:26 -06:00
 
 **Read this first**
 
-- **New 2026-11-06 02:34.** STEP-5-PLAN items 8 (the web-app inbox), 9 (the "Talk to Claude about this" link) and 11 (your four rulings) are built, reviewed and committed through 907034e. They are not deployed: `fleet deploy` needs your sudo password. Steps are in STEP-5-PLAN "Deploying items 8–9". Item 10 (uploads) is blocked because R2 isn't enabled on the Cloudflare account; STEP-5-PLAN has the options. Tests: fleetd 6062/0, integration 10/0, mod 489/0, Worker 24/0.
+- **New 2026-11-06 02:34.** STEP-5-PLAN items 8 (the web-app inbox), 9 (the "Talk to Claude about this" link) and 11 (your four rulings) are built, reviewed and committed on build/step-2. They are not deployed: `fleet deploy` needs your sudo password. Steps are in STEP-5-PLAN "Deploying items 8–9". Item 10 (uploads) is blocked because R2 isn't enabled on the Cloudflare account; STEP-5-PLAN has the options. Tests: fleetd 6063/0, integration 10/0, mod 489/0, Worker 24/0.
 - **New 2026-11-06 02:01.** Step 5's MVP and watchdog are live:
   - the `fleet` Worker (connector, uplink, Web Push, web app);
   - fleetd's uplink;

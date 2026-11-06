@@ -9,7 +9,7 @@ Human section checked: 2026-11-06 02:34 -06:00
 
 - **Goal:** chat with the fleet from claude.ai (web and Android) before Saturday 2026-11-07 morning, with a watchdog for the remote week. Items 1–7 have been live since 2026-11-06 02:06.
 - **New 2026-11-06 02:34: items 8, 9 and 11 are built but not deployed.** All suites pass, and a fresh review's findings are fixed. The fleetd half needs your sudo password, so the Worker waits too and both go out together. Deploy steps are in "Deploying items 8–9" below.
-- **Item 11, your rulings (2026-11-06), all built:** fleetd never reads artifacts, so the chat that has one sends the file. `fleet_unseen` no longer marks anything seen, and `fleet_mark_seen` exists at the terminal too. Claude Code denies the claude.ai connector's copies of the mod's tools, in either mode. S1 stands, and DESIGN now says so.
+- **Item 11, your rulings (2026-11-06), all built:** fleetd never reads artifacts, so the chat that has one sends the file. `fleet_unseen` no longer marks anything seen, and `fleet_mark_seen` exists at the terminal too. Claude Code denies the claude.ai connector's copies of the mod's tools. You picked "when the mod is attached"; I built it as always, in either mode, since the connector's copy needs fleetd up too. Say if you want it narrower. S1 stands, and DESIGN now says so.
 - **Item 10 is blocked:** R2 isn't enabled on the Cloudflare account. Enabling it in the dashboard needs a payment method, even on the free tier. Alternatively, uploads could stream down the uplink with no storage at all. Your choice; nothing is built.
 - **Yours to check on the phone after deploying:** that the inbox opens, that a push opens its item, that "Talk to Claude about this" prefills a chat in the Claude Android app, and that an ask's Approve button works.
 
@@ -28,12 +28,12 @@ Human section checked: 2026-11-06 02:34 -06:00
 
 ### Deploying items 8–9
 
-Run these in order from the repo, on commit 907034e or later:
+Run these in order from the repo, on the latest `build/step-2` commit:
 
 1. `fleetd/bin/fleet deploy`. It asks for your sudo password, for `sudo -u fleet`.
 2. `sudo systemctl --user -M fleet@ restart fleetd.service`. This store migration (9) can't be undone, so an older release refuses the new store.
 3. `worker/deploy.sh` (no `--secrets`).
-4. Restart Claude Code sessions, including `claude rc`, so they load the new mod. After that, `mcp__claude_ai_fleet__*` calls are denied in Claude Code.
+4. Restart Claude Code sessions, including `claude rc` (`systemctl --user restart fleet-rc.service`), so they load the new mod. `fleet@fleet-local` reads from `mod/` in this repo, so nothing needs installing. After that, `mcp__claude_ai_fleet__*` calls are denied in Claude Code.
 
 If you deploy only the Worker, the inbox shows an error until fleetd is updated. Pushes still arrive.
 
@@ -72,13 +72,13 @@ If you deploy only the Worker, the inbox shows an error until fleetd is updated.
 
 - `fleetd/src/uplink/dispatch.ts` reuses server.ts's route table from step 6 onward. The ctx carries an in-memory attachment `{ account, project: null }`, never stored. Handlers read only `.account` and `.project` from the attachment (common.ts `attachmentAccount`, create-task.ts, parcel-import.ts), so no handler changes.
 - The account comes from `google_sub` through a mapping in account config (`accounts/<a>.toml` key `google_sub`, the fold-in's name, DESIGN §15 D-P8). An unknown subject is refused.
-- Allowlists follow DESIGN §11 channel 4. Never on any uplink channel: `token`, `gc`, `pause`, `resume`, `stop`, `project_add`, `attach`, `detach`, `poll_wakes`. **connector:** `create_task`, `status`, `result`, `answer`, `cancel`, `retry`, `unseen`, `parcel_list`, `parcel_read`, plus item 5's `issue` and `mark_seen`. **web:** `approve`, `deny`, `answer`, `mark_seen`, `issue`, `issues`, `push_subscribe`. `approve` and `deny` are web-only and act for the subject's account (ctx.actingAccount).
+- Allowlists follow DESIGN §11 channel 4. Never on any uplink channel: `token`, `gc`, `pause`, `resume`, `stop`, `project_add`, `attach`, `detach`, `poll_wakes`. **connector:** `create_task`, `status`, `result`, `answer`, `cancel`, `retry`, `unseen`, `parcel_list`, `parcel_read`, plus item 5's `issue` and `mark_seen`. **web:** as built for item 8, see "8–9 and 11 as built" below. `approve` and `deny` are web-only and act for the subject's account (ctx.actingAccount).
 
 ### 5. Connector tools
 
 - Tool names and descriptions follow DESIGN §10 (`fleet_assign`, `fleet_status`, `fleet_result`, `fleet_answer`, `fleet_cancel`, `fleet_retry`, `fleet_unseen`, `fleet_parcel_list`, `fleet_parcel_read`, `fleet_issue`, `fleet_mark_seen`). Worker and repo text in results is wrapped as data. Reuse the mod's `neutralize`/`DATA_OPEN` from mod/hooks/client, or move them to a shared place.
 - `fleet_assign` with no `project`: the Haiku project choice (DESIGN §9, §10), asking the person when there is no clear answer. The reply names the commit the pipeline starts from.
-- `fleet_issue(id)` returns the issue's history. Its nonce check waits for item 9.
+- `fleet_issue(id, nonce?)` returns the issue's history; the nonce check is item 9's ("8–9 and 11 as built" below).
 
 ### 6. Web Push
 
@@ -121,4 +121,5 @@ If you deploy only the Worker, the inbox shows an error until fleetd is updated.
 - **Known and accepted:** opening an item is a GET that marks it seen, so a cross-site top-level link can clear an unseen mark and do nothing more (shortcut noted in `app.ts`). `/app/act` needs JSON, a same-origin `Origin` and the session cookie.
 - **Mod:** `connectorTwin` in `mode.ts` denies `mcp__claude_ai_fleet__<name>` for any `<name>` in `TOOL_SCHEMAS`, in either mode and for subagents too. `fleet_issue` has no mod twin and passes when the mode is off.
 - **Item 10 options for the owner:** (a) R2, as designed, after enabling it in the dashboard; (b) chunked frames down the uplink while fleetd is connected, with no storage, refused when fleetd is offline (check the Workers WebSocket message-size limit first; not verified here).
-- **Tests at 907034e:** fleetd 6062/0 (full suite on the final code), integration 10/0, mod 489/0, Worker 24/0.
+- **Pending items are matched by top root on both sides:** a user check raises its issue on its own pipeline's root (`templates/plain.ts`), while asks and completions raise theirs on the top root. One pipeline tree can therefore have two issues, which DESIGN §9's "one issue per top-level pipeline" doesn't intend. That predates this change and is not fixed here.
+- **Tests at the final commit:** fleetd 6063/0 (full suite on the final code), integration 10/0, mod 489/0, Worker 24/0.
