@@ -61,8 +61,11 @@ export const TOOLS: readonly Tool[] = [
     description: "Shows one of this person's fleet issues with its whole history: the question, check, completion or notice, and everything that happened since. Takes the issue id from a fleet link or fleet_unseen.",
     inputSchema: { type: 'object', properties: { id }, required: ['id'], additionalProperties: false } },
   { name: 'fleet_mark_seen', call: 'mark_seen',
-    description: 'Marks fleet notices as seen, so fleet_unseen stops listing them. Call it only when the person asks to clear them.',
-    inputSchema: { type: 'object', properties: { ids: { type: 'array', items: id, minItems: 1 } }, required: ['ids'], additionalProperties: false } },
+    description: "Marks fleet notices as seen, so fleet_unseen stops listing them. Pass each notice's kind and id exactly as fleet_unseen listed them; marking one also marks the older notices of the same kind seen. Call it only when the person asks to clear them.",
+    // fleetd's mark_seen takes { items: [{ kind, id }] }: event and parcel ids can collide (STEP-5-PLAN, fleetd uplink build).
+    inputSchema: { type: 'object', properties: { items: { type: 'array', minItems: 1, items: {
+      type: 'object', properties: { kind: { type: 'string', enum: ['completion', 'wait', 'parcel'] }, id },
+      required: ['kind', 'id'], additionalProperties: false } } }, required: ['items'], additionalProperties: false } },
 ];
 
 const byName = new Map(TOOLS.map((t) => [t.name, t]));
