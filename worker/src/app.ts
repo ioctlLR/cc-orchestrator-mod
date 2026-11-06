@@ -100,7 +100,10 @@ const msg = document.getElementById('msg');
 const raw = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 document.getElementById('on').onclick = async () => {
   try {
-    if (await Notification.requestPermission() !== 'granted') { msg.textContent = 'Notifications were not allowed.'; return; }
+    const p = await Notification.requestPermission();
+    // Chrome's quiet permission UI shows only an icon in the address bar and resolves 'default' (owner, 2026-11-05).
+    if (p === 'default') { msg.textContent = 'Chrome may have put the request behind the icon in the address bar: tap it, allow notifications, then tap Enable notifications again.'; return; }
+    if (p !== 'granted') { msg.textContent = 'Notifications are blocked for this site; allow them in the site settings.'; return; }
     const reg = await navigator.serviceWorker.register('/sw.js');
     await navigator.serviceWorker.ready;
     const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw(key) });
