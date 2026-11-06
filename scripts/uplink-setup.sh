@@ -8,8 +8,9 @@ ACCOUNT=${1:-owner}
 SUB=$(sed -n 's/^OWNER_GOOGLE_SUB=//p' ~/.config/fleet/worker-vars)
 [ -n "$SUB" ] || { echo "no OWNER_GOOGLE_SUB in ~/.config/fleet/worker-vars" >&2; exit 1; }
 
-sudo -u fleet install -m 600 /dev/stdin "$C/uplink.key" < ~/.config/fleet/uplink.key
-printf '{ "url": "https://cc-orchestrator.example.com" }\n' | sudo -u fleet install -m 640 /dev/stdin "$C/worker.json"
+# Through a pipe and `cat`: `install /dev/stdin` reopens the path, which `fleet` cannot do for a file in the owner's home.
+cat ~/.config/fleet/uplink.key | sudo -u fleet sh -c "umask 077 && cat > '$C/uplink.key'"
+printf '{ "url": "https://cc-orchestrator.example.com" }\n' | sudo -u fleet sh -c "umask 027 && cat > '$C/worker.json'"
 sudo -u fleet sh -c "jq --arg s '$SUB' '. + {google_sub: \$s}' '$C/accounts/$ACCOUNT.json' > '$C/accounts/$ACCOUNT.json.new' \
   && chmod 640 '$C/accounts/$ACCOUNT.json.new' && mv '$C/accounts/$ACCOUNT.json.new' '$C/accounts/$ACCOUNT.json'"
 echo "uplink config written for account $ACCOUNT"
