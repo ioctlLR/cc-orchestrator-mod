@@ -1,0 +1,140 @@
+// The web app, minimal (STEP-5-PLAN item 6): Google sign-in with a signed session cookie, a page that turns on
+// notifications, the service worker, and a placeholder item page until the inbox (item 8).
+import { googleAuthUrl, googleIdentity, html, problem } from './auth.ts';
+import type { Env, Props } from './env.ts';
+import { parseSub, vapidPublicKey } from './push.ts';
+import { allowed, esc } from './util.ts';
+
+const SESSION = 'fleet_session';
+const LOGIN = 'fleet_login';
+const SESSION_DAYS = 30;
+/** Web-app sign-ins share Google's one redirect URI with the connector's; their state carries this prefix. */
+export const APP_STATE = 'app.';
+
+const enc = new TextEncoder();
+const b64u = (b: ArrayBuffer | Uint8Array) =>
+  btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+async function hmac(key: string, data: string): Promise<string> {
+  const k = await crypto.subtle.importKey('raw', enc.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return b64u(await crypto.subtle.sign('HMAC', k, enc.encode(data)));
+}
+
+/** `<payload>.<mac>`, payload base64url JSON with `exp` (ms). */
+export async function seal(key: string, v: Record<string, unknown>): Promise<string> {
+  const p = b64u(enc.encode(JSON.stringify(v)));
+  return `${p}.${await hmac(key, p)}`;
+}
+
+export async function unseal<T>(key: string, token: string | undefined, now = Date.now()): Promise<T | null> {
+  const [p, mac] = (token ?? '').split('.');
+  if (!p || !mac) return null;
+  const want = await hmac(key, p);
+  const a = enc.encode(want), b = enc.encode(mac);
+  if (a.length !== b.length || !crypto.subtle.timingSafeEqual(a, b)) return null;
+  try {
+    const v = JSON.parse(atob(p.replace(/-/g, '+').replace(/_/g, '/'))) as { exp?: unknown };
+    return typeof v.exp === 'number' && v.exp > now ? (v as T) : null;
+  } catch { return null; }
+}
+
+function cookie(req: Request, name: string): string | undefined {
+  for (const part of (req.headers.get('Cookie') ?? '').split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === name) return v.join('=');
+  }
+  return undefined;
+}
+
+const setCookie = (name: string, value: string, maxAge: number) =>
+  `${name}=${value}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
+
+export async function sessionOf(req: Request, env: Env): Promise<Props | null> {
+  if (!env.SESSION_KEY) return null;
+  const s = await unseal<Props & { exp: number }>(env.SESSION_KEY, cookie(req, SESSION));
+  return s && allowed(env.ALLOWED_EMAILS, s.email) ? { google_sub: s.google_sub, email: s.email } : null;
+}
+
+const page = (title: string, body: string) => html(`<h1>${esc(title)}</h1>${body}`);
+const redirect = (to: string, headers = new Headers()) => { headers.set('Location', to); return new Response(null, { status: 302, headers }); };
+
+/** Routes under /app, /sw.js and the web app's /google/callback; null when the path is not the web app's. */
+export async function appFetch(req: Request, env: Env): Promise<Response | null> {
+  const url = new URL(req.url);
+  const path = url.pathname;
+  if (path === '/sw.js' && req.method === 'GET') {
+    return new Response(SW, { headers: { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' } });
+  }
+  if (path === '/google/callback' && url.searchParams.get('state')?.startsWith(APP_STATE)) return callback(req, env);
+  if (path !== '/app' && !path.startsWith('/app/')) return null;
+
+  if (path === '/app/login' && req.method === 'GET') {
+    if (!env.SESSION_KEY) return problem('the web app is not set up yet (no session key)', 503);
+    const state = APP_STATE + crypto.randomUUID();
+    const verifier = crypto.randomUUID() + crypto.randomUUID();
+    const h = new Headers({ 'Set-Cookie': setCookie(LOGIN, await seal(env.SESSION_KEY, { state, verifier, exp: Date.now() + 600_000 }), 600) });
+    return redirect(await googleAuthUrl(env, state, verifier), h);
+  }
+
+  const who = await sessionOf(req, env);
+  if (path === '/app/subscribe' && req.method === 'POST') {
+    if (!who) return new Response('sign in first', { status: 401 });
+    // A JSON content type cannot be sent cross-site without a preflight; with SameSite=Lax this stops forged posts.
+    if (!req.headers.get('Content-Type')?.startsWith('application/json')) return new Response('expected JSON', { status: 415 });
+    const sub = parseSub(await req.json().catch(() => null));
+    if (!sub) return new Response('not a push subscription', { status: 400 });
+    await env.UPLINK.get(env.UPLINK.idFromName('fleet')).subscribe(who.google_sub, sub);
+    return new Response(null, { status: 204 });
+  }
+  if (req.method !== 'GET') return new Response('method not allowed', { status: 405 });
+  if (!who) return redirect('/app/login');
+  if (path === '/app') {
+    if (!env.VAPID_PRIVATE_KEY) return page('Fleet', '<p>Notifications are not set up yet (no VAPID key).</p>');
+    return page('Fleet', `<p>Signed in as ${esc(who.email)}.</p>
+<p><button id="on">Enable notifications</button></p><p id="msg" role="status"></p>
+<script>
+const key = ${JSON.stringify(vapidPublicKey(env.VAPID_PRIVATE_KEY))};
+const msg = document.getElementById('msg');
+const raw = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+document.getElementById('on').onclick = async () => {
+  try {
+    if (await Notification.requestPermission() !== 'granted') { msg.textContent = 'Notifications were not allowed.'; return; }
+    const reg = await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw(key) });
+    const r = await fetch('/app/subscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sub) });
+    msg.textContent = r.ok ? 'Notifications are on for this device.' : 'Could not save the subscription (' + r.status + ').';
+  } catch (e) { msg.textContent = 'Failed: ' + e; }
+};
+</script>`);
+  }
+  const item = /^\/app\/item\/([\w-]{1,64})$/.exec(path);
+  if (item) return page(`Item ${item[1]}`, '<p>The inbox is coming (step 5 item 8). For now, ask about this in a claude.ai chat with the fleet connector.</p>');
+  return new Response('not found', { status: 404 });
+}
+
+async function callback(req: Request, env: Env): Promise<Response> {
+  if (!env.SESSION_KEY) return problem('the web app is not set up yet (no session key)', 503);
+  const q = new URL(req.url).searchParams;
+  const login = await unseal<{ state: string; verifier: string }>(env.SESSION_KEY, cookie(req, LOGIN));
+  if (!login || login.state !== q.get('state')) return problem('this sign-in expired or was started in another browser; start again');
+  if (q.get('error') || !q.get('code')) return problem('Google sign-in was not completed');
+  const who = await googleIdentity(q.get('code')!, login.verifier, env);
+  if (typeof who === 'string') return problem(who, 502);
+  if (!allowed(env.ALLOWED_EMAILS, who.email)) return problem('this Google account is not allowed', 403);
+  const h = new Headers();
+  h.append('Set-Cookie', setCookie(SESSION, await seal(env.SESSION_KEY, { ...who, exp: Date.now() + SESSION_DAYS * 86_400_000 }), SESSION_DAYS * 86_400));
+  h.append('Set-Cookie', setCookie(LOGIN, '', 0));
+  return redirect('/app', h);
+}
+
+const SW = `self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch { d = { title: 'fleet', body: e.data ? e.data.text() : '' }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'fleet', { body: d.body || '', tag: d.tag, data: { url: d.url || '/app' } }));
+});
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(clients.openWindow(e.notification.data && e.notification.data.url || '/app'));
+});
+`;

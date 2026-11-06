@@ -6,10 +6,15 @@
   "kv_namespaces": [{ "binding": "OAUTH_KV" }],
   "durable_objects": { "bindings": [{ "name": "UPLINK", "class_name": "Uplink" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Uplink"] }],
+  // The watchdog's silence check (STEP-5-PLAN item 7): every 5 minutes, alert after 15 without a beat.
+  "triggers": { "crons": ["*/5 * * * *"] },
   "observability": { "enabled": true },
-  // Secrets (wrangler secret put): GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, UPLINK_KEY.
+  // Secrets (wrangler secret put): GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, UPLINK_KEY, SESSION_KEY, WATCHDOG_KEY,
+  // VAPID_PRIVATE_KEY (a JWK as JSON; `npx @pushforge/builder vapid` makes one).
   "vars": {
     "BASE": "https://cc-orchestrator.example.com",
-    "ALLOWED_EMAILS": ""
+    "ALLOWED_EMAILS": "",
+    "VAPID_SUBJECT": "mailto:fleet-admin@example.invalid",
+    "OWNER_GOOGLE_SUB": ""
   }
 }

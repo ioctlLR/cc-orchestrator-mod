@@ -9,12 +9,12 @@ const GOOGLE_AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN = 'https://oauth2.googleapis.com/token';
 const GOOGLE_ISSUERS = new Set(['https://accounts.google.com', 'accounts.google.com']);
 
-const html = (body: string, status = 200, headers = new Headers()) => {
+export const html = (body: string, status = 200, headers = new Headers()) => {
   headers.set('Content-Type', 'text/html; charset=utf-8');
   return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Fleet sign-in</title><body style="font:16px system-ui;max-width:32rem;margin:2rem auto;padding:0 16px">${body}`, { status, headers });
 };
-const problem = (msg: string, status = 400) => html(`<h1>Can't sign in</h1><p>${esc(msg)}</p>`, status);
+export const problem = (msg: string, status = 400) => html(`<h1>Can't sign in</h1><p>${esc(msg)}</p>`, status);
 
 export function consentPage(d: ConsentDescription, handle: string): string {
   return `<h1>Allow ${esc(d.clientName)} to use your fleet?</h1>
@@ -49,6 +49,30 @@ export function idClaims(idToken: unknown, clientId: string, now = Date.now()): 
 }
 
 const callbackUrl = (env: Env) => `${env.BASE}/google/callback`;
+
+/** Google's authorization URL for one sign-in (PKCE S256), returning to /google/callback. */
+export async function googleAuthUrl(env: Env, state: string, verifier: string): Promise<string> {
+  const g = new URL(GOOGLE_AUTH);
+  g.search = new URLSearchParams({
+    client_id: env.GOOGLE_CLIENT_ID, redirect_uri: callbackUrl(env), response_type: 'code', scope: 'openid email',
+    state, code_challenge: await s256(verifier), code_challenge_method: 'S256', prompt: 'select_account',
+  }).toString();
+  return g.toString();
+}
+
+/** Exchanges Google's code for the verified identity, or an error message. */
+export async function googleIdentity(code: string, verifier: string, env: Env): Promise<Props | string> {
+  const r = await fetch(GOOGLE_TOKEN, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'authorization_code', code, code_verifier: verifier,
+      client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, redirect_uri: callbackUrl(env),
+    }),
+  });
+  if (!r.ok) return `Google refused the sign-in (${r.status})`;
+  return idClaims(((await r.json()) as { id_token?: unknown }).id_token, env.GOOGLE_CLIENT_ID);
+}
 
 export const authHandler = {
   async fetch(req: Request, env: Env): Promise<Response> {
@@ -87,12 +111,7 @@ async function approve(req: Request, env: Env): Promise<Response> {
   const ok = await oauth.approveConsent(req, handle, { scope: ['mcp'] });
   const verifier = crypto.randomUUID() + crypto.randomUUID();
   const { state, headers } = await oauth.beginUpstream(ok.request, { data: { verifier }, headers: ok.headers });
-  const g = new URL(GOOGLE_AUTH);
-  g.search = new URLSearchParams({
-    client_id: env.GOOGLE_CLIENT_ID, redirect_uri: callbackUrl(env), response_type: 'code', scope: 'openid email',
-    state, code_challenge: await s256(verifier), code_challenge_method: 'S256', prompt: 'select_account',
-  }).toString();
-  headers.set('Location', g.toString());
+  headers.set('Location', await googleAuthUrl(env, state, verifier));
   return new Response(null, { status: 302, headers });
 }
 
@@ -105,16 +124,7 @@ async function callback(req: Request, env: Env): Promise<Response> {
     return new Response(null, { status: 302, headers });
   };
   if (q.get('error') || !q.get('code')) return deny('Google sign-in was not completed');
-  const r = await fetch(GOOGLE_TOKEN, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'authorization_code', code: q.get('code')!, code_verifier: data.verifier,
-      client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, redirect_uri: callbackUrl(env),
-    }),
-  });
-  if (!r.ok) return problem(`Google refused the sign-in (${r.status})`, 502);
-  const who = idClaims(((await r.json()) as { id_token?: unknown }).id_token, env.GOOGLE_CLIENT_ID);
+  const who = await googleIdentity(q.get('code')!, data.verifier, env);
   if (typeof who === 'string') return problem(who, 502);
   if (!allowed(env.ALLOWED_EMAILS, who.email)) return deny('this Google account is not allowed');
   const { redirectTo } = await oauth.completeAuthorization({

@@ -3,6 +3,7 @@
 // so an idle socket costs no duration. Pending calls live in memory: a call in flight keeps the object awake.
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env.ts';
+import { type Notice, type Sub, sendPush } from './push.ts';
 import { isPlainObject } from './util.ts';
 
 export type Channel = 'connector' | 'web';
@@ -28,13 +29,107 @@ export function parseReply(raw: string | ArrayBuffer): { id: string; reply: Repl
   return null;
 }
 
+/** The watchdog alerts after this long without a heartbeat (owner, 2026-11-05: beats every 5 min, alert after 15). */
+export const SILENCE_MS = 15 * 60 * 1000;
+
+const str = (v: unknown, max: number): string | undefined => (typeof v === 'string' && v.length <= max ? v : undefined);
+
+/** fleetd's own frames (not replies): a push to send, or a question about a person's subscriptions. */
+export function parseControl(raw: string | ArrayBuffer):
+  { type: 'push'; google_sub: string; notice: Notice } | { type: 'push_subs'; google_sub: string } | null {
+  let m: unknown;
+  try { m = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch { return null; }
+  if (!isPlainObject(m)) return null;
+  const sub = str(m.google_sub, 256);
+  if (sub === undefined) return null;
+  if (m.type === 'push_subs') return { type: 'push_subs', google_sub: sub };
+  if (m.type !== 'push') return null;
+  const title = str(m.title, 200), body = str(m.body ?? '', 2000);
+  if (title === undefined || body === undefined) return null;
+  const tag = str(m.tag, 200), url = str(m.url, 2048);
+  return { type: 'push', google_sub: sub, notice: { title, body, ...(tag ? { tag } : {}), ...(url ? { url } : {}) } };
+}
+
 export class Uplink extends DurableObject<Env> {
   readonly #pending = new Map<string, Pending>();
+
+  /** How pushes reach the push services; tests replace it. */
+  sendFetch: typeof fetch = (...a) => fetch(...a);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // fleetd's keepalive is answered without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, google_sub TEXT NOT NULL,
+      p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v INTEGER NOT NULL);`);
+  }
+
+  // ---- Web Push (STEP-5-PLAN item 6): subscriptions live here so alerts work while fleetd is down. ----
+
+  async subscribe(googleSub: string, s: Sub): Promise<void> {
+    this.ctx.storage.sql.exec(`INSERT INTO push_subs (endpoint, google_sub, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(endpoint) DO UPDATE SET google_sub = excluded.google_sub, p256dh = excluded.p256dh, auth = excluded.auth`,
+    s.endpoint, googleSub, s.p256dh, s.auth, Date.now());
+  }
+
+  async subCount(googleSub: string): Promise<number> {
+    return this.ctx.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM push_subs WHERE google_sub = ?', googleSub).one().n;
+  }
+
+  /** Pushes a notice to every subscription of one person; a 404 or 410 drops that subscription. Returns how many took it. */
+  async push(googleSub: string, n: Notice): Promise<number> {
+    const jwk = this.env.VAPID_PRIVATE_KEY;
+    if (!jwk) { console.log(JSON.stringify({ push: 'no VAPID key; not sent', title: n.title })); return 0; }
+    const subs = this.ctx.storage.sql.exec<{ endpoint: string; p256dh: string; auth: string }>(
+      'SELECT endpoint, p256dh, auth FROM push_subs WHERE google_sub = ?', googleSub).toArray();
+    let sent = 0;
+    for (const s of subs) {
+      try {
+        const status = await sendPush(jwk, this.env.VAPID_SUBJECT, s, n, this.sendFetch);
+        if (status === 404 || status === 410) this.ctx.storage.sql.exec('DELETE FROM push_subs WHERE endpoint = ?', s.endpoint);
+        else if (status >= 200 && status < 300) sent++;
+        else console.log(JSON.stringify({ push: 'refused', status }));
+      } catch (e) {
+        console.log(JSON.stringify({ push: 'failed', error: String(e) }));
+      }
+    }
+    return sent;
+  }
+
+  // ---- The watchdog (STEP-5-PLAN item 7). ----
+
+  #get(k: string): number | undefined {
+    return this.ctx.storage.sql.exec<{ v: number }>('SELECT v FROM state WHERE k = ?', k).toArray()[0]?.v;
+  }
+  #set(k: string, v: number | undefined): void {
+    if (v === undefined) this.ctx.storage.sql.exec('DELETE FROM state WHERE k = ?', k);
+    else this.ctx.storage.sql.exec('INSERT INTO state (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v', k, v);
+  }
+  #toOwner(n: Notice): Promise<number> {
+    return this.push(this.env.OWNER_GOOGLE_SUB ?? '', { url: `${this.env.BASE}/app`, ...n });
+  }
+
+  async alert(a: { service: string; state: 'open' | 'resolved'; text: string }): Promise<number> {
+    return this.#toOwner({ title: `fleet watchdog: ${a.service} ${a.state}`, body: a.text, tag: `watchdog-${a.service}` });
+  }
+
+  /** A heartbeat; after a silence alert, it also sends the recovery. */
+  async beat(at: number): Promise<void> {
+    this.#set('last_beat', at);
+    if (this.#get('silence_for') !== undefined) {
+      this.#set('silence_for', undefined);
+      await this.#toOwner({ title: 'fleet watchdog: host back', body: `Heartbeats resumed at ${new Date(at).toISOString()}.`, tag: 'watchdog-silence' });
+    }
+  }
+
+  /** The cron's check: one alert per silence longer than SILENCE_MS. */
+  async checkSilence(now: number): Promise<boolean> {
+    const last = this.#get('last_beat');
+    if (last === undefined || now - last <= SILENCE_MS || this.#get('silence_for') === last) return false;
+    this.#set('silence_for', last);
+    await this.#toOwner({ title: 'fleet watchdog: host silent', body: `No heartbeat since ${new Date(last).toISOString()}.`, tag: 'watchdog-silence' });
+    return true;
   }
 
   /** The upgrade, already authenticated by the Worker. A new socket replaces the old one. */
@@ -74,7 +169,13 @@ export class Uplink extends DurableObject<Env> {
     return this.ctx.getWebSockets().some((s) => s.readyState === WebSocket.OPEN);
   }
 
-  override async webSocketMessage(_ws: WebSocket, msg: string | ArrayBuffer): Promise<void> {
+  override async webSocketMessage(ws: WebSocket, msg: string | ArrayBuffer): Promise<void> {
+    const c = parseControl(msg);
+    if (c?.type === 'push') { await this.push(c.google_sub, c.notice); return; }
+    if (c?.type === 'push_subs') {
+      ws.send(JSON.stringify({ type: 'push_subs', google_sub: c.google_sub, count: await this.subCount(c.google_sub) }));
+      return;
+    }
     const r = parseReply(msg);
     const p = r && this.#pending.get(r.id);
     if (!r || !p) return;
