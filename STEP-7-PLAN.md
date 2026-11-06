@@ -364,6 +364,13 @@ sudo systemctl --user -M fleet@ is-active fleetd.service                        
 sudo journalctl _UID=114 _SYSTEMD_USER_UNIT=fleetd.service -n 30 --no-pager            # "listening"; no "re-check DESIGN §13"; no claude-version refusal
 ```
 Then set the owner's fleet mod's `socket` option to `/home/fleet/run/fleetd.sock` (and keep the dev fleetd on its own `--state-dir` socket).
+The owner's mod, client role, done 2026-11-05 19:55 -06:00. It loads from the checkout, since the owner cannot read `~fleet/.local`. The repo's `.claude-plugin/marketplace.json` is the marketplace `fleet-local`. The helper dir holds only a symlink to the checkout's `git-remote-fleet`:
+```
+mkdir -p ~/.local/share/fleet-client/bin && ln -sfn ~/src/cc-orchestrator-mod/fleetd/bin/git-remote-fleet ~/.local/share/fleet-client/bin/git-remote-fleet
+claude plugin marketplace add ~/src/cc-orchestrator-mod
+claude plugin install fleet@fleet-local --config role=client --config socket=/home/fleet/run/fleetd.sock --config helper=$HOME/.local/share/fleet-client/bin
+```
+Checked with a Haiku `claude -p`: `POST /v1/attach` returned 200 over the production socket, and `detach` returned 200 at exit. A local-directory marketplace loads the mod live from the checkout, so a change there reaches the owner's chats at their next start.
 
 **O7.5 Sockets and `SO_PEERCRED` as two uids** (SPIKE §8; DESIGN §2b Service).
 ```

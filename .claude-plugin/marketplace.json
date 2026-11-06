@@ -1,0 +1,12 @@
+{
+  "name": "fleet-local",
+  "owner": { "name": "Andrew Ward" },
+  "description": "The fleet mod from this checkout, for the owner's terminal chats (client role).",
+  "plugins": [
+    {
+      "name": "fleet",
+      "source": "./mod",
+      "description": "Fleet orchestrator client: a chat session that delegates to fleetd."
+    }
+  ]
+}
