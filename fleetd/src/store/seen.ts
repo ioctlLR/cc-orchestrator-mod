@@ -42,7 +42,10 @@ export class SeenRepo {
     this.store = store;
   }
 
-  /** The account's unseen page; the cursor does not move. */
+  /**
+   * The account's unseen page. Reading never marks anything seen (DESIGN §10, owner 2026-11-06): only mark and
+   * markIssue do. shortcut: an account that never marks seen gets the same first page (UNSEEN_MAX) every time.
+   */
   peek(account: AccountName): UnseenPage {
     const c = row(this.store.db, 'SELECT issue_event, parcel FROM seen_cursors WHERE account = ?', account);
     const evCur = Number(c?.issue_event ?? 0);
@@ -52,8 +55,8 @@ export class SeenRepo {
     // earlier `at` must still show).
     const events = rows(this.store.db,
       `SELECT e.id, e.issue, e.at, e.kind, e.text, i.title, i.root
-         FROM issue_events e JOIN issues i ON i.id = e.issue
-        WHERE i.account = ? AND e.id > ? AND e.kind IN ('completion', 'wait')
+         FROM issue_events e JOIN issues i ON i.id = e.issue LEFT JOIN issue_seen s ON s.issue = e.issue
+        WHERE i.account = ? AND e.id > ? AND e.id > COALESCE(s.event, 0) AND e.kind IN ('completion', 'wait')
         ORDER BY e.id`,
       account, evCur,
     ).map((r) => ({
@@ -104,28 +107,42 @@ export class SeenRepo {
     return { items, more };
   }
 
-  /** The same page as peek, then the cursor moves to the last id returned per source, one tx. */
-  take(account: AccountName): UnseenPage {
+  /**
+   * Marks items seen (DESIGN §10 fleet_mark_seen): each source's cursor moves to the highest id given, never back.
+   * Every id must be one of the account's own (an event of its issue, a parcel addressed to it), or nothing moves and
+   * the unknown one is returned.
+   */
+  mark(account: AccountName, items: readonly { kind: UnseenKind; id: number }[]): { unknown?: { kind: UnseenKind; id: number } } {
     return this.store.tx(() => {
-      const page = this.peek(account);
-      if (page.items.length > 0) {
-        const c = row(this.store.db, 'SELECT issue_event, parcel FROM seen_cursors WHERE account = ?', account);
-        let ev = Number(c?.issue_event ?? 0);
-        let p = Number(c?.parcel ?? 0);
-        for (const i of page.items) {
-          if (i.kind === 'parcel') p = Math.max(p, i.id);
-          else ev = Math.max(ev, i.id);
-        }
-        this.store.db.prepare(
-          `INSERT INTO seen_cursors (account, issue_event, parcel, updated_at) VALUES (?, ?, ?, ?)
-           ON CONFLICT (account) DO UPDATE SET
-             issue_event = excluded.issue_event,
-             parcel = excluded.parcel,
-             updated_at = excluded.updated_at`,
-        ).run(account, ev, p, this.store.clock.now());
+      // shortcut: a cursor marks every older item of its source seen too; per-item seen state needs its own table.
+      let ev = 0;
+      let parcel = 0;
+      for (const it of items) {
+        const own = it.kind === 'parcel'
+          ? row(this.store.db, 'SELECT id FROM parcels WHERE id = ? AND recipient = ?', it.id, account)
+          : row(this.store.db, 'SELECT e.id FROM issue_events e JOIN issues i ON i.id = e.issue WHERE e.id = ? AND i.account = ?', it.id, account);
+        if (!own) return { unknown: it };
+        if (it.kind === 'parcel') parcel = Math.max(parcel, it.id);
+        else ev = Math.max(ev, it.id);
       }
-      return page;
+      this.store.db.prepare(
+        `INSERT INTO seen_cursors (account, issue_event, parcel, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (account) DO UPDATE SET
+           issue_event = MAX(seen_cursors.issue_event, excluded.issue_event),
+           parcel = MAX(seen_cursors.parcel, excluded.parcel),
+           updated_at = excluded.updated_at`,
+      ).run(account, ev, parcel, this.store.clock.now());
+      return {};
     });
+  }
+
+  /** Opening an issue (DESIGN §9 "Opening an item marks it seen"): its events so far are seen; other issues are not touched. */
+  markIssue(issue: number): void {
+    this.store.db.prepare(
+      `INSERT INTO issue_seen (issue, event, updated_at)
+         SELECT ?, COALESCE(MAX(id), 0), ? FROM issue_events WHERE issue = ?
+       ON CONFLICT (issue) DO UPDATE SET event = MAX(issue_seen.event, excluded.event), updated_at = excluded.updated_at`,
+    ).run(issue, this.store.clock.now(), issue);
   }
 }
 

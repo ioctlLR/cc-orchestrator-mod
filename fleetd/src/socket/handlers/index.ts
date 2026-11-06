@@ -22,6 +22,7 @@ import { retryCall } from './retry.ts';
 import { revokeCall } from './revoke.ts';
 import { statusCall } from './status.ts';
 import { unseenCall } from './unseen.ts';
+import { markSeenCall } from './issue.ts';
 
 export interface HandlerDeps {
   engine: Pick<TemplateEngine, 'assign' | 'handle' | 'approveAhead'>;
@@ -42,6 +43,6 @@ export function buildCalls(deps: HandlerDeps): CallSpec<any, any>[] {
   return [
     statusCall(deps), endpointsCall(deps), createTaskCall(deps), cancelCall(deps), retryCall(deps),
     answerCall(deps), approveCall(deps), denyCall(deps), grantsCall(deps), revokeCall(deps),
-    unseenCall(deps),
+    unseenCall(deps), markSeenCall(deps),
   ];
 }

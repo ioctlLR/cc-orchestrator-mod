@@ -100,7 +100,9 @@ function parcel(sender: string, recipient: string, note = 'NOTE-SECRET'): number
 }
 
 const kinds = (items: UnseenItem[]): string[] => items.map((i) => `${i.kind}:${i.id}`);
-const takeKinds = (account: string): string[] => kinds(seen.take(account).items);
+// The old take, now peek then mark (reading marks nothing seen since 2026-11-06; mark does).
+const take = (account: string) => { const p = seen.peek(account); if (p.items.length > 0) seen.mark(account, p.items); return p; };
+const takeKinds = (account: string): string[] => kinds(take(account).items);
 
 describe('seen cursor schema', () => {
   it('is schema version 4 or later, with the seen_cursors table', () => {
@@ -118,7 +120,7 @@ describe('seen cursor schema', () => {
 describe('SeenRepo', () => {
   it('a fresh store has nothing unseen', () => {
     assert.deepEqual(seen.peek('owner'), { items: [], more: false });
-    assert.deepEqual(seen.take('owner'), { items: [], more: false });
+    assert.deepEqual(take('owner'), { items: [], more: false });
   });
 
   it('returns completions, waits and incoming parcels with their fields, oldest first', () => {
@@ -175,7 +177,7 @@ describe('SeenRepo', () => {
     const wb = event('owner', 'wait', 'b by 14:10', { root: b });
     const wa = event('owner', 'wait', 'a by 14:20', { root: a });
     assert.deepEqual(takeKinds('owner'), [`completion:${ca}`, `wait:${wb}`, `wait:${wa}`]);
-    assert.deepEqual(seen.take('owner'), { items: [], more: false });
+    assert.deepEqual(take('owner'), { items: [], more: false });
     const wa2 = event('owner', 'wait', 'a by 14:30', { root: a });
     assert.deepEqual(takeKinds('owner'), [`wait:${wa2}`]);
   });
@@ -187,7 +189,7 @@ describe('SeenRepo', () => {
     assert.deepEqual(kinds(seen.peek('owner').items), [`completion:${c1}`, `parcel:${p1}`]);
     assert.deepEqual(kinds(seen.peek('owner').items), [`completion:${c1}`, `parcel:${p1}`], 'peek again: unchanged');
     assert.deepEqual(takeKinds('owner'), [`completion:${c1}`, `parcel:${p1}`]);
-    assert.deepEqual(seen.take('owner'), { items: [], more: false });
+    assert.deepEqual(take('owner'), { items: [], more: false });
     const p2 = parcel('second', 'owner');
     const w2 = event('owner', 'wait', 'two', { root });
     assert.deepEqual(takeKinds('owner'), [`parcel:${p2}`, `wait:${w2}`]);
@@ -199,19 +201,19 @@ describe('SeenRepo', () => {
     event('owner', 'completion', 'a', { root: a });
     const cb = event('second', 'completion', 'b', { root: b });
     const pb = parcel('owner', 'second');
-    assert.equal(seen.take('owner').items.length, 1);
+    assert.equal(take('owner').items.length, 1);
     assert.deepEqual(takeKinds('second'), [`completion:${cb}`, `parcel:${pb}`]);
   });
 
   it('the cursor is by id, not time: a row added later with an earlier at still shows', () => {
     const root = seedPipeline(store, { account: 'owner' });
     event('owner', 'completion', 'first', { root }, 'T');
-    seen.take('owner');
+    take('owner');
     const issue = store.issues.open('owner')[0]!.id;
     const late = Number(store.db.prepare(
       "INSERT INTO issue_events (issue, at, kind, text) VALUES (?, ?, 'wait', 'late')",
     ).run(issue, T0 - 5_000).lastInsertRowid);
-    assert.deepEqual(seen.take('owner').items, [{ id: late, kind: 'wait', at: T0 - 5_000, title: 'T', text: 'late', root }]);
+    assert.deepEqual(take('owner').items, [{ id: late, kind: 'wait', at: T0 - 5_000, title: 'T', text: 'late', root }]);
   });
 
   it("a resolved issue's completion still shows until seen", () => {
@@ -242,11 +244,11 @@ describe('SeenRepo', () => {
 
     const peeked = seen.peek('owner');
     assert.equal(peeked.more, true);
-    const one = seen.take('owner');
+    const one = take('owner');
     assert.deepEqual(one, peeked, 'take returns the page peek showed');
-    const two = seen.take('owner');
+    const two = take('owner');
     assert.equal(two.more, false);
-    assert.deepEqual(seen.take('owner'), { items: [], more: false });
+    assert.deepEqual(take('owner'), { items: [], more: false });
     for (const page of [one, two]) {
       const ats = page.items.map((i: UnseenItem) => i.at);
       assert.deepEqual(ats, [...ats].sort((x, y) => x - y), 'a page is sorted by at');
@@ -267,8 +269,8 @@ describe('SeenRepo', () => {
     const older = event('owner', 'wait', 'a by 14:05', { root: a });   // inside page 1's id range
     for (let n = 50; n < 120; n++) cs.push(event('owner', 'completion', `c${n}`, { root }));
     const newer = event('owner', 'wait', 'a by 14:20', { root: a });   // past page 1's cut
-    const one = seen.take('owner');
-    const two = seen.take('owner');
+    const one = take('owner');
+    const two = take('owner');
     assert.equal(one.more, true);
     assert.equal(two.more, false);
     const all = [...kinds(one.items), ...kinds(two.items)];

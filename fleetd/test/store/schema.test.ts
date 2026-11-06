@@ -95,7 +95,7 @@ describe('store schema migrations (3a)', () => {
   it('migrates a fresh database to the current version, with every table and index', () => {
     const db = freshDb();
     try {
-      assert.equal(SCHEMA_VERSION, 8);   // 0b (STEP-2-PLAN §3): migration 2 adds effects; F1 (STEP-4-PLAN): 3 adds wakes; F2: 4 adds seen_cursors; 2b: 5 adds tasks.git_dir (G154); 5b: 6 adds attempt_ledger and tool_calls.call_id (G210, G211); 10a: 7 adds tool_calls.rule; D-P8: 8 drops issue_chats and attachments.kind/issue
+      assert.equal(SCHEMA_VERSION, 9);   // 0b (STEP-2-PLAN §3): migration 2 adds effects; F1 (STEP-4-PLAN): 3 adds wakes; F2: 4 adds seen_cursors; 2b: 5 adds tasks.git_dir (G154); 5b: 6 adds attempt_ledger and tool_calls.call_id (G210, G211); 10a: 7 adds tool_calls.rule; D-P8: 8 drops issue_chats and attachments.kind/issue; step 5: 9 adds issue_seen and issues.nonce
       assert.equal(pragmaValue(db, 'user_version', 'user_version'), SCHEMA_VERSION);
 
       const present = new Set(tableNames(db));

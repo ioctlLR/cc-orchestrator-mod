@@ -1,6 +1,6 @@
 // L1 schemas: the chat's fleet_* tool input schemas and their validator (STEP-4-PLAN §2.3 and L1;
 // DESIGN §10). Pure: no `$`, no imports. Rules (test/mod-lib/schemas.test.ts):
-//  1. TOOL_NAMES: exactly the eleven DESIGN §10 names, registered as-is (G61): fleet_assign,
+//  1. TOOL_NAMES: exactly the twelve DESIGN §10 names (fleet_mark_seen since 2026-11-06), registered as-is (G61): fleet_assign,
 //     fleet_status, fleet_result, fleet_answer, fleet_cancel, fleet_retry, fleet_unseen,
 //     fleet_parcel_send, fleet_parcel_list, fleet_parcel_read, fleet_parcel_import. No approve,
 //     merge or token tool.
@@ -10,6 +10,7 @@
 //       fleet_assign   project, template, task, input, deps, priority, judge, max_attempts, rounds,
 //                      active_ms; required [input] (template/task NOT schema-required)
 //       fleet_status   none            fleet_unseen   none          (no `root`: STEP-4-PLAN's is stale)
+//       fleet_mark_seen   items: [{ kind: completion|wait|parcel, id }], 1 to 500; required [items]
 //       fleet_result   task, artifact (task required)   fleet_answer   question, text (both required)
 //       fleet_cancel   id              fleet_retry    id
 //       fleet_parcel_send   to, note, files, text, links, git; required [note]
@@ -51,6 +52,7 @@ export const TOOL_NAMES: readonly string[] = [
   'fleet_cancel',
   'fleet_retry',
   'fleet_unseen',
+  'fleet_mark_seen',
   'fleet_parcel_send',
   'fleet_parcel_list',
   'fleet_parcel_read',
@@ -62,6 +64,9 @@ const nonEmptyString: Record<string, unknown> = { type: 'string', minLength: 1 }
 const nonNegInt: Record<string, unknown> = { type: 'integer', minimum: 0 }
 /** fleet_result.artifact's longest name, as fleetd's `result` takes it (z.string().min(1).max(4096)). */
 const ARTIFACT_MAX = 4096
+/** fleet_mark_seen: fleetd's mark_seen takes 1 to 500 items of these kinds. */
+const MARK_SEEN_MAX = 500
+const SEEN_KINDS = ['completion', 'wait', 'parcel'] as const
 
 export const TOOL_SCHEMAS: Record<string, JsonSchemaObject> = {
   fleet_assign: {
@@ -129,6 +134,23 @@ export const TOOL_SCHEMAS: Record<string, JsonSchemaObject> = {
     type: 'object',
     properties: {},
     required: [],
+    additionalProperties: false,
+  },
+  // fleetd's mark_seen (DESIGN §10; on the socket since 2026-11-06): the kinds and ids fleet_unseen listed.
+  fleet_mark_seen: {
+    type: 'object',
+    properties: {
+      items: {
+        type: 'array', minItems: 1, maxItems: MARK_SEEN_MAX,
+        items: {
+          type: 'object',
+          properties: { kind: { type: 'string', enum: [...SEEN_KINDS] }, id: idSchema },
+          required: ['kind', 'id'],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ['items'],
     additionalProperties: false,
   },
   fleet_parcel_send: {
@@ -235,9 +257,23 @@ export function validateToolInput(name: string, input: unknown): string | null {
       return validateParcelList(input)
     case 'fleet_answer':
       return validateAnswer(input)
+    case 'fleet_mark_seen':
+      return validateMarkSeen(input)
     default:
       return validateIdField(name, input)
   }
+}
+
+function validateMarkSeen(input: Record<string, unknown>): string | null {
+  const items = input.items
+  if (!Array.isArray(items) || items.length < 1 || items.length > MARK_SEEN_MAX) return `items must be an array of 1 to ${MARK_SEEN_MAX} items`
+  for (const it of items) {
+    if (!isPlainObject(it)) return 'each item must be an object { kind, id }'
+    for (const k of Object.keys(it)) if (k !== 'kind' && k !== 'id') return `unknown key in an item: ${k}`
+    if (!(SEEN_KINDS as readonly unknown[]).includes(it.kind)) return 'item.kind must be completion, wait or parcel'
+    if (!isPositiveInt(it.id)) return 'item.id must be a positive integer'
+  }
+  return null
 }
 
 function validateIdField(name: string, input: Record<string, unknown>): string | null {

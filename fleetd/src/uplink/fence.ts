@@ -26,7 +26,7 @@ const PLAIN = new Set([
   'id', 'root', 'task', 'issue', 'parcel', 'parent_task', 'kind', 'state', 'account', 'project', 'template', 'node',
   'agent_type', 'type', 'model', 'outcome', 'decision', 'channel', 'from', 'to', 'sender', 'recipient', 'commit',
   'sha', 'base', 'base_ref', 'base_commit', 'branch', 'ref', 'created_at', 'updated_at', 'resolved_at', 'at', 'started_at', 'ended_at', 'tool',
-  'verdict', 'scope', 'status', 'name',
+  'verdict', 'scope', 'status', 'name', 'link',
 ]);
 
 /** A connector answer with agent and repo text fenced, and its note in front. */

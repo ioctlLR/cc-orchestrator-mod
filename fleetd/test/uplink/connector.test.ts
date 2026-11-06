@@ -14,13 +14,13 @@ import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { buildCalls } from '../../src/socket/handlers/index.ts';
-import { issueCall, markSeenCall } from '../../src/socket/handlers/issue.ts';
+import { issueCall, issueLinkCall, issueOpenCall, issuesCall } from '../../src/socket/handlers/issue.ts';
 import { makeDispatcher } from '../../src/uplink/dispatch.ts';
 import { DATA_CLOSE, DATA_OPEN, fence, fenceAnswer, neutralize } from '../../src/uplink/fence.ts';
 import { ProjectInference } from '../../src/uplink/project.ts';
 import { issuePusher, PUSH_BODY_CHARS } from '../../src/uplink/push.ts';
 import { basicJson } from '../helpers/config-tree.ts';
-import { closeAllHandlerServers, pipeline, startHandlerServer, type HandlerHarness } from '../socket/handler-fakes.ts';
+import { ask, closeAllHandlerServers, node, pipeline, startHandlerServer, type HandlerHarness } from '../socket/handler-fakes.ts';
 
 afterEach(closeAllHandlerServers);
 
@@ -67,11 +67,11 @@ describe('C1 fencing', () => {
 
   it('fences connector answers only', async () => {
     const h = await harness();
-    const send = makeDispatcher({ config: h.deps.config, server: h.server, own: [issueCall({ store: h.store }), markSeenCall({ store: h.store })], now: () => 0 });
+    const send = makeDispatcher({ config: h.deps.config, server: h.server, own: ownCalls(h), now: () => 0 });
     const id = h.store.issues.raise({ account: 'owner', kind: 'completion', root: pipeline(h.store, 'owner'), title: 'Done', text: 'agent text' });
     const c = await send(frame('issue', { id })) as any;
     assert.equal(c.data.data.issue.title, fence('Done'));
-    const w = await send(frame('issue', { id }, 'web')) as any;
+    const w = await send(frame('issue_open', { id }, 'web')) as any;
     assert.equal(w.data.issue.title, 'Done', 'the web app renders text itself');
   });
 });
@@ -147,6 +147,20 @@ describe('C3 issue pushes', () => {
     assert.equal(frames[1].body, 'moved on');
   });
 
+  it("an ask's push carries the newest pending ask's id, for the notification's buttons; others carry none", async () => {
+    const h = await harness();
+    const frames = rig(h);
+    const root = pipeline(h.store, 'owner');
+    ask(h.store, node(h.store, root), 'owner');
+    const a2 = ask(h.store, node(h.store, root), 'owner');
+    h.store.issues.raise({ account: 'owner', kind: 'ask', root, title: 'Approval waiting', text: `ask ${a2}` });
+    await tick();
+    assert.equal(frames[0].ask, a2);
+    h.store.issues.raise({ account: 'owner', kind: 'wait', root, title: 'x', text: 'waiting' });
+    await tick();
+    assert.equal('ask' in frames[1], false);
+  });
+
   it('no google_sub, or the uplink down: nothing sent, nothing thrown', async () => {
     const h = await harness();
     const frames = rig(h);
@@ -160,3 +174,8 @@ describe('C3 issue pushes', () => {
     h.store.issues.onChange = undefined;
   });
 });
+
+function ownCalls(h: { store: any; deps: { config: () => any } }) {
+  const d = { store: h.store, config: h.deps.config };
+  return [issueCall(d), issueOpenCall(d), issuesCall(d), issueLinkCall(d)];
+}

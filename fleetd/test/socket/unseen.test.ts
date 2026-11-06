@@ -10,16 +10,17 @@
 //   export type UnseenRes = UnseenPage;   // { items: UnseenItem[]; more: boolean } (cap 100, seen.test.ts)
 //   export function unseenCall(deps: Pick<HandlerDeps, 'store'>): CallSpec<Record<string, never>, UnseenRes>;
 //     name 'unseen', acting false, schema strict({}) (common.ts), handler:
-//     new SeenRepo(deps.store).take(attachmentAccount(ctx)), the page as it is.
+//     new SeenRepo(deps.store).peek(attachmentAccount(ctx)), the page as it is.
 //   // src/socket/handlers/index.ts: buildCalls(deps) includes unseenCall(deps).
 //   // src/socket/protocol.ts: LATER_CALLS loses `unseen` (the parcel calls stay until F3).
 //
 // Pins:
 // - It acts for the ATTACHMENT's account (common.ts rule 1), so the second account's own chat
 //   reads her items.
-// - Each call returns the account's unseen items and moves the account's cursor: the second call
-//   is empty, and so is a call from another chat of the same account (the cursor is per account,
-//   not per attachment).
+// - Each call returns the account's unseen items and marks nothing seen (DESIGN §10; owner,
+//   2026-11-06): the second call returns them again. mark_seen (issue.ts, on the socket too) moves
+//   the account's cursor, so a call from another chat of the same account is then empty too (the
+//   cursor is per account, not per attachment).
 // - The other account's items never appear (DESIGN §3: parcels are the only path between accounts).
 // - The reply is the SeenRepo page, { items, more } (at most 100 items; title on every item).
 // - An unknown body key is 400 bad_request (strict schema; the envelope aside).
@@ -31,6 +32,7 @@ import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { unseenCall } from '../../src/socket/handlers/unseen.ts';
+import { markSeenCall } from '../../src/socket/handlers/issue.ts';
 import { buildCalls, type HandlerDeps } from '../../src/socket/handlers/index.ts';
 import { LATER_CALLS } from '../../src/socket/protocol.ts';
 import type { TaskId } from '../../src/domain.ts';
@@ -39,7 +41,7 @@ import { closeAllHandlerServers, pipeline, startHandlerServer, type HandlerHarne
 
 afterEach(closeAllHandlerServers);
 
-const start = (): Promise<HandlerHarness> => startHandlerServer({ calls: (d) => [unseenCall(d)] });
+const start = (): Promise<HandlerHarness> => startHandlerServer({ calls: (d) => [unseenCall(d), markSeenCall(d)] });
 
 function ok(r: Reply): any {
   assert.equal(r.status, 200, r.text);
@@ -84,6 +86,8 @@ describe('unseen (unseen.ts)', () => {
     assert.equal(d.items[0].root, root);
     assert.equal(d.items[0].title, 'done');
     assert.equal(d.items[1].parcel, p);
+    assert.deepEqual(ok(await h.callAs(a, 'unseen')), d, 'reading marks nothing seen');
+    ok(await h.callAs(a, 'mark_seen', { items: d.items.map((i: any) => ({ kind: i.kind, id: i.id })) }));
     assert.deepEqual(ok(await h.callAs(a, 'unseen')), { items: [], more: false });
     completion(h, 'owner', root, 'review finished');
     assert.deepEqual(texts(ok(await h.callAs(a, 'unseen'))), ['review finished']);
@@ -95,7 +99,10 @@ describe('unseen (unseen.ts)', () => {
     completion(h, 'owner', root, 'done');
     const a = await h.attach();
     const b = await h.attach({ cwd: '/tmp' });
-    assert.deepEqual(texts(ok(await h.callAs(a, 'unseen'))), ['done']);
+    const d = ok(await h.callAs(a, 'unseen'));
+    assert.deepEqual(texts(d), ['done']);
+    assert.deepEqual(texts(ok(await h.callAs(b, 'unseen'))), ['done']);
+    ok(await h.callAs(a, 'mark_seen', { items: [{ kind: d.items[0].kind, id: d.items[0].id }] }));
     assert.deepEqual(ok(await h.callAs(b, 'unseen')), { items: [], more: false });
   });
 

@@ -9,6 +9,12 @@
 //    30 s, answers each call frame on the same socket, ignores control frames, and stops cleanly.
 // U6 the key goes as `Authorization: Bearer` on the upgrade through Node's own WebSocket.
 // U7 worker.json absent: off; http only to loopback; uplink.key must be mode 600.
+// U8 the inbox (item 8): issues lists the account's open and recently resolved issues, newest change first, with an
+//    unseen flag and a pending count; issue and issue_open list what waits on the person (asks, questions to the
+//    person, user checks) in the issue's pipeline tree only; issue_open marks that issue's events seen and no other's;
+//    unseen never marks anything seen.
+// U9 the chat link (item 9): issue_link makes one nonce per issue and returns it again; issue with that nonce is
+//    verified, with any other not-verified, and without one carries no link key.
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,7 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { buildCalls } from '../../src/socket/handlers/index.ts';
-import { issueCall, markSeenCall } from '../../src/socket/handlers/issue.ts';
+import { issueCall, issueLinkCall, issueOpenCall, issuesCall } from '../../src/socket/handlers/issue.ts';
 import { makeDispatcher } from '../../src/uplink/dispatch.ts';
 import { fence } from '../../src/uplink/fence.ts';
 import {
@@ -28,7 +34,7 @@ import { SeenRepo } from '../../src/store/seen.ts';
 import { loadConfig } from '../../src/config/load.ts';
 import { FakeClock } from '../helpers/clock.ts';
 import { basicJson, copyBasic, loadDeps } from '../helpers/config-tree.ts';
-import { ask, closeAllHandlerServers, pipeline, startHandlerServer, type HandlerHarness } from '../socket/handler-fakes.ts';
+import { ask, closeAllHandlerServers, node, pipeline, userCheck, startHandlerServer, type HandlerHarness } from '../socket/handler-fakes.ts';
 
 afterEach(closeAllHandlerServers);
 
@@ -44,7 +50,7 @@ async function world(): Promise<{ h: HandlerHarness; send: (f: unknown) => Promi
     } },
   });
   const dispatch = makeDispatcher({
-    config: h.deps.config, server: h.server, own: [issueCall({ store: h.store }), markSeenCall({ store: h.store })], now: () => h.clock.now(),
+    config: h.deps.config, server: h.server, own: ownCalls(h), now: () => h.clock.now(),
   });
   return { h, send: dispatch };
 }
@@ -68,7 +74,11 @@ describe('U1–U4 the dispatcher', () => {
       }
     }
     assert.equal((await send(frame('create_task', { template: 'linear', input: 'x' }, 'web'))).error.code, 'forbidden_peer');
-    assert.equal((await send(frame('issues', {}, 'web'))).error.code, 'not_implemented');
+    assert.equal((await send(frame('issues', {}, 'web'))).ok, true);
+    for (const call of ['issue_open', 'issues', 'issue_link']) {
+      assert.equal((await send(frame(call, { id: 1 }))).error.code, 'forbidden_peer', `${call} is the web app's only`);
+    }
+    assert.equal((await send(frame('push_subscribe', {}, 'web'))).error.code, 'forbidden_peer', 'ruling S1: subscriptions stay in the Worker');
   });
 
   it('U2: an unknown subject is refused; a malformed frame gets bad_request, or nothing without an id', async () => {
@@ -123,6 +133,49 @@ describe('U1–U4 the dispatcher', () => {
     assert.equal((await send(frame('mark_seen', { items: [{ kind: item.kind, id: item.id }] }, 'web'))).ok, true);
     assert.equal(seen.peek('owner').items.length, 0);
     assert.equal(seen.peek('second').items.length, 1, "the other account's items are untouched");
+  });
+
+  it('U8: the inbox lists, opens and marks seen per issue; reading unseen marks nothing', async () => {
+    const { h, send } = await world();
+    const rootA = pipeline(h.store, 'owner');
+    const rootB = pipeline(h.store, 'owner');
+    const a = h.store.issues.raise({ account: 'owner', kind: 'ask', root: rootA, title: 'A', text: 'first' });
+    h.clock.advance(10);
+    const b = h.store.issues.raise({ account: 'owner', kind: 'completion', root: rootB, title: 'B', text: 'done' });
+    h.store.issues.raise({ account: 'second', kind: 'completion', root: pipeline(h.store, 'second'), title: 'theirs', text: 'x' });
+    const askA = ask(h.store, node(h.store, rootA), 'owner');
+    ask(h.store, node(h.store, rootB, { state: 'running' }), 'second');
+    const check = userCheck(h.store, rootA);
+    const q = h.store.questions.create({ task: node(h.store, rootA), question: 'which db?', citations: [], rung: 'user' });
+    h.store.questions.create({ task: node(h.store, rootA), question: 'judge only', citations: [], rung: 'judge' });
+
+    const list = await send(frame('issues', {}, 'web'));
+    assert.deepEqual(list.data.items.map((i: any) => [i.id, i.unseen, i.pending]), [[b, true, 0], [a, true, 3]]);
+
+    const before = new SeenRepo(h.store).peek('owner').items.length;
+    await send(frame('unseen', {}));
+    assert.equal(new SeenRepo(h.store).peek('owner').items.length, before, 'reading unseen marks nothing');
+
+    const open = await send(frame('issue_open', { id: a }, 'web'));
+    assert.equal(open.ok, true, JSON.stringify(open));
+    assert.deepEqual(open.data.pending.map((p: any) => [p.kind, p.id ?? p.task]).sort(),
+      [['ask', askA], ['check', check], ['question', q]].sort());
+    const after = await send(frame('issues', {}, 'web'));
+    assert.deepEqual(after.data.items.map((i: any) => [i.id, i.unseen]), [[b, true], [a, false]], 'only the opened issue is seen');
+    assert.equal((await send(frame('issue_open', { id: b }, 'web', SECOND_SUB))).error.code, 'not_found');
+  });
+
+  it('U9: issue_link makes one nonce per issue; issue checks it', async () => {
+    const { h, send } = await world();
+    const id = h.store.issues.raise({ account: 'owner', kind: 'completion', root: pipeline(h.store, 'owner'), title: 't', text: 'x' });
+    const n1 = (await send(frame('issue_link', { id }, 'web'))).data.nonce;
+    assert.match(n1, /^[\w-]{16}$/);
+    assert.equal((await send(frame('issue_link', { id }, 'web'))).data.nonce, n1);
+    assert.equal((await send(frame('issue', { id, nonce: n1 }))).data.data.link, 'verified');
+    assert.equal((await send(frame('issue', { id, nonce: 'forged' }))).data.data.link, 'not-verified');
+    assert.equal('link' in (await send(frame('issue', { id }))).data.data, false);
+    assert.equal('nonce' in (await send(frame('issue', { id }))).data.data.issue, false, 'the nonce is never answered');
+    assert.equal((await send(frame('issue_link', { id }, 'web', SECOND_SUB))).error.code, 'not_found');
   });
 });
 
@@ -241,3 +294,8 @@ describe('U6, U7 the real socket and settings', () => {
     }
   });
 });
+
+function ownCalls(h: { store: any; deps: { config: () => any } }) {
+  const d = { store: h.store, config: h.deps.config };
+  return [issueCall(d), issueOpenCall(d), issuesCall(d), issueLinkCall(d)];
+}

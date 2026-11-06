@@ -2,7 +2,7 @@
 //   { id, channel: 'connector' | 'web', google_sub, call, body }  →  { id, ok: true, data } | { id, ok: false, error }
 // Checks, in order: the frame's shape; the channel's allowlist (a call not on it is forbidden whatever it is); the
 // account, from google_sub through account config (unknown: forbidden); then the call itself, through the socket
-// server's route table (steps 7–9) or, for the uplink's own calls (issue, mark_seen), the same runRoute.
+// server's route table (steps 7–9) or, for the uplink's own calls (issue, issue_open, issues, issue_link), the same runRoute.
 // The ctx's attachment is in memory only, never stored: handlers read only its account and project.
 
 import { z } from 'zod';
@@ -23,11 +23,12 @@ export const NEVER: ReadonlySet<string> = new Set(['token', 'gc', 'pause', 'resu
 /** Per channel (STEP-5-PLAN §4). approve and deny are the web app's only: the connector never approves. */
 export const ALLOW: Readonly<Record<Channel, ReadonlySet<string>>> = {
   connector: new Set(['create_task', 'status', 'result', 'answer', 'cancel', 'retry', 'unseen', 'parcel_list', 'parcel_read', 'issue', 'mark_seen']),
-  web: new Set(['approve', 'deny', 'answer', 'mark_seen', 'issue', 'issues', 'push_subscribe']),
+  // result: a merge approval opens its report first (DESIGN §9). Push subscriptions never come here (ruling S1).
+  web: new Set(['approve', 'deny', 'answer', 'mark_seen', 'issue_open', 'issues', 'issue_link', 'result']),
 };
 
-/** On a list but built in a later item (6, 8): answered not_implemented. */
-const LATER: ReadonlySet<string> = new Set(['issues', 'push_subscribe']);
+/** On a list but built in a later item: answered not_implemented. */
+const LATER: ReadonlySet<string> = new Set([]);
 
 const FrameSchema = z.strictObject({
   id: z.union([z.string().min(1).max(100), z.number().int()]),
@@ -43,7 +44,7 @@ export interface DispatchDeps {
   config: () => FleetConfig;
   /** The socket server's dispatch (the route table, steps 7–9). */
   server: { dispatch(name: string, body: unknown, ctx: HandlerCtx): Promise<Ok<unknown> | Err> };
-  /** The uplink's own calls (issue, mark_seen): not on the Unix socket. */
+  /** The uplink's own calls (issue, issue_open, issues, issue_link): not on the Unix socket. */
   own: CallSpec<any, any>[];
   now: () => number;
   /** fleet_assign with no project on the connector channel (DESIGN §9); absent, such a call fails as before. */

@@ -48,6 +48,7 @@ const SHAPE: Record<string, { props: string[]; required: string[] }> = {
   fleet_cancel: { props: ['id'], required: ['id'] },
   fleet_retry: { props: ['id'], required: ['id'] },
   fleet_unseen: { props: [], required: [] },
+  fleet_mark_seen: { props: ['items'], required: ['items'] },
   fleet_parcel_send: { props: ['to', 'note', 'files', 'text', 'links', 'git'], required: ['note'] },
   fleet_parcel_list: { props: ['box'], required: [] },
   fleet_parcel_read: { props: ['parcel'], required: ['parcel'] },
@@ -56,7 +57,7 @@ const SHAPE: Record<string, { props: string[]; required: string[] }> = {
 
 const sorted = (xs: readonly string[]) => [...xs].sort();
 
-test('the chat has exactly the eleven DESIGN §10 tools, and no approve, merge or token tool', () => {
+test('the chat has exactly the twelve DESIGN §10 tools, and no approve, merge or token tool', () => {
   assert.deepEqual(sorted(TOOL_NAMES), sorted(Object.keys(SHAPE)));
   assert.deepEqual(sorted(Object.keys(TOOL_SCHEMAS)), sorted(Object.keys(SHAPE)));
   for (const n of TOOL_NAMES) assert.doesNotMatch(n, /approve|merge|token/);
@@ -234,4 +235,12 @@ test('inherited Object members are unknown tools, not a TypeError', () => {
   for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
     assert.match(validateToolInput(name, {}) ?? '', /unknown tool/, name);
   }
+});
+
+test('fleet_mark_seen takes 1 to 500 { kind, id } items of the unseen kinds', () => {
+  assert.equal(validateToolInput('fleet_mark_seen', { items: [{ kind: 'completion', id: 3 }, { kind: 'parcel', id: 1 }] }), null);
+  assert.match(validateToolInput('fleet_mark_seen', { items: [] })!, /1 to 500/);
+  assert.match(validateToolInput('fleet_mark_seen', { items: [{ kind: 'ask', id: 3 }] })!, /kind/);
+  assert.match(validateToolInput('fleet_mark_seen', { items: [{ kind: 'wait', id: 0 }] })!, /positive integer/);
+  assert.match(validateToolInput('fleet_mark_seen', { items: [{ kind: 'wait', id: 1, x: 1 }] })!, /unknown key/);
 });

@@ -507,3 +507,15 @@ DROP TABLE issue_chats;
 ALTER TABLE attachments DROP COLUMN kind;
 ALTER TABLE attachments DROP COLUMN issue;
 `;
+
+// SCHEMA_V9 (STEP-5-PLAN items 8, 9): issue_seen, how far one issue's events were seen (opening the issue in the web
+// app marks it seen without moving the account's cursor over other issues); issues.nonce, the issue's chat-link nonce
+// (DESIGN §9 "Opening a chat"), made when the web app first asks for the link.
+export const SCHEMA_V9: string = `
+CREATE TABLE issue_seen (
+  issue INTEGER PRIMARY KEY,
+  event INTEGER NOT NULL,
+  updated_at INTEGER
+);
+ALTER TABLE issues ADD COLUMN nonce TEXT;
+`;

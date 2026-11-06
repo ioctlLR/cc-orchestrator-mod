@@ -421,15 +421,15 @@ describe('fleet_unseen (U1, T5)', () => {
     expect(text).toMatch(/\b4\b/)
   })
 
-  test('more: true says more remain and to call fleet_unseen again; more: false does not', { options: CHAT }, async ($, on) => {
+  test('more: true says more remain once these are marked seen; more: false does not', { options: CHAT }, async ($, on) => {
     const w = world($, on)
     await w.start()
     w.fleetd.queue('unseen', ok({ items: [ITEMS[0]], more: true }), ok({ items: [ITEMS[0]], more: false }))
     const withMore = await w.tool('fleet_unseen')
     expect(withMore).toMatch(/more/i)
-    expect(withMore).toContain('fleet_unseen')
+    expect(withMore).toContain('fleet_mark_seen')
     const without = await w.tool('fleet_unseen')
-    expect(without).not.toContain('fleet_unseen')
+    expect(without).not.toContain('fleet_mark_seen')
   })
 
   test('no items: says nothing is unseen', { options: CHAT }, async ($, on) => {

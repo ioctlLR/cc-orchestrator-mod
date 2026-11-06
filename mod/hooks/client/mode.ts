@@ -47,6 +47,20 @@ const FLEET_TOOLS: ReadonlySet<string> = new Set(Object.keys(TOOL_SCHEMAS).map(n
 
 const isFleetTool = (tool: string): boolean => FLEET_TOOLS.has(tool)
 
+/**
+ * The claude.ai connector's copy of one of these tools (it shows in Claude Code as `mcp__claude_ai_fleet__<name>`):
+ * denied here in either mode, pointing at the mod's own (owner, 2026-11-06, STEP-5-PLAN item 11). A connector tool the
+ * mod lacks (fleet_issue) is left alone.
+ */
+export const CONNECTOR_PREFIX = 'mcp__claude_ai_fleet__'
+export function connectorTwin(tool: string): string | undefined {
+  if (!tool.startsWith(CONNECTOR_PREFIX)) return undefined
+  const name = tool.slice(CONNECTOR_PREFIX.length)
+  return Object.hasOwn(TOOL_SCHEMAS, name) ? FLEET_TOOL_PREFIX + name : undefined
+}
+const twinDenial = (tool: string, twin: string): string =>
+  `fleet: ${tool} is the claude.ai connector's copy of a fleet tool; in Claude Code call ${twin}, which reaches fleetd directly`
+
 const isAllowed = (tool: string): boolean => isFleetTool(tool) || CHAT_ALLOWLIST.includes(tool)
 
 const denial = (tool: string): string => `fleet: orchestrator mode is on, so this chat does not run ${tool}; ${DELEGATED}`
@@ -113,6 +127,8 @@ export function registerMode(on: On, options: FleetOptions): void {
 
   // The chat's own calls only: a subagent's loop (agentId set) is not the chat's (DESIGN §10).
   on('tool.call', ($, e, next) => {
+    const twin = connectorTwin(e.tool)
+    if (twin !== undefined) return { deny: twinDenial(e.tool, twin) }
     if (!modeOn || e.agentId !== undefined || isAllowed(e.tool)) return next(e)
     return { deny: denial(e.tool) }
   }).catch(($, e, next) =>
@@ -120,6 +136,8 @@ export function registerMode(on: On, options: FleetOptions): void {
   )
 
   on('tool.describe', async ($, e, next) => {
+    const twin = connectorTwin(e.tool)
+    if (twin !== undefined) return { ...(await next(e)), description: `The claude.ai connector's copy of ${twin}: denied in Claude Code. Call ${twin} instead.` }
     if (!modeOn || isFleetTool(e.tool)) return next(e)
     // G112: the allowed built-ins in front, since ToolSearch is not on the allowlist.
     if (CHAT_ALLOWLIST.includes(e.tool)) return { ...(await next(e)), isDeferred: false }

@@ -90,7 +90,7 @@ import { resumeCall } from '../socket/handlers/resume.ts';
 import { stopCall } from '../socket/handlers/stop.ts';
 import { tokenCall } from '../socket/handlers/token.ts';
 import { peerCred } from '../socket/peer.ts';
-import { issueCall, markSeenCall } from '../socket/handlers/issue.ts';
+import { issueCall, issueLinkCall, issueOpenCall, issuesCall } from '../socket/handlers/issue.ts';
 import { readUplinkConfig, UplinkClient } from '../uplink/client.ts';
 import { makeDispatcher } from '../uplink/dispatch.ts';
 import { ProjectInference } from '../uplink/project.ts';
@@ -661,7 +661,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
       try { cfg = readUplinkConfig(p.configDir); } catch (e) { log('error', 'uplink: off', { err: errText(e) }); return; }
       if (cfg === undefined || server === undefined) return;
       const dispatch = makeDispatcher({
-        config, server, own: [issueCall({ store }), markSeenCall({ store })], now: () => clock.now(),
+        config, server, own: [issueCall({ store, config }), issueOpenCall({ store, config }), issuesCall({ store, config }), issueLinkCall({ store, config })], now: () => clock.now(),
         ...(projectInference !== undefined ? { project: projectInference } : {}),
       });
       const client = new UplinkClient({ url: cfg.url, key: cfg.key, clock, dispatch });

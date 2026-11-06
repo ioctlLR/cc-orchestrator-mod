@@ -1,10 +1,11 @@
 // An issue's Web Push (STEP-5-PLAN item 6, ruling S1): the Worker sends it; fleetd asks with one uplink frame
-// { type: 'push', google_sub, title, body, tag, url } whenever an issue is raised or gets an event. Dropped (debug
+// { type: 'push', google_sub, title, body, tag, url, ask? } whenever an issue is raised or gets an event. Dropped (debug
 // log) when the account has no google_sub or the uplink is down. tag = issue-<id>, so updates replace one notice.
 
 import type { FleetConfig } from '../config/types.ts';
 import type { Store } from '../store/store.ts';
 import { log } from '../util/log.ts';
+import { pendingOf } from '../socket/handlers/issue.ts';
 
 export const PUSH_BODY_CHARS = 200;
 
@@ -25,9 +26,11 @@ export function issuePusher(d: {
       const sub = d.config().accounts.get(issue.account)?.google_sub;
       if (sub === undefined) { log('debug', 'uplink: no google_sub; issue push dropped', { issue: id }); return; }
       const last = d.store.issues.events(id).at(-1);
+      // An ask raised the push: its notification gets Approve/Deny buttons (DESIGN §9; a button grants once).
+      const ask = last?.kind === 'ask' ? pendingOf(d.store, d.config(), issue).filter((p) => p.kind === 'ask').at(-1) : undefined;
       const sent = d.uplink.send({
         type: 'push', google_sub: sub, title: plain(issue.title, 120), body: plain(last?.text ?? '', PUSH_BODY_CHARS),
-        tag: `issue-${id}`, url: `${base}/app/item/${id}`,
+        tag: `issue-${id}`, url: `${base}/app/item/${id}`, ...(ask !== undefined ? { ask: ask.id } : {}),
       });
       if (!sent) log('debug', 'uplink: not connected; issue push dropped', { issue: id });
     } catch (error) {

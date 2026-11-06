@@ -399,6 +399,23 @@ describe('off changes nothing (O1)', () => {
   })
 })
 
+describe("the connector's copies (owner, 2026-11-06)", () => {
+  for (const mode of ['off', 'on'] as const) {
+    test(`${mode}: mcp__claude_ai_fleet__fleet_status is denied, naming the mod's tool; fleet_issue is not`, { options: CHAT }, async ($, on) => {
+      const w = world($, on)
+      await w.start()
+      if (mode === 'on') await w.fleet('on')
+      const r = await w.call({ tool: 'mcp__claude_ai_fleet__fleet_status' })
+      expect(r.deny).toContain('mcp__fleet__fleet_status')
+      expect(w.ran).toEqual([])
+      expect((await w.describe('mcp__claude_ai_fleet__fleet_mark_seen')).description).toContain('mcp__fleet__fleet_mark_seen')
+      const issue = await w.call({ tool: 'mcp__claude_ai_fleet__fleet_issue', id: 1 })
+      if (mode === 'off') expect(issue.deny).toBeUndefined()
+      else expect(issue.deny).toContain(DELEGATED)
+    })
+  }
+})
+
 describe('on: the allowlist guard (G1, G2)', () => {
   for (const input of ALLOWED) {
     test(`on: ${input.tool} passes`, { options: CHAT }, async ($, on) => {

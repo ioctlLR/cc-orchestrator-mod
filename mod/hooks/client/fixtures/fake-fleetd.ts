@@ -44,7 +44,7 @@ export const PROTOCOL_MESSAGE = 'fleetd speaks protocol 2, this client 1: update
 // default answer `{}`. Checked 2026-11-04: 4k's token left LATER_CALLS (now empty); wire.ts registers it.
 export const BUILT_CALLS = [
   'attach', 'detach', 'poll_wakes',
-  'status', 'endpoints', 'create_task', 'cancel', 'retry', 'answer', 'approve', 'deny', 'grants', 'revoke', 'unseen',
+  'status', 'endpoints', 'create_task', 'cancel', 'retry', 'answer', 'approve', 'deny', 'grants', 'revoke', 'unseen', 'mark_seen',
   'result', 'guide', 'gc', 'pause', 'resume', 'stop',
 ] as const
 export const LATER_CALLS: Readonly<Record<string, number>> = {}

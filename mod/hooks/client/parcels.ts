@@ -67,14 +67,17 @@ function when(at: unknown): string {
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-const TOOLS = ['fleet_unseen', 'fleet_parcel_send', 'fleet_parcel_list', 'fleet_parcel_read', 'fleet_parcel_import'] as const
+const TOOLS = ['fleet_unseen', 'fleet_mark_seen', 'fleet_parcel_send', 'fleet_parcel_list', 'fleet_parcel_read', 'fleet_parcel_import'] as const
 type ParcelTool = (typeof TOOLS)[number]
 
 const DESCRIPTIONS: Record<ParcelTool, string> = {
   fleet_unseen:
     'Lists what the fleet told this person that they have not seen yet: completions (a spec merged, a task or pipeline done, failed or cancelled), wait messages and parcels that arrived. ' +
     'Call it whenever the person refers to something they were told about or may have been told about, in any phrasing ("what did it say", "the thing that finished", "did she send it"). ' +
-    'Each call takes the next page and marks it seen.',
+    'Reading it marks nothing seen; fleet_mark_seen does, when the person asks.',
+  fleet_mark_seen:
+    'Marks fleet notices as seen, so fleet_unseen stops listing them. Pass each notice\'s kind and id exactly as fleet_unseen listed them; marking one also marks the older notices of the same kind seen. ' +
+    'Call it only when the person asks to clear them.',
   fleet_parcel_send:
     'Sends a parcel to the other account of the household: a note, and optionally text, links, files (paths read as this person) and one git branch (bundled from the named repo and branch). ' +
     'Leave `to` out to send to the other account; fleetd resolves any name or phrasing given. ' +
@@ -88,10 +91,12 @@ const DESCRIPTIONS: Record<ParcelTool, string> = {
     'Imports a parcel\'s git item and files onto the branch parcel/<id> of a project\'s clone (the chat\'s project unless `project` names another), so work can be built from it. Call it only when the person asks.',
 }
 
-/** Adds the five tools' `tool.call` hooks, whatever the socket setting (they answer how to set it). */
+/** Adds the six tools' `tool.call` hooks, whatever the socket setting (they answer how to set it). */
 export function registerParcels(on: On, options: FleetOptions): void {
   on('tool.call', { tool: 'mcp__fleet__fleet_unseen' }, ($, e) => runTool($, options, 'fleet_unseen', e))
     .catch(() => failed('fleet_unseen'))
+  on('tool.call', { tool: 'mcp__fleet__fleet_mark_seen' }, ($, e) => runTool($, options, 'fleet_mark_seen', e))
+    .catch(() => failed('fleet_mark_seen'))
   on('tool.call', { tool: 'mcp__fleet__fleet_parcel_send' }, ($, e) => runTool($, options, 'fleet_parcel_send', e))
     .catch(() => failed('fleet_parcel_send'))
   on('tool.call', { tool: 'mcp__fleet__fleet_parcel_list' }, ($, e) => runTool($, options, 'fleet_parcel_list', e))
@@ -102,7 +107,7 @@ export function registerParcels(on: On, options: FleetOptions): void {
     .catch(() => failed('fleet_parcel_import'))
 }
 
-/** Registers the five tools (session start, every reload); never throws. */
+/** Registers the six tools (session start, every reload); never throws. */
 export async function startParcels($: EngineInterface, _options: FleetOptions): Promise<void> {
   for (const name of TOOLS) {
     try {
@@ -129,6 +134,7 @@ async function runTool($: EngineInterface, options: FleetOptions, name: ParcelTo
     if (invalid !== null) return deny(withStance(`${name}: ${invalid}`, 'retrying with the same arguments will not help'))
     switch (name) {
       case 'fleet_unseen': return await unseen($, options)
+      case 'fleet_mark_seen': return await markSeen($, options, args)
       case 'fleet_parcel_send': return await parcelSend($, options, args)
       case 'fleet_parcel_list': return await parcelList($, options, args)
       case 'fleet_parcel_read': return await parcelRead($, options, args)
@@ -154,7 +160,7 @@ async function unseen($: EngineInterface, options: FleetOptions): Promise<Answer
   const lines = [`${plural(items.length, 'unseen item')}, oldest first:`]
   for (const it of items) {
     const tags: string[] = []
-    if (typeof it.kind === 'string') tags.push(it.kind)
+    if (typeof it.kind === 'string') tags.push(typeof it.id === 'number' ? `${it.kind} ${it.id}` : it.kind)
     const at = when(it.at)
     if (at !== '') tags.push(at)
     if (typeof it.root === 'number') tags.push(`root ${it.root}`)
@@ -166,8 +172,17 @@ async function unseen($: EngineInterface, options: FleetOptions): Promise<Answer
     }
     lines.push(line)
   }
-  if (d.more === true) lines.push('More remain: call fleet_unseen again for the next page.')
+  if (d.more === true) lines.push('More remain: they show once the person has these marked seen (fleet_mark_seen).')
   return say(lines.join('\n'))
+}
+
+// --- fleet_mark_seen ---
+
+async function markSeen($: EngineInterface, options: FleetOptions, args: Args): Promise<Answer> {
+  const items = (args.items as { kind: string; id: number }[]).map(i => ({ kind: i.kind, id: i.id }))
+  const r = await call<unknown>($, options, 'mark_seen', { items })
+  if (!r.ok) return refused(r)
+  return say(`Marked ${plural(items.length, 'notice')} seen, with the older notices of the same kind.`)
 }
 
 // --- fleet_parcel_send ---
