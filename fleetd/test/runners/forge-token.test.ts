@@ -37,7 +37,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { TokenFileError } from '../../src/anthropic/token.ts';
-import { credentialArgs, githubTokenFile, readGithubToken } from '../../src/runners/forge.ts';
+import { credentialArgs, githubToken, githubTokenFile, readGithubToken } from '../../src/runners/forge.ts';
 import { Land } from '../../src/runners/land.ts';
 import { Merge } from '../../src/runners/merge.ts';
 import { ExternalChecks } from '../../src/runners/external.ts';
@@ -290,5 +290,31 @@ describe('F2: land, merge and the CI poll name the refusal', { skip: SKIP, timeo
     assert.ok(!repos.includes('acme/widget'), `no gh with the refused token: ${JSON.stringify(repos)}`);
     assert.ok(repos.includes('sam/notes'), 'the other project polled');
     assert.ok(!allText(ghCalls(s)).includes(TOKEN), 'the refused token reached no gh');
+  });
+});
+
+// Owner's ruling, 2026-11-05: a token per GitHub user or org. A project whose org has accounts/<a>@<org>.github uses
+// it; otherwise accounts/<a>.github serves it. The org comes from the key, lowercased.
+describe('per-org tokens (owner, 2026-11-05)', () => {
+  it('githubToken and credentialArgs pick <a>@<org>.github for that org, <a>.github for any other; a refused org file is never passed over', () => {
+    const { p, file } = configDir();
+    const org = githubTokenFile(p, 'owner', 'nvorbis');
+    write(file, 0o600, 'ghp-default\n');
+    write(org, 0o600, 'ghp-org\n');
+    assert.deepEqual(githubToken(p, 'owner', 'GitHub/NVorbis/NVorbis'), { token: 'ghp-org' });
+    assert.deepEqual(githubToken(p, 'owner', 'GitHub/ioctlLR/composer-meter'), { token: 'ghp-default' });
+    assert.deepEqual(githubToken(p, 'owner'), { token: 'ghp-default' });
+    assert.ok(credentialArgs(p, 'owner', undefined, 'GitHub/NVorbis/NVorbis').join(' ').includes(org));
+    assert.ok(credentialArgs(p, 'owner', undefined, 'GitHub/other/x').join(' ').includes(`'${file}'`));
+    fs.chmodSync(org, 0o644);
+    const got = githubToken(p, 'owner', 'GitHub/NVorbis/NVorbis');
+    assert.ok('why' in got && got.why.includes('owner@nvorbis.github') && got.why.includes('refused'), JSON.stringify(got));
+    assert.ok(!JSON.stringify(got).includes('ghp-'));
+  });
+
+  it('with neither file, the reason names both', () => {
+    const { p } = configDir();
+    const got = githubToken(p, 'owner', 'GitHub/NVorbis/NVorbis');
+    assert.ok('why' in got && got.why.includes('accounts/owner@nvorbis.github') && got.why.includes('accounts/owner.github'), JSON.stringify(got));
   });
 });

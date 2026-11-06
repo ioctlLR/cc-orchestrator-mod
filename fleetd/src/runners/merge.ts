@@ -207,7 +207,7 @@ export class Merge {
 
   async #pr(task: TaskRow, w: Where, branch: string, env: GitEnv, fail: (t: string) => MergeOutcome): Promise<MergeOutcome> {
     const p = this.#d.paths;
-    const got = githubToken(p, w.account);
+    const got = githubToken(p, w.account, w.key);
     if ('why' in got) {
       const text = `project ${w.key} merges by pr with the ${w.account} account's GitHub token, but ${got.why}`;
       this.#d.issues.raiseIssue({ account: engineerOf(this.#d.config()), kind: 'github-token', root: w.root, title: `merge of spec ${w.root} cannot run`, text });
@@ -269,7 +269,7 @@ export class Merge {
         const key = this.#d.store.tasks.get(t.root)?.project ?? null;
         const project = key === null ? undefined : cfg.projects.get(key);
         if (key === null || project?.merge?.land !== 'pr') continue;
-        const got = githubToken(this.#d.paths, project.account);
+        const got = githubToken(this.#d.paths, project.account, key);
         if ('why' in got) {
           log('warn', 'merge: no GitHub token to poll the forge', { task: t.id, project: key, account: project.account, why: got.why });
           continue;

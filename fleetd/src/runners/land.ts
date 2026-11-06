@@ -105,7 +105,7 @@ export class Land {
     if (w.forge === undefined) {
       return this.#refuse(task, 'land-config', `project ${w.key} lands by pr, but it has no forge_remote to push to`);
     }
-    const got = githubToken(p, w.account);
+    const got = githubToken(p, w.account, w.key);
     if ('why' in got) {
       return this.#refuse(task, 'github-token', `project ${w.key} lands by pr with the ${w.account} account's GitHub token, but ${got.why}`);
     }
@@ -121,7 +121,7 @@ export class Land {
     };
     const ref = `refs/heads/${branch}`;
     try {
-      await git(cloneOf(p, w.key).env, [...credentialArgs(p, w.account), 'push', '--porcelain', w.forge, `${head}:${ref}`]);
+      await git(cloneOf(p, w.key).env, [...credentialArgs(p, w.account, undefined, w.key), 'push', '--porcelain', w.forge, `${head}:${ref}`]);
     } catch (e) {
       return fail('the push was refused', errText(e));
     }

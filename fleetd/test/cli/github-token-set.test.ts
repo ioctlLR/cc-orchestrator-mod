@@ -181,3 +181,19 @@ describe('fleet github-token set: a TTY', { timeout: 30_000 }, () => {
     assertGithubFile(s.file, TOKEN);
   });
 });
+
+// Owner's ruling, 2026-11-05: --owner writes the token for one GitHub user or org, lowercased.
+describe('github-token set --owner', () => {
+  it('writes accounts/<a>@<owner>.github, lowercased, leaving <a>.github alone; a bad owner is a usage error', async () => {
+    const s = setup();
+    const r = await runSet({ home: s.home, args: [ACCOUNT, '--owner', 'NVorbis', '--config-dir', s.configDir], input: `${TOKEN}\n` });
+    assertExit(r, 0);
+    assertNoSecret(r);
+    assertGithubFile(path.join(s.accountsDir, `${ACCOUNT}@nvorbis.github`), TOKEN);
+    assert.ok(!fs.existsSync(s.file), 'the account file is untouched');
+    for (const bad of ['-x', 'a_b', '', 'a--']) {
+      const b = await runSet({ home: s.home, args: [ACCOUNT, `--owner=${bad}`, '--config-dir', s.configDir], input: `${TOKEN}\n` });
+      assertExit(b, 2);
+    }
+  });
+});

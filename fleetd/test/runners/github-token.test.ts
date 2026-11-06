@@ -443,3 +443,24 @@ describe('I1–I4: checkGithubTokens and startGithubTokenChecks on a fake clock'
     assert.deepEqual(keys(raised), [['owner', 'github-token:second']]);
   });
 });
+
+// Owner's ruling, 2026-11-05: each accounts/<a>@<owner>.github is probed too, its issues keyed <a>@<owner>.
+describe('per-org token files (owner, 2026-11-05)', () => {
+  it('probes <a>.github and each <a>@<owner>.github; a rejected org token raises github-token:<a>@<owner> naming --owner', async () => {
+    const p = world(['owner']);
+    const f = path.join(p.configDir, 'accounts', 'owner@nvorbis.github');
+    fs.writeFileSync(f, `${TOKEN}\n`, { mode: 0o600 });
+    fs.writeFileSync(path.join(p.configDir, 'accounts', 'owner@Bad_Name.github'), `${TOKEN}\n`, { mode: 0o600 });
+    const cfg = cfgOf();
+    const raised: IssueSpec[] = [];
+    const probed: string[] = [];
+    const probe = async (_p: Paths, account: AccountName, o: { owner?: string } = {}): Promise<GithubProbe> => {
+      probed.push(o.owner !== undefined ? `${account}@${o.owner}` : account);
+      return o.owner !== undefined ? { account, owner: o.owner, status: 'rejected', http: 403 } : { account, status: 'ok' };
+    };
+    await checkGithubTokens({ paths: p, config: () => cfg, clock: new FakeClock(T0), issues: { raiseIssue: (i: IssueSpec) => { raised.push(structuredClone(i)); } }, probe });
+    assert.deepEqual(probed, ['owner', 'owner@nvorbis'], 'a file whose owner part breaks the rule is not probed');
+    assert.deepEqual(raised.map((i) => i.standalone_key), ['github-token:owner@nvorbis']);
+    assert.match(raised[0]!.text, /fleet github-token set owner --owner nvorbis/);
+  });
+});

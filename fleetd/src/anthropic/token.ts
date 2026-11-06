@@ -72,7 +72,16 @@ export interface TokenFileKind {
   /** C-locale whitespace around the token is dropped, as the credential helper's `tr -d '[:space:]'` does (so gh
    * and git never read different tokens); otherwise one trailing "\n". */
   trim?: boolean;
+  /** 3l follow-up (owner, 2026-11-05): a GitHub token for one resource owner, accounts/<account>@<owner><suffix>
+   * (a fine-grained token reaches one user or org). Lowercase; GITHUB_OWNER's rule. */
+  owner?: string;
 }
+
+/** A GitHub user or org name, lowercased: letters, digits and single inner hyphens, at most 39 characters. */
+export const GITHUB_OWNER = /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}$/;
+
+/** The file stem and how messages name it: `<account>` or `<account>@<owner>`. */
+const stemOf = (account: AccountName, k: TokenFileKind): string => (k.owner !== undefined ? `${account}@${k.owner}` : account);
 
 const ANTHROPIC: TokenFileKind = { suffix: '.token', issue: 'token-file', what: 'the token file', command: 'token set' };
 
@@ -86,9 +95,11 @@ const REASON_TEXT: Record<TokenRefusal, string> = {
 };
 
 function refuse(account: AccountName, reason: TokenRefusal, k: TokenFileKind = ANTHROPIC): TokenFileError {
+  const remedy = `fleet ${k.command} ${account}${k.owner !== undefined ? ` --owner ${k.owner}` : ''}`;
+  const whose = k.owner !== undefined ? `account ${account} (GitHub owner ${k.owner})` : `account ${account}`;
   return new TokenFileError(account, reason,
-    `${k.what} for account ${account} ${REASON_TEXT[reason].replace('%s', k.command)}; run \`fleet ${k.command} ${account}\``,
-    `${k.issue}:${account}`);
+    `${k.what} for ${whose} ${REASON_TEXT[reason].replace('%s', k.command)}; run \`${remedy}\``,
+    `${k.issue}:${stemOf(account, k)}`);
 }
 
 function errCode(e: unknown): string | undefined {
@@ -111,8 +122,8 @@ function fileCheck(st: Stats, uid: number): TokenRefusal | undefined {
 function tokenPath(p: Pick<Paths, 'configDir'>, account: AccountName, k: TokenFileKind = ANTHROPIC): string | undefined {
   // The name is never echoed (not in the message, account or issue): it failed the rule, so it is not
   // known to be a name and might be something pasted in its place.
-  if (!ACCOUNT_NAME.test(account)) {
-    throw new TokenFileError('', 'malformed', 'the account name is not an account file stem; no token file read',
+  if (!ACCOUNT_NAME.test(account) || (k.owner !== undefined && !GITHUB_OWNER.test(k.owner))) {
+    throw new TokenFileError('', 'malformed', 'the account or owner name is not a token file stem; no token file read',
       `${k.issue}:invalid-name`);
   }
   const dir = join(p.configDir, 'accounts');
@@ -126,7 +137,7 @@ function tokenPath(p: Pick<Paths, 'configDir'>, account: AccountName, k: TokenFi
   }
   if (st.isSymbolicLink()) throw refuse(account, 'symlink', k);
   if (!st.isDirectory()) throw refuse(account, 'not-regular', k);
-  return join(dir, `${account}${k.suffix}`);
+  return join(dir, `${stemOf(account, k)}${k.suffix}`);
 }
 
 /** The token, read now (never cached, never logged); undefined when the file is missing; TokenFileError when refused. */

@@ -1,7 +1,9 @@
 // forge: what 6d's land, merge and external checks share (STEP-2-PLAN §3 6d; DESIGN §2b "GitHub", "Git
 // through fleetd"; G130). Not a seam of its own: land.ts re-exports githubTokenFile.
 //
-// - The GitHub token of an account is `<configDir>/accounts/<account>.github`, read (trimmed) at each use.
+// - The GitHub token of an account is `<configDir>/accounts/<account>.github`, read (trimmed) at each use. A project
+//   whose org has its own file, `accounts/<account>@<org>.github` (org lowercased; owner's ruling 2026-11-05: a
+//   fine-grained token reaches one user or org), uses that one; `<account>.github` serves every org without one.
 // - The token reaches git only through a credential helper given per command (`-c credential.*`), which
 //   reads that file when git asks; the token itself is in no argv and no env of git's. gh gets it as
 //   GH_TOKEN, in an env built from nothing (fleetd's own env never reaches gh).
@@ -18,25 +20,51 @@ import { readTokenFile, type TokenFileKind } from '../anthropic/token.ts';
 import { gitEnv } from '../git/env.ts';
 import type { GitEnv } from '../git/run.ts';
 
-/** The account's GitHub token file (DESIGN §12 accounts/<name>.github). Pure. */
-export function githubTokenFile(p: Paths, account: AccountName): string {
-  return path.join(p.configDir, 'accounts', `${account}.github`);
+/** The account's GitHub token file (DESIGN §12 accounts/<name>.github), or with `owner` the one for that GitHub
+ * user or org, accounts/<name>@<owner>.github. Pure. */
+export function githubTokenFile(p: Paths, account: AccountName, owner?: string): string {
+  return path.join(p.configDir, 'accounts', `${account}${owner !== undefined ? `@${owner}` : ''}.github`);
+}
+
+/** The GitHub owner (user or org) of a `<source>/<org>/<repo>` key, lowercased. */
+export function ownerOf(key: ProjectKey): string {
+  return (key.split('/')[1] ?? '').toLowerCase();
+}
+
+/** Which file serves `key`'s project: its org's own when present (whatever it is: a bad one is refused when read,
+ * never passed over), else the account's. Without a key, the account's. */
+export function githubTokenFor(p: Paths, account: AccountName, key?: ProjectKey): { file: string; owner?: string } {
+  if (key !== undefined) {
+    const owner = ownerOf(key);
+    const file = githubTokenFile(p, account, owner);
+    try {
+      fs.lstatSync(file);
+      return { file, owner };
+    } catch { /* none: the account's file serves it */ }
+  }
+  return { file: githubTokenFile(p, account) };
 }
 
 const GITHUB: TokenFileKind = { suffix: '.github', issue: 'github-file', what: 'the GitHub token file', command: 'github-token set', trim: true };
 
 /** The token, trimmed, or undefined when the file is missing. readToken's file rules (7f): a link, a non-regular
- * file, another owner, a mode wider than 0600, an empty or malformed file throw TokenFileError (`github-file:<a>`). */
-export function readGithubToken(p: Paths, account: AccountName, o: { uid?: number } = {}): string | undefined {
-  return readTokenFile(p, account, o, GITHUB);
+ * file, another owner, a mode wider than 0600, an empty or malformed file throw TokenFileError (`github-file:<a>`,
+ * `github-file:<a>@<owner>`). */
+export function readGithubToken(p: Paths, account: AccountName, o: { uid?: number; owner?: string } = {}): string | undefined {
+  return readTokenFile(p, account, o.uid !== undefined ? { uid: o.uid } : {}, o.owner !== undefined ? { ...GITHUB, owner: o.owner } : GITHUB);
 }
 
-/** The token, or why there is none, as text for an issue or a log line (never the token). */
-export function githubToken(p: Paths, account: AccountName): { token: string } | { why: string } {
-  const file = `accounts/${account}.github (${githubTokenFile(p, account)})`;
+/** The token for `key`'s project (githubTokenFor), or why there is none, as text for an issue or a log line (never
+ * the token). The reason names the files tried. */
+export function githubToken(p: Paths, account: AccountName, key?: ProjectKey): { token: string } | { why: string } {
+  const src = githubTokenFor(p, account, key);
+  const name = (owner?: string): string => `accounts/${account}${owner !== undefined ? `@${owner}` : ''}.github`;
+  const file = `${name(src.owner)} (${src.file})`;
   try {
-    const token = readGithubToken(p, account);
-    return token !== undefined ? { token } : { why: `${file} is missing or empty` };
+    const token = readGithubToken(p, account, src.owner !== undefined ? { owner: src.owner } : {});
+    if (token !== undefined) return { token };
+    const tried = key !== undefined && src.owner === undefined ? `neither ${name(ownerOf(key))} nor ${name()} exists or holds a token` : `${file} is missing or empty`;
+    return { why: tried };
   } catch (e) {
     return { why: `${file} is refused: ${errText(e)}` };
   }
@@ -62,12 +90,12 @@ export function cloneOf(p: Paths, key: ProjectKey): { clone: string; env: GitEnv
 const shq = (s: string): string => `'${s.replaceAll("'", "'\\''")}'`;
 
 /**
- * The `-c` pairs that give one git command the account's token through a credential helper: the helper
+ * The `-c` pairs that give one git command the account's token (for `key`'s org: githubTokenFor) through a credential helper: the helper
  * list reset, then a shell helper for `base` (https://github.com unless a test forge) that answers `get` from the token file, read at
  * that moment (a rotated file answers the new token). Only the file's path is in argv.
  */
-export function credentialArgs(p: Paths, account: AccountName, base = 'https://github.com'): string[] {
-  const file = githubTokenFile(p, account);
+export function credentialArgs(p: Paths, account: AccountName, base = 'https://github.com', key?: ProjectKey): string[] {
+  const { file } = githubTokenFor(p, account, key);
   const helper = `!f() { [ "$1" = get ] || exit 0; t=$(tr -d '[:space:]' < ${shq(file)}) || exit 1; [ -n "$t" ] || exit 1; `
     + `printf 'username=x-access-token\\npassword=%s\\n' "$t"; }; f`;
   return ['-c', 'credential.helper=', '-c', `credential.${base}.helper=${helper}`];

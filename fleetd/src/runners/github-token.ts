@@ -2,16 +2,18 @@
 // §2b "a renewal coming due raising an issue, as for the Anthropic tokens"). The rules are pinned in
 // test/runners/github-token.test.ts's header.
 //
-// Once at start and daily, per account with an accounts/<a>.github file: `gh api --include rate_limit` (no rate
+// Once at start and daily, per account with an accounts/<a>.github file, and per accounts/<a>@<owner>.github file
+// (a token for one GitHub user or org, owner's ruling 2026-11-05; its issues are keyed `<a>@<owner>`): `gh api --include rate_limit` (no rate
 // cost) through forge.ts's gh(), so the token reaches gh only as GH_TOKEN in an env built from nothing. Its
 // `github-authentication-token-expiration` header gives the expiry; a 401 is a rejected token; anything that is not
 // an answer from GitHub (gh missing or killed, a network failure, a 5xx) is logged only. A refused file is never
 // sent to gh (G561).
 
 import fs from 'node:fs';
+import path from 'node:path';
 
 import { TOKEN_EXPIRY_CHECK_MS, type TokenExpiryDeps } from '../anthropic/down.ts';
-import { TokenFileError } from '../anthropic/token.ts';
+import { GITHUB_OWNER, TokenFileError } from '../anthropic/token.ts';
 import { engineerOf } from '../config/engineer.ts';
 import type { Paths } from '../daemon/paths.ts';
 import type { AccountName } from '../domain.ts';
@@ -20,7 +22,7 @@ import { log } from '../util/log.ts';
 import { errText, gh, githubTokenFile, readGithubToken } from './forge.ts';
 
 export interface GithubProbe {
-  account: AccountName; status: 'ok' | 'rejected' | 'unreachable' | 'no-token'; expiresAt?: number;
+  account: AccountName; owner?: string; status: 'ok' | 'rejected' | 'unreachable' | 'no-token'; expiresAt?: number;
   /** rejected: the HTTP status GitHub answered (401, 403, 404). */
   http?: number;
 }
@@ -44,9 +46,9 @@ function expiryOf(headers: string[]): number | undefined {
 }
 
 /** Probes the account's GitHub token. Throws TokenFileError for a refused file (no gh run). */
-export async function probeGithubToken(p: Paths, account: AccountName, o: { gh?: typeof gh; uid?: number } = {}): Promise<GithubProbe> {
-  const token = readGithubToken(p, account, o.uid !== undefined ? { uid: o.uid } : {});
-  if (token === undefined) return { account, status: 'no-token' };
+export async function probeGithubToken(p: Paths, account: AccountName, o: { gh?: typeof gh; uid?: number; owner?: string } = {}): Promise<GithubProbe> {
+  const token = readGithubToken(p, account, { ...(o.uid !== undefined ? { uid: o.uid } : {}), ...(o.owner !== undefined ? { owner: o.owner } : {}) });
+  if (token === undefined) return { account, ...(o.owner !== undefined ? { owner: o.owner } : {}), status: 'no-token' };
   const r = await (o.gh ?? gh)(p, ['api', '--include', 'rate_limit'], token);
   // The status line and headers end at the first blank line; the body after it is not read.
   const lines = r.stdout.split(/\r?\n/);
@@ -65,55 +67,67 @@ export async function probeGithubToken(p: Paths, account: AccountName, o: { gh?:
 
 export type GithubTokenDeps = Omit<TokenExpiryDeps, 'paths'> & { paths: Paths; probe?: typeof probeGithubToken };
 
-/** One check of every account with a .github file; raises the engineer's issues. Never rejects (G562). */
+/** The GitHub owners with their own token file for `account`: accounts/<account>@<owner>.github, sorted. */
+function ownersOf(p: Paths, account: AccountName): string[] {
+  let names: string[];
+  try { names = fs.readdirSync(path.join(p.configDir, 'accounts')); } catch { return []; }
+  const pre = `${account}@`;
+  return names.filter((n) => n.startsWith(pre) && n.endsWith('.github'))
+    .map((n) => n.slice(pre.length, -'.github'.length)).filter((o) => GITHUB_OWNER.test(o)).sort();
+}
+
+/** One check of every account's .github file and per-owner files; raises the engineer's issues. Never rejects (G562). */
 export async function checkGithubTokens(d: GithubTokenDeps): Promise<void> {
   const cfg = d.config();
   const engineer = engineerOf(cfg);
   const probe = d.probe ?? probeGithubToken;
-  for (const account of cfg.accounts.keys()) {
+  for (const [account, owner] of [...cfg.accounts.keys()].flatMap((a) => [[a, undefined] as const, ...ownersOf(d.paths, a).map((o) => [a, o] as const)])) {
+    const stem = owner !== undefined ? `${account}@${owner}` : account;
+    const set = `fleet github-token set ${account}${owner !== undefined ? ` --owner ${owner}` : ''}`;
+    const whose = owner !== undefined ? `account ${account}'s GitHub token for ${owner}` : `account ${account}'s GitHub token`;
     try {
       try {
-        fs.lstatSync(githubTokenFile(d.paths, account));
+        fs.lstatSync(githubTokenFile(d.paths, account, owner));
       } catch {
         continue;   // no .github file (or none fleetd can see): nothing to probe
       }
       let issue: { kind: string; key: string; title: string; text: string } | undefined;
       try {
-        const r = await probe(d.paths, account, d.uid !== undefined ? { uid: d.uid } : {});
+        const r = await probe(d.paths, account, { ...(d.uid !== undefined ? { uid: d.uid } : {}), ...(owner !== undefined ? { owner } : {}) });
         const now = d.clock.now();
         if (r.status === 'unreachable') {
-          log('info', 'github: the token probe could not reach GitHub', { account });
+          log('info', 'github: the token probe could not reach GitHub', { account, ...(owner !== undefined ? { owner } : {}) });
         } else if (r.status === 'rejected') {
           issue = {
-            kind: 'token-expiry', key: `github-token:${account}`, title: `GitHub rejects the token for account ${account}`,
-            text: `GitHub answered ${r.http !== undefined ? `HTTP ${r.http}` : 'with a refusal'} to account ${account}'s GitHub token `
-              + `(401: expired or revoked; 403 or 404: no access, e.g. org SSO or an IP allow-list). `
-              + `Fix its access, or make a new one and run \`fleet github-token set ${account}\`.`,
+            kind: 'token-expiry', key: `github-token:${stem}`, title: `GitHub rejects the ${whose}`,
+            text: `GitHub answered ${r.http !== undefined ? `HTTP ${r.http}` : 'with a refusal'} to ${whose} `
+              + `(401: expired or revoked; 403 or 404: no access, e.g. org SSO, an org that has not approved it, or an IP allow-list). `
+              + `Fix its access, or make a new one and run \`${set}\`.`,
           };
         } else if (r.status === 'ok' && r.expiresAt !== undefined && now >= r.expiresAt - cfg.policy.token_expiry_warn_days * DAY_MS) {
           const past = now >= r.expiresAt;
           issue = {
-            kind: 'token-expiry', key: `github-token-expiry:${account}`,
-            title: `the GitHub token for account ${account} ${past ? 'has expired' : 'expires soon'}`,
-            text: `GitHub says account ${account}'s GitHub token ${past ? 'expired' : 'expires'} ${new Date(r.expiresAt).toISOString()}. `
-              + `Make a new one and run \`fleet github-token set ${account}\`.`,
+            kind: 'token-expiry', key: `github-token-expiry:${stem}`,
+            title: `the ${whose} ${past ? 'has expired' : 'expires soon'}`,
+            text: `GitHub says ${whose} ${past ? 'expired' : 'expires'} ${new Date(r.expiresAt).toISOString()}. `
+              + `Make a new one and run \`${set}\`.`,
           };
         }
       } catch (e) {
         if (!(e instanceof TokenFileError)) throw e;
         issue = {
-          kind: 'github-token', key: `github-file:${account}`, title: `the GitHub token file for account ${account} is refused`,
-          text: `accounts/${account}.github (${githubTokenFile(d.paths, account)}): ${e.message}`,
+          kind: 'github-token', key: `github-file:${stem}`, title: `the GitHub token file for ${stem} is refused`,
+          text: `accounts/${stem}.github (${githubTokenFile(d.paths, account, owner)}): ${e.message}`,
         };
       }
       if (issue === undefined) continue;
       if (engineer === undefined) {
-        log('warn', 'github: a token issue and no engineer account is configured', { account, issue: issue.key });
+        log('warn', 'github: a token issue and no engineer account is configured', { account: stem, issue: issue.key });
         continue;
       }
       d.issues.raiseIssue({ account: engineer, kind: issue.kind, standalone_key: issue.key, title: issue.title, text: issue.text });
     } catch (e) {
-      log('warn', 'github: the token check failed for an account', { account, err: errText(e) });
+      log('warn', 'github: the token check failed for an account', { account: stem, err: errText(e) });
     }
   }
 }

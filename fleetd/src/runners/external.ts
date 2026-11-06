@@ -197,7 +197,7 @@ export class ExternalChecks implements ExternalPort {
       log('warn', 'external: the qa pipeline has no configured project', { task: t.id, project: key });
       return;
     }
-    const got = githubToken(this.#d.paths, project.account);
+    const got = githubToken(this.#d.paths, project.account, key);
     if ('why' in got) {
       if (!p.tokenRaised) {
         p.tokenRaised = true;

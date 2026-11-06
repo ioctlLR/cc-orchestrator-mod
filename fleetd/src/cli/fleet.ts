@@ -4,7 +4,7 @@
 //
 //   fleet router-key set [--config-dir <dir>]
 //   fleet token set <account> [--config-dir <dir>]
-//   fleet github-token set <account> [--config-dir <dir>]
+//   fleet github-token set <account> [--owner <github user or org>] [--config-dir <dir>]
 //   fleet project add <checkout> --account <a> [--source local|GitHub --org <o>] [--socket <path>]
 //
 // project add (2a, reworked for the G133 ruling; DESIGN §2b Projects and "Git through fleetd"): run by
@@ -40,7 +40,7 @@ import { DEPLOY_INSTALL_USAGE, DEPLOY_STAGE_USAGE, DEPLOY_USAGE, deploy, deployI
 const USAGE = [
   'usage: fleet router-key set [--config-dir <dir>]',
   '       fleet token set <account> [--config-dir <dir>]',
-  '       fleet github-token set <account> [--config-dir <dir>]',
+  '       fleet github-token set <account> [--owner <github user or org>] [--config-dir <dir>]',
   `       ${DEPLOY_USAGE}`,
   `       ${DEPLOY_STAGE_USAGE}`,
   `       ${DEPLOY_INSTALL_USAGE}`,
@@ -204,7 +204,7 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     if (cmd === 'github-token' && sub === 'set') {
-      await tokenSet(rest, { suffix: '.github', what: 'GitHub token', command: 'github-token set' });
+      await tokenSet(rest, { suffix: '.github', what: 'GitHub token', command: 'github-token set', owners: true });
       return 0;
     }
     if (cmd === 'deploy' && sub === 'stage') {
