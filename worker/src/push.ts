@@ -3,8 +3,8 @@
 // `aesgcm` draft encoding. test/push.test.ts decrypts what this sends as a browser does.
 
 export interface Sub { endpoint: string; p256dh: string; auth: string }
-/** What the service worker shows (app.ts SW: title, body, tag, data.url). */
-export interface Notice { title: string; body: string; tag?: string; url?: string }
+/** What the service worker shows (app.ts SW: title, body, tag, data.url; with `ask`, Approve/Deny buttons). */
+export interface Notice { title: string; body: string; tag?: string; url?: string; ask?: number }
 
 const enc = new TextEncoder();
 const b64uDecode = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));

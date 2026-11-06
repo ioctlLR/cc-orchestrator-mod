@@ -1,0 +1,135 @@
+// The web app's inbox (STEP-5-PLAN items 8–9; DESIGN §9 "Issues, the inbox and the connector"): the item list, an
+// item's page with its history and what waits on the person (answer, approve, deny), a merge approval's report, and
+// the "Talk to Claude about this" link. Every value from fleetd is escaped here: agents and repos wrote some of it.
+import type { Env } from './env.ts';
+import type { Reply } from './uplink.ts';
+import { esc, isPlainObject } from './util.ts';
+
+export const webCall = (env: Env, googleSub: string, call: string, body: Record<string, unknown>): Promise<Reply> =>
+  env.UPLINK.get(env.UPLINK.idFromName('fleet')).call({ channel: 'web', google_sub: googleSub, call, body }) as Promise<Reply>;
+
+const CSS = `:root{color-scheme:light dark;--bg:#fff;--fg:#1a1a1a;--mute:#666;--line:#ddd;--accent:#2457c5;--warn:#a33}
+@media (prefers-color-scheme:dark){:root{--bg:#141414;--fg:#eee;--mute:#999;--line:#333;--accent:#7aa2ff;--warn:#f88}}
+body{font:16px/1.45 system-ui,sans-serif;max-width:40rem;margin:1.5rem auto;padding:0 16px;background:var(--bg);color:var(--fg)}
+a{color:var(--accent)}ul.items{list-style:none;padding:0}ul.items li{border-bottom:1px solid var(--line);padding:.6rem 0}
+.mute{color:var(--mute);font-size:.9em}.new{font-weight:600}.badge{font-size:.8em;border:1px solid var(--line);border-radius:1em;padding:0 .5em;margin-left:.3em}
+.box{border:1px solid var(--line);border-radius:.5rem;padding:.8rem;margin:.8rem 0}pre{white-space:pre-wrap;word-break:break-word;margin:.3rem 0}
+button{font:inherit;padding:.4rem .9rem;margin:.2rem .3rem .2rem 0}textarea{width:100%;box-sizing:border-box;font:inherit}.err{color:var(--warn)}`;
+
+export function shell(title: string, body: string, status = 200): Response {
+  return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(title)}</title><style>${CSS}</style><body>${body}`, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+}
+
+const when = (ms: unknown) => (typeof ms === 'number' ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '');
+const s = (v: unknown) => esc(typeof v === 'string' ? v : v === undefined || v === null ? '' : JSON.stringify(v));
+
+/** What fleetd's error means to a person. */
+export function failText(r: Extract<Reply, { ok: false }>): string {
+  if (r.error.code === 'offline') return 'The fleet is offline right now (fleetd is not connected). Try again in a few minutes.';
+  if (r.error.code === 'not_found') return 'Not found: it may belong to the other account, or be gone.';
+  return `${r.error.message} (${r.error.code})`;
+}
+
+export function inboxBody(email: string, items: unknown[]): string {
+  const rows = items.filter(isPlainObject).map((i) => {
+    const pend = typeof i.pending === 'number' && i.pending > 0 ? `<span class="badge">${i.pending} waiting on you</span>` : '';
+    const res = i.state === 'resolved' ? '<span class="badge">resolved</span>' : '';
+    return `<li><a class="${i.unseen ? 'new' : ''}" href="/app/item/${Number(i.id)}">${s(i.title)}</a>${pend}${res}
+<div class="mute">${when(i.updated_at)} · ${s(i.last)}</div></li>`;
+  });
+  return `<h1>Fleet</h1><p class="mute">Signed in as ${esc(email)}. <a href="/app/notifications">Notifications</a></p>
+${rows.length ? `<ul class="items">${rows.join('')}</ul>` : '<p>Nothing here yet.</p>'}`;
+}
+
+/** The chat link (DESIGN §9 "Opening a chat"): the nonce in both tags, the message short for the Android intent. */
+export function chatUrl(id: number, title: string, nonce: string): string {
+  const t = title.replace(/\s+/g, ' ').slice(0, 80);
+  const msg = `<fleetMessage id="${nonce}">Fleet issue ${id}: ${t}. Look it up with fleet_issue (id ${id}, nonce ${nonce}) and help me with it.</fleetMessage id="${nonce}">`;
+  return `https://claude.ai/new?q=${encodeURIComponent(msg)}`;
+}
+
+const ACT_SCRIPT = `<script>
+async function act(btn, body) {
+  const box = btn.closest('.box'), out = box.querySelector('.out');
+  box.querySelectorAll('button').forEach((b) => b.disabled = true);
+  try {
+    const r = await fetch('/app/act', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const t = await r.text();
+    if (r.ok) { out.textContent = 'Done.'; setTimeout(() => location.reload(), 800); return; }
+    out.textContent = t; out.className = 'out err';
+  } catch (e) { out.textContent = 'Failed: ' + e; out.className = 'out err'; }
+  box.querySelectorAll('button').forEach((b) => b.disabled = false);
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-act]'); if (!b) return;
+  const body = JSON.parse(b.dataset.act);
+  const ta = b.closest('.box').querySelector('textarea');
+  if (body.call === 'answer') { if (!ta.value.trim()) return; body.text = ta.value; }
+  if (body.call === 'deny' && ta && ta.value.trim()) body.notes = ta.value;
+  act(b, body);
+});
+</script>`;
+
+const button = (label: string, act: Record<string, unknown>) => `<button data-act="${esc(JSON.stringify(act))}">${esc(label)}</button>`;
+
+function pendingBox(p: Record<string, unknown>): string {
+  const out = '<div class="out mute" role="status"></div>';
+  if (p.kind === 'ask') {
+    return `<div class="box"><b>Permission asked</b> (${s(p.node)}, task ${Number(p.task)}): <code>${s(p.tool)}</code> ${s(p.scope_key)}
+${p.reason ? `<pre>${s(p.reason)}</pre>` : ''}
+${button('Approve once', { call: 'approve', ask: p.id, scope: 'once' })}${button('Approve for this task', { call: 'approve', ask: p.id, scope: 'task' })}${button('Approve for this agent type', { call: 'approve', ask: p.id, scope: 'type' })}${button('Deny', { call: 'deny', ask: p.id })}${out}</div>`;
+  }
+  if (p.kind === 'question') {
+    return `<div class="box"><b>Question</b> (${s(p.node)}, task ${Number(p.task)})<pre>${s(p.question)}</pre>
+<textarea rows="3" aria-label="Your answer"></textarea>${button('Send answer', { call: 'answer', question: p.id })}${out}</div>`;
+  }
+  if (p.kind === 'check') {
+    return `<div class="box"><b>Waiting on your check</b>: ${s(p.node)} (task ${Number(p.task)}). Read the report below first.
+<textarea rows="2" aria-label="Notes for a send-back (optional)" placeholder="Notes if you send it back (optional)"></textarea>
+${button('Accept', { call: 'approve', check: p.task })}${button('Send back', { call: 'deny', check: p.task })}${out}</div>`;
+  }
+  return '';
+}
+
+/** The merge report: fleetd's `result` for the pipeline root (nodes, states, the latest outcome). */
+function reportBox(report: unknown): string {
+  return `<details class="box" open><summary><b>Report</b></summary><pre>${s(report)}</pre></details>`;
+}
+
+export function itemBody(data: unknown, report: unknown, link: string | null): string {
+  if (!isPlainObject(data) || !isPlainObject(data.issue)) return '<p class="err">fleetd sent an item this page cannot read.</p>';
+  const i = data.issue;
+  const events = Array.isArray(data.events) ? data.events.filter(isPlainObject) : [];
+  const pending = Array.isArray(data.pending) ? data.pending.filter(isPlainObject) : [];
+  return `<p><a href="/app">← Inbox</a></p><h1>${s(i.title)}</h1>
+<p class="mute">Issue ${Number(i.id)} · ${s(i.kind)} · ${s(i.state)}${i.root ? ` · pipeline ${Number(i.root)}` : ''}</p>
+${link ? `<p><a href="${esc(link)}" target="_blank" rel="noopener">Talk to Claude about this</a></p>` : ''}
+${pending.map(pendingBox).join('')}
+${report !== undefined ? reportBox(report) : ''}
+<h2>History</h2>${events.map((e) => `<div class="box"><div class="mute">${when(e.at)} · ${s(e.kind)}</div><pre>${s(e.text)}</pre></div>`).reverse().join('')}
+${pending.length ? ACT_SCRIPT : ''}`;
+}
+
+/** A POST /app/act body, checked: only these shapes reach fleetd (and fleetd checks them again). */
+export function parseAct(b: unknown): { call: 'approve' | 'deny' | 'answer'; body: Record<string, unknown> } | null {
+  if (!isPlainObject(b)) return null;
+  const id = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : undefined);
+  const ask = id(b.ask), check = id(b.check), question = id(b.question);
+  const notes = typeof b.notes === 'string' && b.notes.length <= 4000 ? b.notes : undefined;
+  if (b.call === 'approve') {
+    // A notification button sends no scope: once (DESIGN §9).
+    const scope = b.scope === undefined ? 'once' : ['once', 'task', 'type'].includes(b.scope as string) ? b.scope : undefined;
+    if (ask !== undefined && check === undefined && scope !== undefined) return { call: 'approve', body: { ask, scope } };
+    if (check !== undefined && ask === undefined && b.scope === undefined) return { call: 'approve', body: { check } };
+    return null;
+  }
+  if (b.call === 'deny') {
+    if ((ask === undefined) === (check === undefined)) return null;
+    return { call: 'deny', body: { ...(ask !== undefined ? { ask } : { check }), ...(notes ? { notes } : {}) } };
+  }
+  if (b.call === 'answer' && question !== undefined && typeof b.text === 'string' && b.text.trim() && b.text.length <= 8000) {
+    return { call: 'answer', body: { question, text: b.text } };
+  }
+  return null;
+}

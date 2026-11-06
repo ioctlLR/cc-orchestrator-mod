@@ -1,0 +1,120 @@
+// The inbox (STEP-5-PLAN items 8–9): pages from fleetd's answers over a real uplink socket, every fleetd value escaped,
+// actions checked before they reach fleetd, the chat link's nonce in both tags, and the notification's ask buttons.
+import { env as testEnv } from 'cloudflare:test';
+import { exports } from 'cloudflare:workers';
+import { describe, expect, it } from 'vitest';
+import { seal } from '../src/app.ts';
+import type { Env } from '../src/env.ts';
+import { chatUrl, parseAct } from '../src/inbox.ts';
+
+const env = testEnv as unknown as Env;
+const worker = (exports as unknown as { default: Fetcher }).default;
+const session = async () => `fleet_session=${await seal('test-session-key', { google_sub: 'web-sub', email: 'a@example.com', exp: Date.now() + 60_000 })}`;
+
+/** fleetd's side of the uplink: answers each call with `answer(call, body)` and records the frames. */
+async function fleetd(answer: (call: string, body: Record<string, unknown>) => object) {
+  const res = await worker.fetch('https://fleet.test/uplink', { headers: { Upgrade: 'websocket', Authorization: 'Bearer test-uplink-key' } });
+  const ws = res.webSocket!;
+  ws.accept();
+  const frames: Record<string, unknown>[] = [];
+  ws.addEventListener('message', (e) => {
+    const f = JSON.parse(e.data as string) as Record<string, unknown> & { body: Record<string, unknown> };
+    if (typeof f.id !== 'string') return;
+    frames.push(f);
+    ws.send(JSON.stringify({ id: f.id, ...answer(f.call as string, f.body) }));
+  });
+  return { ws, frames };
+}
+
+const get = async (path: string) => worker.fetch(`https://fleet.test${path}`, { headers: { Cookie: await session() }, redirect: 'manual' });
+
+describe('the inbox pages', () => {
+  it('lists items on the web channel, escaped, and says so when the fleet is offline', async () => {
+    const offline = await (await get('/app')).text();
+    expect(offline).toContain('The fleet is offline');
+    const { ws, frames } = await fleetd(() => ({ ok: true, data: { items: [
+      { id: 3, kind: 'ask', title: '<img src=x onerror=alert(1)>', state: 'open', updated_at: 0, unseen: true, pending: 2, last: 'ask 9' },
+    ] } }));
+    const page = await (await get('/app')).text();
+    expect(frames[0]).toMatchObject({ channel: 'web', google_sub: 'web-sub', call: 'issues', body: {} });
+    expect(page).toContain('href="/app/item/3"');
+    expect(page).toContain('2 waiting on you');
+    expect(page).not.toContain('<img');
+    ws.close();
+  });
+
+  it("an item opens with issue_open, shows its buttons and chat link, and a check's report", async () => {
+    const { ws, frames } = await fleetd((call) => {
+      if (call === 'issue_open') {
+        return { ok: true, data: {
+          issue: { id: 5, kind: 'merge-approval', title: 'Merge "x"', state: 'open', root: 40 },
+          events: [{ at: 0, kind: 'merge-approval', text: '<script>bad()</script>' }],
+          pending: [{ kind: 'ask', id: 9, task: 41, node: 'impl', tool: 'Bash', scope_key: 'Bash:npm publish', reason: null },
+            { kind: 'check', task: 42, node: 'approve' }, { kind: 'question', id: 3, task: 43, node: 'facts', question: 'which db?' }],
+        } };
+      }
+      if (call === 'result') return { ok: true, data: { root: 40, nodes: ['all green'] } };
+      if (call === 'issue_link') return { ok: true, data: { nonce: 'N0nce-abc' } };
+      return { ok: false, error: { code: 'bad_request', message: call } };
+    });
+    const r = await get('/app/item/5');
+    const page = await r.text();
+    expect(r.status).toBe(200);
+    expect(frames.map((f) => [f.call, f.body])).toEqual([['issue_open', { id: 5 }], ['result', { task: 40 }], ['issue_link', { id: 5 }]]);
+    expect(page).not.toContain('<script>bad');
+    expect(page).toContain('all green');
+    expect(page).toContain('Approve once');
+    expect(page).toContain('Send answer');
+    expect(page).toContain(chatUrl(5, 'Merge "x"', 'N0nce-abc').replace(/&/g, '&#38;').replace(/"/g, '&#34;'));
+    expect((await get('/app/item/abc')).status).toBe(404);
+    ws.close();
+  });
+
+  it('POST /app/act sends only the checked shapes, with JSON from this origin and a session', async () => {
+    const { ws, frames } = await fleetd((call, body) => (body.ask === 404 ? { ok: false, error: { code: 'not_found', message: 'ask 404' } } : { ok: true, data: {} }));
+    const post = async (body: unknown, h: Record<string, string> = {}) => worker.fetch('https://fleet.test/app/act', {
+      method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', Cookie: await session(), ...h } });
+    expect((await post({ call: 'approve', ask: 7 })).status).toBe(204);
+    expect(frames.at(-1)).toMatchObject({ channel: 'web', call: 'approve', body: { ask: 7, scope: 'once' } });
+    expect((await post({ call: 'approve', ask: 7 }, { Origin: 'https://evil.example' })).status).toBe(403);
+    expect((await post({ call: 'cancel', id: 7 })).status).toBe(400);
+    expect((await post({ call: 'approve', ask: 404 })).status).toBe(404);
+    const noSession = await worker.fetch('https://fleet.test/app/act', { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } });
+    expect(noSession.status).toBe(401);
+    const form = await worker.fetch('https://fleet.test/app/act', { method: 'POST', body: 'call=approve', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: await session() } });
+    expect(form.status).toBe(415);
+    ws.close();
+  });
+});
+
+describe('helpers', () => {
+  it('parseAct', () => {
+    expect(parseAct({ call: 'approve', ask: 1, scope: 'type' })).toEqual({ call: 'approve', body: { ask: 1, scope: 'type' } });
+    expect(parseAct({ call: 'approve', ask: 1, scope: 'forever' })).toBeNull();
+    expect(parseAct({ call: 'approve', check: 2 })).toEqual({ call: 'approve', body: { check: 2 } });
+    expect(parseAct({ call: 'approve', check: 2, scope: 'once' })).toBeNull();
+    expect(parseAct({ call: 'approve', ask: 1, check: 2 })).toBeNull();
+    expect(parseAct({ call: 'deny', check: 2, notes: 'redo' })).toEqual({ call: 'deny', body: { check: 2, notes: 'redo' } });
+    expect(parseAct({ call: 'deny' })).toBeNull();
+    expect(parseAct({ call: 'answer', question: 3, text: 'postgres' })).toEqual({ call: 'answer', body: { question: 3, text: 'postgres' } });
+    expect(parseAct({ call: 'answer', question: 3, text: '  ' })).toBeNull();
+    expect(parseAct({ call: 'approve', ask: -1 })).toBeNull();
+    expect(parseAct('approve')).toBeNull();
+  });
+
+  it('chatUrl carries the nonce in both tags and stays short', () => {
+    const u = chatUrl(12, 'x'.repeat(500), 'abc');
+    expect(u.startsWith('https://claude.ai/new?q=')).toBe(true);
+    const msg = decodeURIComponent(u.slice('https://claude.ai/new?q='.length));
+    expect(msg.startsWith('<fleetMessage id="abc">')).toBe(true);
+    expect(msg.endsWith('</fleetMessage id="abc">')).toBe(true);
+    expect(msg).toContain('nonce abc');
+    expect(u.length).toBeLessThan(600);
+  });
+
+  it('the service worker shows ask buttons and posts them', async () => {
+    const sw = await (await worker.fetch('https://fleet.test/sw.js')).text();
+    expect(sw).toContain("action: 'approve'");
+    expect(sw).toContain('/app/act');
+  });
+});

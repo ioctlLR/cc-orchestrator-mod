@@ -1,8 +1,9 @@
-// The web app, minimal (STEP-5-PLAN item 6): Google sign-in with a signed session cookie, a page that turns on
-// notifications, the service worker, and a placeholder item page until the inbox (item 8).
+// The web app (STEP-5-PLAN items 6, 8, 9): Google sign-in with a signed session cookie, the inbox and its item pages
+// (inbox.ts), the actions they post, the page that turns on notifications, and the service worker.
 import { googleAuthUrl, googleIdentity, html, problem } from './auth.ts';
 import type { Env, Props } from './env.ts';
 import { parseSub, vapidPublicKey } from './push.ts';
+import { chatUrl, failText, inboxBody, itemBody, parseAct, shell, webCall } from './inbox.ts';
 import { allowed, esc } from './util.ts';
 
 const SESSION = 'fleet_session';
@@ -88,11 +89,44 @@ export async function appFetch(req: Request, env: Env): Promise<Response | null>
     console.log(JSON.stringify({ subscribed: who.google_sub, endpointHost: new URL(sub.endpoint).host }));
     return new Response(null, { status: 204 });
   }
+  if (path === '/app/act' && req.method === 'POST') {
+    if (!who) return new Response('sign in first', { status: 401 });
+    if (!req.headers.get('Content-Type')?.startsWith('application/json')) return new Response('expected JSON', { status: 415 });
+    const origin = req.headers.get('Origin');
+    if (origin !== null && origin !== env.BASE) return new Response('cross-origin', { status: 403 });
+    const act = parseAct(await req.json().catch(() => null));
+    if (!act) return new Response('not an action this page sends', { status: 400 });
+    const r = await webCall(env, who.google_sub, act.call, act.body);
+    if (r.ok) return new Response(null, { status: 204 });
+    return new Response(failText(r), { status: r.error.code === 'offline' ? 503 : r.error.code === 'not_found' ? 404 : 409 });
+  }
   if (req.method !== 'GET') return new Response('method not allowed', { status: 405 });
   if (!who) return redirect('/app/login');
   if (path === '/app') {
+    const r = await webCall(env, who.google_sub, 'issues', {});
+    const items = r.ok && typeof r.data === 'object' && r.data !== null ? (r.data as { items?: unknown }).items : undefined;
+    return shell('Fleet inbox', r.ok ? inboxBody(who.email, Array.isArray(items) ? items : [])
+      : `<h1>Fleet</h1><p class="err">${esc(failText(r))}</p><p><a href="/app/notifications">Notifications</a></p>`);
+  }
+  const item = /^\/app\/item\/(\d{1,12})$/.exec(path);
+  if (item) {
+    const id = Number(item[1]);
+    const r = await webCall(env, who.google_sub, 'issue_open', { id });
+    if (!r.ok) return shell('Fleet item', `<p><a href="/app">← Inbox</a></p><p class="err">${esc(failText(r))}</p>`, r.error.code === 'not_found' ? 404 : 200);
+    const d = r.data as { issue?: { root?: unknown; title?: unknown }; pending?: { kind?: unknown }[] };
+    let report: unknown;
+    if (typeof d.issue?.root === 'number' && d.pending?.some((p) => p.kind === 'check')) {
+      const rep = await webCall(env, who.google_sub, 'result', { task: d.issue.root });
+      report = rep.ok ? rep.data : failText(rep);
+    }
+    const l = await webCall(env, who.google_sub, 'issue_link', { id });
+    const nonce = l.ok ? (l.data as { nonce?: unknown }).nonce : undefined;
+    const link = typeof nonce === 'string' ? chatUrl(id, String(d.issue?.title ?? ''), nonce) : null;
+    return shell('Fleet item', itemBody(r.data, report, link));
+  }
+  if (path === '/app/notifications') {
     if (!env.VAPID_PRIVATE_KEY) return page('Fleet', '<p>Notifications are not set up yet (no VAPID key).</p>');
-    return page('Fleet', `<p>Signed in as ${esc(who.email)}.</p>
+    return page('Fleet notifications', `<p><a href="/app">← Inbox</a></p><p>Signed in as ${esc(who.email)}.</p>
 <p><button id="on">Enable notifications</button></p><p id="msg" role="status"></p>
 <script>
 const key = ${JSON.stringify(vapidPublicKey(env.VAPID_PRIVATE_KEY))};
@@ -113,8 +147,6 @@ document.getElementById('on').onclick = async () => {
 };
 </script>`);
   }
-  const item = /^\/app\/item\/([\w-]{1,64})$/.exec(path);
-  if (item) return page(`Item ${item[1]}`, '<p>The inbox is coming (step 5 item 8). For now, ask about this in a claude.ai chat with the fleet connector.</p>');
   return new Response('not found', { status: 404 });
 }
 
@@ -136,10 +168,21 @@ async function callback(req: Request, env: Env): Promise<Response> {
 const SW = `self.addEventListener('push', (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch { d = { title: 'fleet', body: e.data ? e.data.text() : '' }; }
-  e.waitUntil(self.registration.showNotification(d.title || 'fleet', { body: d.body || '', tag: d.tag, data: { url: d.url || '/app' } }));
+  // An ask's notice gets buttons (DESIGN §9): Approve grants once; task and type scopes are on the item's page.
+  const actions = d.ask ? [{ action: 'approve', title: 'Approve once' }, { action: 'deny', title: 'Deny' }] : [];
+  e.waitUntil(self.registration.showNotification(d.title || 'fleet', { body: d.body || '', tag: d.tag, actions, data: { url: d.url || '/app', ask: d.ask } }));
 });
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
-  e.waitUntil(clients.openWindow(e.notification.data && e.notification.data.url || '/app'));
+  const d = e.notification.data || {};
+  if ((e.action === 'approve' || e.action === 'deny') && d.ask) {
+    e.waitUntil(fetch('/app/act', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ call: e.action, ask: d.ask }) })
+      .then(async (r) => r.ok ? (e.action === 'approve' ? 'Approved once.' : 'Denied.') : await r.text())
+      .catch((x) => 'Failed: ' + x)
+      .then((msg) => self.registration.showNotification('fleet: ask ' + d.ask, { body: msg, tag: e.notification.tag, data: { url: d.url } })));
+    return;
+  }
+  e.waitUntil(clients.openWindow(d.url || '/app'));
 });
 `;

@@ -95,6 +95,9 @@ describe('Web Push', () => {
     ws.send(JSON.stringify({ type: 'push', google_sub: 'frame-sub', title: 'Issue 7', body: 'done', tag: '7', url: 'https://f/app/item/7' }));
     await expect.poll(() => r.calls.length).toBe(1);
     expect(JSON.parse(await decrypt(r.calls[0]!.body, b))).toMatchObject({ title: 'Issue 7', tag: '7' });
+    ws.send(JSON.stringify({ type: 'push', google_sub: 'frame-sub', title: 'Ask', body: 'npm publish', tag: '8', ask: 42 }));
+    await expect.poll(() => r.calls.length).toBe(2);
+    expect(JSON.parse(await decrypt(r.calls[1]!.body, b))).toMatchObject({ title: 'Ask', ask: 42 });
     ws.close();
   });
 });
@@ -124,7 +127,7 @@ describe('the web app', () => {
     expect((await post(await session('web-sub', 'c@example.com'))).status).toBe(401);
     expect((await post(await session())).status).toBe(204);
     expect(await stub().subCount('web-sub')).toBe(1);
-    const page = await worker.fetch('https://fleet.test/app', { headers: { Cookie: await session() } });
+    const page = await worker.fetch('https://fleet.test/app/notifications', { headers: { Cookie: await session() } });
     expect(await page.text()).toContain(vapidPublicKey(env.VAPID_PRIVATE_KEY!));
   });
 });

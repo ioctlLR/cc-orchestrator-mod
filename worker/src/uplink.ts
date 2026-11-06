@@ -47,7 +47,8 @@ export function parseControl(raw: string | ArrayBuffer):
   const title = str(m.title, 200), body = str(m.body ?? '', 2000);
   if (title === undefined || body === undefined) return null;
   const tag = str(m.tag, 200), url = str(m.url, 2048);
-  return { type: 'push', google_sub: sub, notice: { title, body, ...(tag ? { tag } : {}), ...(url ? { url } : {}) } };
+  const ask = typeof m.ask === 'number' && Number.isInteger(m.ask) && m.ask > 0 ? m.ask : undefined;
+  return { type: 'push', google_sub: sub, notice: { title, body, ...(tag ? { tag } : {}), ...(url ? { url } : {}), ...(ask ? { ask } : {}) } };
 }
 
 export class Uplink extends DurableObject<Env> {
