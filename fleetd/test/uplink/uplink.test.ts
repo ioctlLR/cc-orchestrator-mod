@@ -1,0 +1,242 @@
+// The uplink (STEP-5-PLAN §3, §4): src/uplink/dispatch.ts, src/uplink/client.ts, and the uplink's own calls
+// (src/socket/handlers/issue.ts). Rules pinned here:
+// U1 a frame runs only a call on its channel's list; approve/deny are web-only; token, gc, pause (and the rest of
+//    NEVER) are refused on both channels whatever the lists say.
+// U2 the account comes from google_sub; an unknown subject, or one two accounts claim, is refused.
+// U3 create_task over the connector reaches the engine for the subject's account (the socket's route table).
+// U4 issue shows only the account's own issues; mark_seen moves the cursor only forward, only to the account's own ids.
+// U5 the client reconnects with backoff 1 s doubling to 60 s (±20%), resets after a 60 s connection, pings every
+//    30 s, answers each call frame on the same socket, ignores control frames, and stops cleanly.
+// U6 the key goes as `Authorization: Bearer` on the upgrade through Node's own WebSocket.
+// U7 worker.json absent: off; http only to loopback; uplink.key must be mode 600.
+
+import { describe, it, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+import { buildCalls } from '../../src/socket/handlers/index.ts';
+import { issueCall, markSeenCall } from '../../src/socket/handlers/issue.ts';
+import { makeDispatcher } from '../../src/uplink/dispatch.ts';
+import {
+  BACKOFF_MAX_MS, PING_MS, UplinkClient, nodeSocket, readUplinkConfig, uplinkUrl, type SocketLike,
+} from '../../src/uplink/client.ts';
+import { SeenRepo } from '../../src/store/seen.ts';
+import { loadConfig } from '../../src/config/load.ts';
+import { FakeClock } from '../helpers/clock.ts';
+import { basicJson, copyBasic, loadDeps } from '../helpers/config-tree.ts';
+import { ask, closeAllHandlerServers, pipeline, startHandlerServer, type HandlerHarness } from '../socket/handler-fakes.ts';
+
+afterEach(closeAllHandlerServers);
+
+const OWNER_SUB = 'sub-owner-1';
+const SECOND_SUB = 'sub-second-2';
+
+async function world(): Promise<{ h: HandlerHarness; send: (f: unknown) => Promise<any> }> {
+  const h = await startHandlerServer({
+    calls: (d) => buildCalls(d as any),
+    overlay: { accounts: {
+      owner: { ...basicJson('accounts/owner.json'), google_sub: OWNER_SUB },
+      second: { ...basicJson('accounts/second.json'), google_sub: SECOND_SUB },
+    } },
+  });
+  const dispatch = makeDispatcher({
+    config: h.deps.config, server: h.server, own: [issueCall({ store: h.store }), markSeenCall({ store: h.store })], now: () => h.clock.now(),
+  });
+  return { h, send: dispatch };
+}
+
+const frame = (call: string, body: Record<string, unknown> = {}, channel = 'connector', sub = OWNER_SUB) =>
+  ({ id: 'c1', channel, google_sub: sub, call, body });
+
+describe('U1–U4 the dispatcher', () => {
+  it('U1: approve is web-only; token, gc and pause are refused on both channels', async () => {
+    const { h, send } = await world();
+    const root = pipeline(h.store, 'owner');
+    const a = ask(h.store, root, 'owner');
+    assert.equal((await send(frame('approve', { ask: a, scope: 'once' }))).error.code, 'forbidden_peer');
+    assert.equal(h.gate.approved.length, 0);
+    const web = await send(frame('approve', { ask: a, scope: 'once' }, 'web'));
+    assert.equal(web.ok, true, JSON.stringify(web));
+    assert.deepEqual(h.gate.approved, [{ ask: a, scope: 'once', by: 'owner' }]);
+    for (const channel of ['connector', 'web']) {
+      for (const call of ['token', 'gc', 'pause', 'attach', 'poll_wakes']) {
+        assert.equal((await send(frame(call, {}, channel))).error.code, 'forbidden_peer', `${call} on ${channel}`);
+      }
+    }
+    assert.equal((await send(frame('create_task', { template: 'linear', input: 'x' }, 'web'))).error.code, 'forbidden_peer');
+    assert.equal((await send(frame('issues', {}, 'web'))).error.code, 'not_implemented');
+  });
+
+  it('U2: an unknown subject is refused; a malformed frame gets bad_request, or nothing without an id', async () => {
+    const { send } = await world();
+    assert.equal((await send(frame('status', {}, 'connector', 'nobody'))).error.code, 'forbidden_peer');
+    assert.equal((await send({ id: 7, channel: 'connector', call: 'status', body: {} })).error.code, 'bad_request');
+    assert.equal(await send({ channel: 'connector' }), undefined);
+  });
+
+  it('U2: a subject two accounts claim acts for neither, and the config reports it', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleetd-uplink-cfg-'));
+    try {
+      copyBasic(dir, { accounts: {
+        owner: { ...basicJson('accounts/owner.json'), google_sub: 'same' },
+        second: { ...basicJson('accounts/second.json'), google_sub: 'same' },
+      } });
+      const cfg = loadConfig(dir, loadDeps());
+      assert.equal(cfg.errors.filter((e) => /google_sub is used by more than one account/.test(e.message)).length, 2);
+      const send = makeDispatcher({ config: () => cfg, server: { dispatch: async () => ({ ok: true, data: 1 }) }, own: [], now: () => 0 });
+      assert.equal((await send(frame('status', {}, 'connector', 'same')))!.ok, false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('U3: create_task over the connector reaches the engine for the subject\'s account', async () => {
+    const { h, send } = await world();
+    const r = await send(frame('create_task', { project: 'local/afward/scratch', template: 'linear', input: 'from the phone' }));
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.id, 'c1');
+    assert.equal(h.engine.assigned.length, 1);
+    assert.equal((h.engine.assigned[0] as any).account, 'owner');
+    const theirs = await send(frame('create_task', { project: 'local/afward/scratch', template: 'linear', input: 'x' }, 'connector', SECOND_SUB));
+    assert.equal(theirs.error.code, 'forbidden_peer', "the other account cannot use the owner's project");
+  });
+
+  it("U4: issue shows the account's own issue only; mark_seen moves the cursor forward, own ids only", async () => {
+    const { h, send } = await world();
+    const mine = h.store.issues.raise({ account: 'owner', kind: 'completion', root: pipeline(h.store, 'owner'), title: 't', text: 'done' });
+    const theirs = h.store.issues.raise({ account: 'second', kind: 'completion', root: pipeline(h.store, 'second'), title: 't', text: 'x' });
+    const r = await send(frame('issue', { id: mine }));
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.data.issue.id, mine);
+    assert.deepEqual(r.data.events.map((e: any) => e.text), ['done']);
+    assert.equal((await send(frame('issue', { id: theirs }))).error.code, 'not_found');
+
+    const seen = new SeenRepo(h.store);
+    const item = seen.peek('owner').items[0]!;
+    const theirEvent = seen.peek('second').items[0]!;
+    assert.equal((await send(frame('mark_seen', { items: [{ kind: item.kind, id: theirEvent.id }] }))).error.code, 'not_found');
+    assert.equal(seen.peek('owner').items.length, 1, 'a refused mark_seen moves nothing');
+    assert.equal((await send(frame('mark_seen', { items: [{ kind: item.kind, id: item.id }] }, 'web'))).ok, true);
+    assert.equal(seen.peek('owner').items.length, 0);
+    assert.equal(seen.peek('second').items.length, 1, "the other account's items are untouched");
+  });
+});
+
+class FakeSocket implements SocketLike {
+  readyState = 0;
+  onopen: SocketLike['onopen'] = null;
+  onmessage: SocketLike['onmessage'] = null;
+  onclose: SocketLike['onclose'] = null;
+  onerror: SocketLike['onerror'] = null;
+  sent: string[] = [];
+  closed = false;
+  readonly url: string;
+  readonly headers: Record<string, string>;
+  constructor(url: string, headers: Record<string, string>) { this.url = url; this.headers = headers; }
+  send(d: string): void { this.sent.push(d); }
+  close(): void { this.closed = true; this.readyState = 3; }
+  open(): void { this.readyState = 1; this.onopen?.({}); }
+  drop(): void { this.readyState = 3; this.onclose?.({}); }
+}
+
+function client(dispatch: (f: unknown) => Promise<unknown> = async () => undefined) {
+  const clock = new FakeClock(0);
+  const sockets: FakeSocket[] = [];
+  const c = new UplinkClient({
+    url: 'wss://w.example/uplink', key: 'k-1', clock, dispatch, random: () => 0.5,
+    socket: (url, headers) => { const s = new FakeSocket(url, headers); sockets.push(s); return s; },
+  });
+  return { c, clock, sockets };
+}
+
+const flush = () => new Promise((r) => setImmediate(r));
+
+describe('U5 the client', () => {
+  it('reconnects at 1, 2, 4 … s capped at 60 s, and resets after a connection that lasted 60 s', () => {
+    const { c, clock, sockets } = client();
+    c.start();
+    assert.equal(sockets.length, 1);
+    assert.equal(sockets[0]!.headers.Authorization, 'Bearer k-1');
+    const gaps: number[] = [];
+    for (let i = 0; i < 8; i++) {
+      sockets.at(-1)!.drop();
+      const before: number = sockets.length;
+      let waited = 0;
+      while (sockets.length === before) { clock.advance(500); waited += 500; }
+      gaps.push(waited);
+    }
+    assert.deepEqual(gaps, [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000]);
+    assert.equal(BACKOFF_MAX_MS, 60000);
+    sockets.at(-1)!.open();
+    clock.advance(60_000);
+    sockets.at(-1)!.drop();
+    const before = sockets.length;
+    clock.advance(1000);
+    assert.equal(sockets.length, before + 1, 'back to 1 s after a stable connection');
+    c.stop();
+  });
+
+  it('pings every 30 s, answers a call frame on the same socket, ignores control frames, and stops', async () => {
+    const got: unknown[] = [];
+    const { c, clock, sockets } = client(async (f) => { got.push(f); return { id: (f as any).id, ok: true, data: 1 }; });
+    c.start();
+    const s = sockets[0]!;
+    s.open();
+    assert.equal(c.connected, true);
+    clock.advance(PING_MS);
+    assert.deepEqual(s.sent.map((x) => JSON.parse(x)), [{ type: 'ping' }]);
+    s.onmessage!({ data: JSON.stringify({ type: 'pong' }) });
+    s.onmessage!({ data: 'not json' });
+    s.onmessage!({ data: JSON.stringify({ id: 'a', channel: 'connector', google_sub: 's', call: 'status', body: {} }) });
+    await flush();
+    assert.equal(got.length, 1);
+    assert.deepEqual(JSON.parse(s.sent.at(-1)!), { id: 'a', ok: true, data: 1 });
+    c.stop();
+    assert.equal(s.closed, true);
+    clock.advance(120_000);
+    assert.equal(sockets.length, 1, 'no reconnect after stop');
+    assert.equal(clock.pending, 0, 'no timer left');
+  });
+});
+
+describe('U6, U7 the real socket and settings', () => {
+  it('U6: Node\'s WebSocket sends the key as a Bearer header on the upgrade', async () => {
+    const server = http.createServer();
+    const seen = new Promise<string | undefined>((resolve) => server.on('upgrade', (req, sock) => { resolve(req.headers.authorization); sock.destroy(); }));
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address() as { port: number };
+    const ws = nodeSocket(uplinkUrl(`http://127.0.0.1:${port}`), { Authorization: 'Bearer sekrit' });
+    ws.onerror = () => {};
+    try {
+      assert.equal(await seen, 'Bearer sekrit');
+    } finally {
+      try { ws.close(); } catch { /* */ }
+      server.close();
+    }
+  });
+
+  it('U7: uplinkUrl and readUplinkConfig', () => {
+    assert.equal(uplinkUrl('https://cc-orchestrator.example.com'), 'wss://cc-orchestrator.example.com/uplink');
+    assert.equal(uplinkUrl('https://cc-orchestrator.example.com/base/?x=1'), 'wss://cc-orchestrator.example.com/base/uplink');
+    assert.equal(uplinkUrl('http://127.0.0.1:8787'), 'ws://127.0.0.1:8787/uplink');
+    assert.throws(() => uplinkUrl('http://cc-orchestrator.example.com'), /must be https/);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleetd-uplink-'));
+    try {
+      assert.equal(readUplinkConfig(dir), undefined, 'no worker.json: off');
+      fs.writeFileSync(path.join(dir, 'worker.json'), JSON.stringify({ url: 'https://cc-orchestrator.example.com' }));
+      assert.throws(() => readUplinkConfig(dir), /uplink key file/);
+      fs.writeFileSync(path.join(dir, 'uplink.key'), 'k-123\n', { mode: 0o644 });
+      fs.chmodSync(path.join(dir, 'uplink.key'), 0o644);
+      assert.throws(() => readUplinkConfig(dir), /chmod 600/);
+      fs.chmodSync(path.join(dir, 'uplink.key'), 0o600);
+      assert.deepEqual(readUplinkConfig(dir), { url: 'wss://cc-orchestrator.example.com/uplink', key: 'k-123' });
+      fs.writeFileSync(path.join(dir, 'worker.json'), JSON.stringify({ url: 'https://x.dev', extra: 1 }));
+      assert.throws(() => readUplinkConfig(dir), /worker\.json/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

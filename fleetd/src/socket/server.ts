@@ -34,7 +34,7 @@ import type { Clock, TimerHandle } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import {
   ACTING_CALLS, CallError, LATER_CALLS, MAX_BODY_BYTES, STATUS, authorizePeer, hasGitRights, isActingCall, oneLine, schemaMessage,
-  type BuiltinSpec, type CallSpec, type ErrCode, type ErrExtra, type HandlerCtx, type PeerCred,
+  type BuiltinSpec, type CallSpec, type Err, type ErrCode, type ErrExtra, type HandlerCtx, type Ok, type PeerCred,
 } from './protocol.ts';
 import { GitStreams, refuseUpgrade, type GitStreamDeps } from '../git/stream.ts';
 import { attachCall } from './handlers/attach.ts';
@@ -73,7 +73,7 @@ export const MAX_CONNECTIONS = 256;
 const SWEEP_FALLBACK_MS = 5_000;
 const SWEEP_MIN_MS = 50;
 
-interface Route {
+export interface Route {
   name: string;
   acting: boolean;
   envelope: boolean;
@@ -89,6 +89,41 @@ const CALL_NAME = /^[a-z][a-z0-9_]*$/;
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** Steps 7–9, shared by the socket and the uplink: a later step's call (501), the schema on the body without the envelope, the handler. Throws. */
+async function invokeRoute(route: Route, body: Record<string, unknown>, ctx: HandlerCtx): Promise<unknown> {
+  // 7. a call for a later step.
+  if (route.later !== undefined) throw new CallError('not_implemented', `${route.name} is not implemented yet (build step ${route.later})`);
+  // 8. the schema, on the body without the envelope.
+  const { attachment: _envelope, ...rest } = body;
+  const parsed = route.schema!.safeParse(rest);
+  if (!parsed.success) throw new CallError('bad_request', schemaMessage(parsed.error.issues));
+  // 9. the handler.
+  return route.handler!(parsed.data, ctx);
+}
+
+/** A thrown error as the wire's error: a CallError keeps its code and message; anything else is logged and answered as a bare internal error. */
+function callFailure(error: unknown, call: string): { code: ErrCode; message: string; extra: ErrExtra } {
+  if (error instanceof CallError && Object.hasOwn(STATUS, error.code)) return { code: error.code, message: error.message, extra: error.extra };
+  log('error', 'socket: call failed', { call, error });
+  return { code: 'internal', message: 'internal error', extra: {} };
+}
+
+/** invokeRoute as a reply (never throws); the uplink runs its own calls through it too. */
+export async function runRoute(route: Route, body: Record<string, unknown>, ctx: HandlerCtx): Promise<Ok<unknown> | Err> {
+  try {
+    const data = await invokeRoute(route, body, ctx);
+    return { ok: true, data: data ?? null };
+  } catch (error) {
+    const e = callFailure(error, route.name);
+    return { ok: false, error: { code: e.code, message: oneLine(e.message) } };
+  }
+}
+
+/** A CallSpec as a Route (the uplink's own calls). */
+export function routeOf(c: CallSpec<any, any>): Route {
+  return { name: c.name, acting: c.acting, envelope: false, schema: c.schema as ZodType<unknown>, handler: c.handler as Route['handler'] };
 }
 
 export class SocketServer {
@@ -318,26 +353,23 @@ export class SocketServer {
         ctx.attachment = a;
       }
       route.precheck?.(body);
-
-      // 7. a call for a later step.
-      if (route.later !== undefined) throw new CallError('not_implemented', `${route.name} is not implemented yet (build step ${route.later})`);
-
-      // 8. the schema, on the body without the envelope.
-      const { attachment: _envelope, ...rest } = body;
-      const parsed = route.schema!.safeParse(rest);
-      if (!parsed.success) throw new CallError('bad_request', schemaMessage(parsed.error.issues));
-
-      // 9. the handler.
-      const data = await route.handler!(parsed.data, ctx);
+      const data = await invokeRoute(route, body, ctx);
       this.#send(res, 200, { ok: true, data: data ?? null });
     } catch (error) {
-      if (error instanceof CallError && Object.hasOwn(STATUS, error.code)) {
-        this.#fail(res, error.code, error.message, error.extra);
-      } else {
-        log('error', 'socket: call failed', { call: route.name, error });
-        this.#fail(res, 'internal', 'internal error');
-      }
+      const e = callFailure(error, route.name);
+      this.#fail(res, e.code, e.message, e.extra);
     }
+  }
+
+  /**
+   * The uplink's entry (STEP-5-PLAN §4): a registered call, by name, with a ctx the caller built. Runs steps 7–9 only;
+   * the caller has already checked the channel's allowlist and resolved the account. Never throws.
+   */
+  async dispatch(name: string, body: unknown, ctx: HandlerCtx): Promise<Ok<unknown> | Err> {
+    const route = this.#routes.get(name);
+    if (!route || route.name === GIT_STREAM) return { ok: false, error: { code: 'not_found', message: 'no such call' } };
+    if (!isPlainObject(body)) return { ok: false, error: { code: 'bad_request', message: 'the body must be a JSON object' } };
+    return runRoute(route, body, ctx);
   }
 
   /**
