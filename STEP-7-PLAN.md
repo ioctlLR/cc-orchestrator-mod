@@ -376,7 +376,7 @@ Checked with a Haiku `claude -p`: `POST /v1/attach` returned 200 over the produc
 ```
 stat -c '%a %U %G' ~fleet/run ~fleet/run/fleetd.sock    # 750 fleet fleet / 660 fleet fleet
 curl -sS --unix-socket ~fleet/run/fleetd.sock -X POST -H 'content-type: application/json' -d '{}' http://fleetd/v1/grants
-                                                        # owner: not a 403
+                                                        # owner: not a 403; expect 410 "reattach" (the peer passed; no attachment)
 sudo -u fleet curl -sS --unix-socket /home/fleet/run/fleetd.sock -X POST -H 'content-type: application/json' -d '{}' http://fleetd/v1/grants
                                                         # fleet: 403, "code":"forbidden_peer", "reason":"fleet-uid" (the peer check, server.ts:297, runs before the body schema, :325)
 ```
