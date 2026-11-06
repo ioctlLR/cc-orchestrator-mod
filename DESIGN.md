@@ -829,7 +829,8 @@ The web app and the connector (D-P8, for §16 step 5):
 
 - Spikes: tapping a Web Push notification with a `claude.ai` URL opens the Claude Android app; a conversation id in the connector's request headers (§9 Nice to have); an artifact read from fleetd's agent line (`--setting-sources ""`, a `setup-token` token, `--strict-mcp-config`), which may strip the Artifact tool (§10); Chat's code-execution sandbox `curl`ing a file to an upload link (needs claude.ai's egress settings to allow the Worker's domain; seamless if it works, not required).
 - The Chat model honours the `fleetMessage` wrapper and the framing in tool results, and treats quoted worker text as data (carried over from N-S9).
-- Research: Durable Objects on the free Workers plan; claude.ai's OAuth client registering itself with `workers-oauth-provider`; whether rebuilt Projects keep their chats out of Recents.
+- Answered 2026-11-06 from Cloudflare's docs: the Workers Free plan allows Durable Objects, SQLite-backed only. Its daily limits are 100k rows written, 5M rows read and 13,000 GB-s of running time. The KV storage backend and KV's 1,000 writes a day are out of the design. The uplink's Durable Object must use the WebSocket Hibernation API, since a socket held open all day without it uses about 11,000 GB-s. Owner's ruling the same day: the watchdog's heartbeat is stored in that Durable Object's SQLite storage, with a beat every 5 minutes and an alert after 15 minutes without one.
+- Research: claude.ai's OAuth client registering itself with `workers-oauth-provider`; whether rebuilt Projects keep their chats out of Recents.
 
 Elsewhere:
 
