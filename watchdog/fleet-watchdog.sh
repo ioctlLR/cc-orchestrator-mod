@@ -74,7 +74,7 @@ router_probe="code=\$(curl -s -m 5 -o /dev/null -w '%{http_code}' '$ROUTER_URL')
 rc_probe="systemctl --user is-active --quiet fleet-rc.service"
 
 check fleetd "$fleetd_probe" "sudo -n systemctl --user -M fleet@ restart fleetd.service" \
-  "sudo -n journalctl --user -M fleet@ -u fleetd.service -n 20 --no-pager"
+  "sudo -n journalctl _UID=$(id -u fleet) _SYSTEMD_USER_UNIT=fleetd.service -n 20 --no-pager"
 check router "$router_probe" "systemctl --user restart llama-server-router.service" \
   "journalctl --user -u llama-server-router.service -n 20 --no-pager"
 check rc "$rc_probe" "systemctl --user restart fleet-rc.service" \

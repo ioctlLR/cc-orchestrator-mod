@@ -19,4 +19,4 @@ cd "$(dirname "$0")/.."
 PATH=/usr/bin:$PATH fleetd/bin/fleet deploy
 sudo systemctl --user -M fleet@ restart fleetd.service
 sleep 5
-sudo journalctl --user -M fleet@ -u fleetd.service -n 30 --no-pager | grep -iE "uplink|error" || true
+sudo journalctl _UID=$(id -u fleet) _SYSTEMD_USER_UNIT=fleetd.service -n 30 --no-pager | grep -iE "uplink|error" || true
