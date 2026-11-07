@@ -6,7 +6,9 @@ Type=simple
 EnvironmentFile=-%h/.config/fleet/watchdog.env
 # A login shell gives the owner's full environment (SPIKE §17 A: a stripped environment lost the mod's tools).
 # Remote Control asks "Enable Remote Control? (y/n)" on every launch; the pipe answers it and keeps stdin open.
-ExecStart=/bin/bash -lc 'cd "${RC_DIR:-$HOME/src/cc-orchestrator-mod}" && (echo y; exec sleep infinity) | exec claude remote-control --name "${RC_NAME:-fleet}"'
+# Process substitution, not `|`: claude must be the main PID, so its exit (e.g. no DNS at boot) ends the unit and
+# Restart= fires; with a pipeline, `sleep infinity` kept the unit "active" with no claude (reboot test 2026-11-06).
+ExecStart=/bin/bash -lc 'cd "${RC_DIR:-$HOME/src/cc-orchestrator-mod}" && exec claude remote-control --name "${RC_NAME:-fleet}" < <(echo y; exec sleep infinity)'
 Restart=always
 RestartSec=30s
 
