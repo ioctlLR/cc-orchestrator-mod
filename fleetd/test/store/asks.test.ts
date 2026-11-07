@@ -10,8 +10,8 @@
 //   one cannot be answered).
 // - withdraw moves a pending ask to 'withdrawn'; on an ask that is no longer pending it is a
 //   no-op (an answer that got there first stands).
-// - agedWithoutIssue(now, afterMs): pending, issue_raised_at null, and now - raised_at >= afterMs;
-//   ordered by raised_at, then id. markIssueRaised(id, at) sets issue_raised_at.
+// - withoutIssue(): pending and issue_raised_at null (4b: an ask's issue is raised at once, so this
+//   finds only what an older fleetd left); ordered by raised_at, then id. markIssueRaised(id, at) sets issue_raised_at.
 // asks.task has no FK, so task ids here are plain numbers.
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
@@ -121,22 +121,16 @@ describe('asks', () => {
     assert.equal(store.asks.get(ans)?.state, 'approved');
   });
 
-  it('agedWithoutIssue returns pending asks at least afterMs old with no issue raised yet', () => {
+  it('withoutIssue returns pending asks with no issue raised yet, whatever their age', () => {
     const old = ask('owner');                 // raised T0
     clock.advance(1000);
-    const edge = ask('owner');                // raised T0 + 1000
-    clock.advance(1);
-    const young = ask('second');              // raised T0 + 1001
+    const edge = ask('second');               // raised T0 + 1000
     const answered = ask('owner');
     store.asks.answer(answered, { state: 'denied', by: 'owner' });
-    const now = T0 + 2000;
 
-    assert.deepEqual(ids(store.asks.agedWithoutIssue(now, 1000)), [old, edge]);
-    assert.ok(!ids(store.asks.agedWithoutIssue(now, 1000)).includes(young));
-
-    store.asks.markIssueRaised(old, now);
-    assert.equal(store.asks.get(old)?.issue_raised_at, now);
-    assert.deepEqual(ids(store.asks.agedWithoutIssue(now, 1000)), [edge]);
-    assert.deepEqual(ids(store.asks.agedWithoutIssue(now + 1000, 1000)), [edge, young]);
+    assert.deepEqual(ids(store.asks.withoutIssue()), [old, edge]);
+    store.asks.markIssueRaised(old, T0 + 2000);
+    assert.equal(store.asks.get(old)?.issue_raised_at, T0 + 2000);
+    assert.deepEqual(ids(store.asks.withoutIssue()), [edge]);
   });
 });

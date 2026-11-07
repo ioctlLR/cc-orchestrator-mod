@@ -55,7 +55,11 @@ export function createTaskCall(deps: HandlerDeps): CallSpec<Req, { root: number 
       // A dep must be a task of the attachment's account too: a caller cannot hang work on another account's.
       for (const d of req.deps ?? []) assertPipelineAccount(taskAndPipeline(deps.store, d).pipeline, account);
 
+      // 4b: the creating chat gets this pipeline's digests first while live (DESIGN §2; fleet_assign's reply promises it).
+      // Only a stored attachment is a chat: the uplink's (the connector's) is made per call and attaches nothing.
+      const chat = deps.store.attachments.get(attachmentOf(ctx).id);
       const assign: AssignRequest = { account, project, input: req.input, created_by: account };
+      if (chat !== undefined) assign.created_session = chat.session_id;
       if (req.template !== undefined) assign.template = req.template;
       if (req.task !== undefined) assign.task = req.task;
       if (req.deps !== undefined) assign.deps = req.deps;

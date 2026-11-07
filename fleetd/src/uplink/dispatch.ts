@@ -107,6 +107,6 @@ export function accountOf(cfg: FleetConfig, sub: string): AccountName | undefine
 function uplinkAttachment(account: AccountName, at: number): AttachmentRow {
   return {
     id: 'uplink', session_id: 'uplink', cwd: '', project: null, account, protocol: 0, peer_uid: -1, peer_pid: 0,
-    attached_at: at, last_poll_at: at, detached_at: null, expired_at: null,
+    attached_at: at, last_poll_at: at, detached_at: null, expired_at: null, notices: false,
   };
 }

@@ -98,13 +98,10 @@ export class AskRepo {
     ).run(id);
   }
 
-  /** Pending, issue_raised_at null, now - raised_at >= afterMs; ordered by raised_at then id. */
-  agedWithoutIssue(now: number, afterMs: number): AskRow[] {
-    return rows(this.store.db, 
-      `SELECT * FROM asks
-       WHERE state = 'pending' AND issue_raised_at IS NULL AND ? - raised_at >= ?
-       ORDER BY raised_at, id`,
-      now, afterMs,
+  /** Pending with issue_raised_at null (4b: only what a fleetd before 4b left); ordered by raised_at then id. */
+  withoutIssue(): AskRow[] {
+    return rows(this.store.db,
+      "SELECT * FROM asks WHERE state = 'pending' AND issue_raised_at IS NULL ORDER BY raised_at, id",
     ).map(toAsk);
   }
 

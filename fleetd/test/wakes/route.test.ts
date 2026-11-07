@@ -27,8 +27,41 @@ import { routeDigest, routeFf, type RouteCandidate } from '../../src/wakes/route
 const P = 'local/afward/scratch';
 const Q = 'github/o/other';
 
+/** A chat that receives fleet notices (4b); `quiet` below is one that does not. */
 const chat = (id: string, project: string | null, at: number): RouteCandidate =>
-  ({ id, project, attached_at: at });
+  ({ id, project, attached_at: at, notices: true, session_id: `s-${id}` });
+const quiet = (id: string, project: string | null, at: number, session = `s-${id}`): RouteCandidate =>
+  ({ id, project, attached_at: at, notices: false, session_id: session });
+
+// 4b (DESIGN §2 chat sessions, §9 Fleet notices; owner 2026-11-06): RouteCandidate adds `notices` (orchestrator mode
+// on, or /fleet notify on, as the chat last reported) and `session_id`; routeDigest(live, project, creator?) takes the
+// session id of the chat that created the pipeline (null or absent: none).
+// - Without a creator, or while no live attachment has its session id, only chats with notices count, by the rules
+//   above; none with notices: the digest waits.
+// - With a creator that is live: its newest attachment under that session id, in any mode and any project, before any
+//   other chat.
+// - routeFf is not a notice: it ignores `notices`.
+
+test('4b: a chat without notices gets no digest; the newest chat with notices does', () => {
+  const live = [chat('a', Q, 100), quiet('b', P, 900), quiet('c', null, 950)];
+  assert.equal(routeDigest(live, P), 'a', 'the quiet chat in the project is passed over');
+  assert.equal(routeDigest(live, null), 'a');
+  assert.equal(routeDigest([quiet('b', P, 900)], P), undefined, 'only quiet chats: it waits');
+});
+
+test('4b: the creating chat gets its pipeline\'s digest in any mode, before any other chat, while live', () => {
+  const live = [chat('a', P, 900), quiet('mine', Q, 100, 'sess-1'), chat('b', P, 950)];
+  assert.equal(routeDigest(live, P, 'sess-1'), 'mine');
+  assert.equal(routeDigest([quiet('old', Q, 100, 'sess-1'), quiet('new', Q, 200, 'sess-1')], P, 'sess-1'), 'new',
+    'the newest attachment of that session');
+  assert.equal(routeDigest(live, P, 'sess-gone'), 'b', 'creator not live: the usual route');
+  assert.equal(routeDigest([quiet('x', P, 1)], P, 'sess-gone'), undefined, 'creator not live, no chat with notices: it waits');
+  assert.equal(routeDigest(live, P, null), 'b');
+});
+
+test('4b: a fast-forward ignores notices', () => {
+  assert.equal(routeFf([quiet('q', P, 100)], P), 'q');
+});
 
 test('a digest goes to the newest chat attached in its project', () => {
   const live = [chat('a', P, 100), chat('b', P, 300), chat('c', P, 200), chat('d', Q, 900)];

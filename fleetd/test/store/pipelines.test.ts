@@ -65,6 +65,19 @@ describe('pipelines', () => {
     assert.equal(store.pipelines.get(9999), undefined);
   });
 
+  it('4b: created_session is stored as given, and a child pipeline with none takes its parent pipeline\'s', () => {
+    const createdSession = (root: TaskId): unknown =>
+      (store.db.prepare('SELECT created_session AS s FROM pipelines WHERE root = ?').get(root) as { s: unknown }).s;
+    const top = seedRootTask(store);
+    store.pipelines.create({ root: top, template: 'spec', template_def: {}, account: 'owner', round_limits: LIMITS, created_session: 'sess-A' });
+    const child = makePipeline('owner', { parent_task: top });
+    const plain = makePipeline();
+    assert.equal(createdSession(top), 'sess-A');
+    assert.equal(createdSession(child), 'sess-A');
+    assert.equal(createdSession(plain), null);
+    assert.equal(createdSession(makePipeline('owner', { parent_task: plain })), null);
+  });
+
   it('create and its root task can be written in one transaction (root is its own root)', () => {
     const root = store.tx(() => {
       const r = seedRootTask(store, { template: 'spec' });

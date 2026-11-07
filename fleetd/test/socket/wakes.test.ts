@@ -137,6 +137,38 @@ describe('poll_wakes (F1)', () => {
   });
 });
 
+// 4b (DESIGN §2, §9 Fleet notices): attach and poll_wakes carry `notices?: boolean`, the chat's notice state
+// (orchestrator mode on, or /fleet notify on). attach stores it (absent: on, as an older mod's attach, which knew no
+// switch); a poll that carries it records it before the queue routes (absent: unchanged), so a toggle counts from the
+// chat's next poll. A non-boolean is 400 like any other malformed body.
+describe('notices on attach and poll_wakes (4b)', () => {
+  it('attach records notices; absent is on', async () => {
+    const h = await startTestServer();
+    const cwd = join(h.root, 'work', 'scratch');
+    const quiet = await h.attach({ cwd, notices: false });
+    const older = await h.attach({ cwd });
+    assert.equal(h.store.attachments.get(quiet)?.notices, false);
+    assert.equal(h.store.attachments.get(older)?.notices, true);
+    const bad = await h.call('attach', { session_id: 's-bad', cwd, protocol: 2, notices: 'yes' }, PEERS.owner);
+    assert.equal(bad.status, 400, bad.text);
+  });
+
+  it('a chat with notices off gets no digest until a poll turns them on; absent leaves the state as it was', async () => {
+    const h = await startTestServer();
+    const root = seedPipeline(h.store, { account: 'owner', project: P });
+    const task = seedTask(h.store, root, { node: 'implement', state: 'running' });
+    const chat = await h.attach({ cwd: join(h.root, 'work', 'scratch'), notices: false });
+    h.store.tasks.setState(task, 'done');
+    assert.deepEqual((await poll(h, chat)).json.data.wakes, []);
+    assert.deepEqual((await poll(h, chat, {})).json.data.wakes, [], 'absent: still off');
+    const r = await poll(h, chat, { notices: true });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(r.json.data.wakes.map((w: { roots: number[] }) => w.roots), [[root]]);
+    assert.equal(h.store.attachments.get(chat)?.notices, true);
+    assert.equal((await poll(h, chat, { notices: 'on' })).status, 400);
+  });
+});
+
 describe('poll_wakes with a wake renderer (3j)', () => {
   it('the handler renders with deps.wakeRenderer: its key, and \'wait\' cuts no wake', async () => {
     const { h, chat, task } = await setup();

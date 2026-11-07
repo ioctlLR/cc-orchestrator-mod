@@ -157,12 +157,12 @@ describe('digest changes and cursors', () => {
     assert.deepEqual(got.map((c) => [c.task, c.to]), [[t, 'running'], [t, 'failed'], [root, 'cancelled']], 'not the other account');
     const [ins, fail] = eventIds(t);
     assert.deepEqual(got[1], {
-      event: fail, at: T0 + 20, task: t, root, project: P, node: 'implement', to: 'failed', reason: 'tests did not build',
+      event: fail, at: T0 + 20, task: t, root, project: P, node: 'implement', to: 'failed', reason: 'tests did not build', creator: null,
     });
     assert.equal(got[0]!.event, ins);
     assert.equal(got[0]!.reason, null);
     assert.deepEqual(got[2], {
-      event: eventIds(root)[0], at: T0 + 20, task: root, root, project: P, node: '@root', to: 'cancelled', reason: 'pipeline cancelled',
+      event: eventIds(root)[0], at: T0 + 20, task: root, root, project: P, node: '@root', to: 'cancelled', reason: 'pipeline cancelled', creator: null,
     });
   });
 
@@ -204,7 +204,7 @@ describe('wakes', () => {
     const w2 = repo.addWake({ account: 'owner', project: null, text: 'two', roots: [4] });
     const w3 = repo.addWake({ account: 'second', project: P, text: 'three', roots: [5] });
     assert.ok(w1 < w2 && w2 < w3);
-    assert.deepEqual(repo.get(w1), { id: w1, account: 'owner', project: P, text: 'one', roots: [3, 9], created_at: T0 + 5, acked_at: null });
+    assert.deepEqual(repo.get(w1), { id: w1, account: 'owner', project: P, text: 'one', roots: [3, 9], created_at: T0 + 5, acked_at: null, creator: null });
     assert.deepEqual(repo.unacked('owner').map((w) => w.id), [w1, w2]);
     assert.deepEqual(repo.unacked('second').map((w) => w.id), [w3]);
     assert.equal(repo.get(9999), undefined);
@@ -243,7 +243,8 @@ describe('wakes', () => {
     store.db.prepare('UPDATE attachments SET expired_at = ? WHERE id = ?').run(clock.now(), old);
     const live = repo.liveAttachments('owner');
     assert.deepEqual(live.map((x) => x.id).sort(), [a, b].sort());
-    assert.deepEqual(live.find((x) => x.id === b), { id: b, project: null, attached_at: T0 + 1 });
+    const row = store.attachments.get(b)!;
+    assert.deepEqual(live.find((x) => x.id === b), { id: b, project: null, attached_at: T0 + 1, session_id: row.session_id, notices: true });
   });
 });
 

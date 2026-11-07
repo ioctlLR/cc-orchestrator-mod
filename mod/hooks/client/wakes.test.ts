@@ -160,6 +160,8 @@ type World = {
   setCompactResult: (f: (e: SessionCompactInput) => SessionCompactResult) => void
   start: Engine['session']['start']
   compact: Engine['session']['compact']
+  /** Runs `/fleet <args>` (4b: `notify on|off`). */
+  fleet: (args: string) => Promise<unknown>
   advance: (ms: number) => Promise<void>
   settle: () => Promise<void>
 }
@@ -221,6 +223,7 @@ function world($: Engine, on: On, reload: Reload = {}): World {
     setCompactResult: f => { compactResult = f },
     start: e => { state.commit(); return $.session.start(e) },
     compact: e => { state.commit(); return $.session.compact(e) },
+    fleet: args => { state.commit(); return $.command.run({ command: 'fleet', args } as never) },
     advance: async ms => {
       for (let left = ms; left > 0; left -= 1_000) {
         state.commit()
@@ -266,13 +269,13 @@ describe('the seam (wakes.ts; the poll parts)', () => {
     expect(pollWakesBodyError({ ff_done: [{ wake: 1, outcome: 'ff' }] })).not.toBeNull()
   })
 
-  test('B1: a quiet poll carries the envelope alone; acks ride poll_wakes and every poll is answered 200', { options: CHAT }, async ($, on) => {
+  test('B1: a quiet poll carries the envelope and notices alone; acks ride poll_wakes and every poll is answered 200', { options: CHAT }, async ($, on) => {
     const w = world($, on)
     await w.start(START)
     await w.advance(INTERVAL * 2)
     const quiet = polls(w)
     expect(quiet.length).toBeGreaterThanOrEqual(2)
-    for (const p of quiet) expect(Object.keys(p.body ?? {})).toEqual(['attachment'])
+    for (const p of quiet) expect(Object.keys(p.body ?? {}).sort()).toEqual(['attachment', 'notices'])
 
     w.fleetd.pushWake(T1)
     w.fleetd.pushWake(T2)
@@ -281,10 +284,37 @@ describe('the seam (wakes.ts; the poll parts)', () => {
     expect(sorted(w.fleetd.acked)).toEqual([1, 2])
     for (const p of polls(w)) {
       expect(p.status).toBe(200)
-      for (const k of Object.keys(p.body ?? {})) expect(['attachment', 'ack', 'ff_done']).toContain(k)
+      for (const k of Object.keys(p.body ?? {})) expect(['attachment', 'ack', 'ff_done', 'notices']).toContain(k)
       if (ackOf(p) !== undefined) expect(ackOf(p)!.length).toBeGreaterThan(0)
     }
     for (const r of w.fleetd.requests) if (r.call !== 'poll_wakes') expect(Object.keys(r.body ?? {})).not.toContain('ack')
+  })
+})
+
+// 4b (DESIGN §2, §9 Fleet notices): every poll carries `notices`, whether this chat receives fleet notices now
+// (orchestrator mode on, or /fleet notify on); the attach carries it too. /fleet notify is this chat's alone: never
+// written to $.store, and it counts from the next poll.
+describe('notices (4b)', () => {
+  test('N1: notices is false by default, true from the poll after /fleet notify on, false again after off', { options: CHAT }, async ($, on) => {
+    const w = world($, on)
+    await w.start(START)
+    expect(w.fleetd.of('attach')[0]!.body?.notices).toBe(false)
+    await w.advance(INTERVAL)
+    expect(polls(w).at(-1)!.body?.notices).toBe(false)
+    await w.fleet('notify on')
+    expect(w.state.last('notify')).toBe(true)
+    await w.advance(INTERVAL)
+    expect(polls(w).at(-1)!.body?.notices).toBe(true)
+    expect(polls(w).at(-1)!.status).toBe(200)
+    await w.fleet('notify off')
+    await w.advance(INTERVAL)
+    expect(polls(w).at(-1)!.body?.notices).toBe(false)   // never stored: mode.test.ts '/fleet notify (4b)' pins it
+  })
+
+  test('N2: a hot reload keeps the chat\'s /fleet notify on', { options: CHAT }, async ($, on) => {
+    const w = world($, on, { seed: { notify: true } })
+    await w.start(START)
+    expect(w.fleetd.of('attach')[0]!.body?.notices).toBe(true)
   })
 })
 
@@ -661,6 +691,7 @@ describe('session.compact (K1–K5; DESIGN §7, G72)', () => {
   test('K3: after the compaction, one status call, then one fleetd: turn with its counts; the result passes through', { options: CHAT }, async ($, on) => {
     const w = world($, on)
     await w.start(START)
+    await w.fleet('notify on')   // 4b: the summary is a fleet notice
     w.fleetd.queue('status', ok(STATUS_A), ok(STATUS_B))
     let statusAtBottom = -1
     w.setCompactResult(() => { statusAtBottom = w.fleetd.of('status').length; return { messages: SUMMARY_MSGS, tokensBefore: 90_000, tokensAfter: 4_000 } })
@@ -679,6 +710,7 @@ describe('session.compact (K1–K5; DESIGN §7, G72)', () => {
     expect(s.text).toMatch(/\b17\b/)
     expect(s.text).toMatch(/\b23\b/)
     expect(s.text).toMatch(/\b5\b/)
+    expect(s.text).toMatch(/web app/)                       // 4b: where an ask is approved
     expect(s.origin).toMatchObject({ kind: 'plugin', name: 'fleet' })
     expect((s.origin as { asUser?: unknown }).asUser).toBeUndefined()
     expect(w.state.last('status')).toMatchObject({ running: 17, queued: 23, asks: 5 })
@@ -718,9 +750,26 @@ describe('session.compact (K1–K5; DESIGN §7, G72)', () => {
     expect(w.submits).toEqual([])
   })
 
+  test('K6 (4b): a chat without fleet notices is told COMPACT_INSTRUCTIONS but gets no status call and no turn', { options: CHAT }, async ($, on) => {
+    const w = world($, on)
+    await w.start(START)
+    w.fleetd.answer('status', ok(STATUS_A))
+    await w.compact({ trigger: 'manual', messages: MSGS })
+    await w.settle()
+    expect(w.compacts[0]!.instructions ?? '').toContain(COMPACT_INSTRUCTIONS)
+    expect(w.fleetd.of('status')).toEqual([])
+    expect(w.submits).toEqual([])
+    await w.fleet('notify on')
+    await w.fleet('notify off')
+    await w.compact({ trigger: 'manual', messages: MSGS })
+    await w.settle()
+    expect(w.submits).toEqual([])                           // off again
+  })
+
   test('K5: the compaction resolves while the summary turn waits to start (no hook awaits it)', { options: CHAT }, async ($, on) => {
     const w = world($, on)
     await w.start(START)
+    await w.fleet('notify on')
     w.fleetd.answer('status', ok(STATUS_A))
     const release = w.hold()                               // the session is not idle yet
     let resolved = false

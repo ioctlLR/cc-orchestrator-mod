@@ -96,6 +96,11 @@ const BODIES: Record<string, unknown>[] = [
   { acks: [1] },
   { ack: [1], ff_requests: [] },
   { ack: [1], session_id: 's' },
+  { notices: true },                                                  // 4b
+  { notices: false, ack: [1] },
+  { notices: 'on' },
+  { notices: 1 },
+  { notices: null },
 ]
 
 test("the fake's poll_wakes body check accepts and refuses what fleetd's schema does", () => {

@@ -4,7 +4,7 @@
 // in test/daemon/wiring-close.test.ts. main.ts is its thin caller (args, paths, the lock, signals, exit codes).
 //
 // Startup, one component at a time: config → store → esa (the ESA engine, built once from the config at start) →
-// monitor → leases → engine (git, issues, artifacts, FleetPorts, the TemplateEngine) → gate (and its sweep) →
+// monitor → leases → engine (git, issues, artifacts, FleetPorts, the TemplateEngine) → gate (and its one sweep) →
 // egress → backends (EsaBackend, the dev ScriptedBackend, the workers sub-port) → runners (bootstrap, test, integrate,
 // land, merge, external checks, cleanup, the script acts, the LaunchSpec builder) → outbox (resumeEffects) →
 // cleanup → external (resume, G243) → merge (the forge poll) → socket → startup-cleanup (a closed pipeline's leftovers,
@@ -109,9 +109,6 @@ import { MOD_DIR, type Args } from './args.ts';
 import { Lifecycle, type Component } from './lifecycle.ts';
 import type { Paths } from './paths.ts';
 import { fleetToolchains, fleetTools, toolDirs } from './tools.ts';
-
-/** The gate's sweep (aged asks → issues): how often it runs. */
-const SWEEP_MS = 10_000;
 /** How long a pipeline marked stale stays before fleetd cancels it (G246: unspecified; G352: belongs in policy.json). */
 const STALE_GRACE_MS = 3 * 24 * 60 * 60 * 1000;
 /** 6d's external:ci poll and the forge-merge poll (G421: not in policy.json yet). */
@@ -228,7 +225,6 @@ export function wireFleetd(d: WireDeps): Fleetd {
   let issues!: StoreIssues;
   let engine!: TemplateEngine;
   let gate!: PolicyGate;
-  let sweeper: TimerHandle | undefined;
   let egress!: EgressProxy;
   let esaBackend!: EsaBackend;
   let scripted: ScriptedBackend | undefined;
@@ -372,18 +368,14 @@ export function wireFleetd(d: WireDeps): Fleetd {
         store, config, clock, engine: events, citations: createCitationValidator(), tree: gateTree({ store, snapshots, worktrees }),
       });
       parts.gate = gate;
-      sweeper = clock.setInterval(() => {
-        try {
-          gate.sweep(clock.now());
-        } catch (error) {
-          log('error', 'gate sweep failed', { error });
-        }
-      }, SWEEP_MS);
+      // 4b: asks raise their issue as they are made; this catches any an older fleetd left without one.
+      try {
+        gate.sweep();
+      } catch (error) {
+        log('error', 'gate sweep failed', { error });
+      }
     },
-    stop: () => {
-      if (sweeper !== undefined) clock.clearInterval(sweeper);
-      sweeper = undefined;
-    },
+    stop: () => {},
   });
   add({
     name: 'egress',

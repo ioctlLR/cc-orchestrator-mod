@@ -61,6 +61,20 @@ describe('attachments', () => {
     assert.equal(store.attachments.get('nope'), undefined);
   });
 
+  it('4b: notices is as given at attach (absent: on); setNotices changes it and throws on an unknown id', () => {
+    const on = attach('owner', null);
+    const off = store.attachments.attach({
+      session_id: 's-off', cwd: '/', project: null, account: 'owner', protocol: 2, peer_uid: 1000, peer_pid: 1, notices: false,
+    });
+    assert.equal(store.attachments.get(on)?.notices, true);
+    assert.equal(store.attachments.get(off)?.notices, false);
+    store.attachments.setNotices(off, true);
+    store.attachments.setNotices(on, false);
+    assert.equal(store.attachments.get(off)?.notices, true);
+    assert.equal(store.attachments.get(on)?.notices, false);
+    assert.throws(() => store.attachments.setNotices('nope', true), /unknown attachment/);
+  });
+
   it('touch moves last_poll_at; detach sets detached_at', () => {
     const a = attach('owner', null);
     store.attachments.touch(a, T0 + 5000);

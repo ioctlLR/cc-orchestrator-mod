@@ -53,7 +53,7 @@ export type HandlerEvent =
 export interface AssignReq {
   account: AccountName; project: string | null; template?: string; task?: string; input: unknown;
   deps?: TaskId[]; priority?: number; judge?: 'project' | 'general'; max_attempts?: number;
-  rounds?: Record<string, number>; active_ms?: number; created_by: string;
+  rounds?: Record<string, number>; active_ms?: number; created_by: string; created_session?: string;
 }
 
 /** The first root id FakeEngine.assign returns (then +1 per call): far from any seeded id. */

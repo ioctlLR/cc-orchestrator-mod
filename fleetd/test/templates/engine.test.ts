@@ -449,6 +449,15 @@ describe('implicit spec parent (G5)', () => {
     assertEffectsAfterCommit(h.ports);
   });
 
+  it('4b: created_session is recorded on the pipeline and its implicit spec parent; without it, null', () => {
+    const createdSession = (root: TaskId): unknown =>
+      (h.store.db.prepare('SELECT created_session AS s FROM pipelines WHERE root = ?').get(root) as { s: unknown }).s;
+    const cardRoot = h.engine.assign(req({ template: 'software-like', input: 'card', created_session: 'sess-A' }));
+    assert.equal(createdSession(cardRoot), 'sess-A');
+    assert.equal(createdSession(specOf(h.store, cardRoot)), 'sess-A');
+    assert.equal(createdSession(h.engine.assign(req({ template: 'linear' }))), null);
+  });
+
   it('after promote the parent waits in its join and the card\'s first node is ready', () => {
     const cardRoot = h.engine.assign(req({ template: 'software-like', input: 'card' }));
     const specRoot = specOf(h.store, cardRoot);

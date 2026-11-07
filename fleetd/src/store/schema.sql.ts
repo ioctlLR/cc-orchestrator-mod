@@ -525,3 +525,13 @@ ALTER TABLE issues ADD COLUMN nonce TEXT;
 export const SCHEMA_V10: string = `
 ALTER TABLE attempts ADD COLUMN error TEXT;
 `;
+
+// SCHEMA_V11 (BUILD-PLAN 4b; DESIGN §2 chat sessions, §9 Fleet notices): attachments.notices, whether the chat receives
+// fleet notices (orchestrator mode on, or /fleet notify on; 1 for rows from before, as an older mod's attach);
+// pipelines.created_session, the session id of the chat that created the pipeline (copied to its child pipelines),
+// which gets its digests first while live; wakes.creator, that session id on a wake cut under a creator's key.
+export const SCHEMA_V11: string = `
+ALTER TABLE attachments ADD COLUMN notices INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE pipelines ADD COLUMN created_session TEXT;
+ALTER TABLE wakes ADD COLUMN creator TEXT;
+`;

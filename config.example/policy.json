@@ -1,5 +1,4 @@
 {
-  "ask_issue_after_ms": 3600000,
   "attachment_expiry_polls": 3,
   "poll_interval_ms": 5000,
   "stop_ignored_denies": 3,

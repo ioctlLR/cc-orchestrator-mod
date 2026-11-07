@@ -56,7 +56,7 @@ import { T0, memoryStore, seedPipeline, seedTask } from '../helpers/store.ts';
 import type { Store } from '../../src/store/store.ts';
 import type { AttachmentRow } from '../../src/store/attachments.ts';
 import { WakeRepo, type DigestChange } from '../../src/store/wakes.ts';
-import { WakeQueue } from '../../src/wakes/queue.ts';
+import { APPROVE_NOTE, WakeQueue } from '../../src/wakes/queue.ts';
 
 const P = 'local/afward/scratch';
 const Q = 'github/o/other';
@@ -73,13 +73,19 @@ beforeEach(() => {
 });
 afterEach(() => store.close());
 
-function attach(account: string, project: string | null): AttachmentRow {
+/** An attachment; `notices` absent is the store's default (on, as an older mod's attach). */
+function attach(account: string, project: string | null, o: { notices?: boolean; session?: string } = {}): AttachmentRow {
   clock.advance(1);   // a later attach is the newer one
   const id = store.attachments.attach({
-    session_id: `s-${++seq}`, cwd: '/w', project, account,
-    protocol: 1, peer_uid: 1000, peer_pid: 1,
+    session_id: o.session ?? `s-${++seq}`, cwd: '/w', project, account,
+    protocol: 1, peer_uid: 1000, peer_pid: 1, ...(o.notices !== undefined ? { notices: o.notices } : {}),
   });
   return store.attachments.get(id)!;
+}
+
+/** Records `session` as the chat that created the pipeline at `root` (create_task does it through the engine). */
+function createdBy(root: number, session: string): void {
+  store.db.prepare('UPDATE pipelines SET created_session = ? WHERE root = ?').run(session, root);
 }
 
 /** A running node task in a fresh pipeline of `account` in `project`. */
@@ -249,6 +255,112 @@ describe('fast-forward requests', () => {
     assert.deepEqual(q.poll(theirs, { ff_done: [{ id, outcome: 'dirty' }] }), { wakes: [] });
     assert.equal(new WakeRepo(store).getFf(id)?.done_at, null);
     assert.equal(q.poll(attach('owner', P)).ff_requests?.length, 1);
+  });
+});
+
+// 4b (DESIGN §2 chat sessions, §9 Fleet notices, §6 Who answers; owner 2026-11-06). Pinned:
+//  N1. Only attachments with notices on (orchestrator mode or /fleet notify on, as the chat last reported at attach
+//      or poll) are routes for digests; a chat with notices off polls and gets no digest, and the digest waits for
+//      one with notices (nothing is lost). AttachmentRepo.setNotices(id, on) records a change.
+//  N2. A pipeline created by a chat (pipelines.created_session) digests under its own key, (account, project,
+//      creator), with its own cursor and its own held wake, so its changes are never mixed with other pipelines'.
+//      Such a key goes to the newest live attachment of that session id, in any mode, before any other chat;
+//      while none is live it is routed as N1 (in its project, else anywhere) and its changes still arrive.
+//  N3. The renderer gets { account, project } for a plain key and { account, project, creator } for a creator's.
+//  N4. A digest whose changes up to the render's `through` include a needs-approval line ends with APPROVE_NOTE,
+//      whatever renderer wrote it: a permission ask is approved in the fleet web app, never with fleet_answer.
+describe('4b: who gets digests', () => {
+  it('N1: a chat with notices off gets no digest; it waits for one with notices; setNotices switches it', () => {
+    const { root, task } = running('owner', P);
+    const plain = attach('owner', P, { notices: false });
+    store.tasks.setState(task, 'done');
+    assert.deepEqual(q.poll(plain), { wakes: [] });
+    store.attachments.setNotices(plain.id, true);
+    const [w] = q.poll(store.attachments.get(plain.id)!).wakes;
+    assert.deepEqual(w?.roots, [root], 'nothing was lost while it waited');
+    store.attachments.setNotices(plain.id, false);
+    const other = running('owner', P);
+    store.tasks.setState(other.task, 'failed', 'boom');
+    assert.deepEqual(q.poll(store.attachments.get(plain.id)!, { ack: [w!.id] }).wakes, []);
+    assert.equal(q.poll(attach('owner', Q)).wakes.length, 1, 'a chat with notices elsewhere takes it');
+  });
+
+  it('N2: the creating chat gets its pipeline\'s digests in any mode, before a chat with notices in the project', () => {
+    const mine = running('owner', P);
+    createdBy(mine.root, 'sess-A');
+    const theirs = running('owner', P);
+    const a = attach('owner', Q, { notices: false, session: 'sess-A' });
+    const b = attach('owner', P);
+    store.tasks.setState(mine.task, 'done');
+    store.tasks.setState(theirs.task, 'done');
+    const toA = q.poll(a).wakes;
+    const toB = q.poll(b).wakes;
+    assert.deepEqual(toA.map((w) => w.roots), [[mine.root]], 'only its own pipeline');
+    assert.deepEqual(toB.map((w) => w.roots), [[theirs.root]], 'the other pipeline, not the creator\'s');
+  });
+
+  it('N2: a creator that detaches leaves its undelivered changes and its held wake to a chat with notices', () => {
+    const mine = running('owner', P);
+    createdBy(mine.root, 'sess-A');
+    const a = attach('owner', P, { notices: false, session: 'sess-A' });
+    const b = attach('owner', P);
+    store.tasks.setState(mine.task, 'needs-input', 'which db?');
+    const [held] = q.poll(a).wakes;
+    assert.ok(held);
+    assert.deepEqual(q.poll(b).wakes, [], 'not while the creator is live');
+    store.attachments.detach(a.id);
+    assert.deepEqual(q.poll(b).wakes, [held], 'the unacked wake follows the route');
+    const later = seedTask(store, mine.root, { node: 'review', state: 'running' });
+    store.tasks.setState(later, 'done');
+    const [next] = q.poll(b, { ack: [held.id] }).wakes;
+    assert.deepEqual(next?.roots, [mine.root], 'changes after the detach arrive too');
+  });
+
+  it('N2: a re-attach under the same session id (fleetd restart, 410) still gets the creator\'s digests', () => {
+    const mine = running('owner', null);
+    createdBy(mine.root, 'sess-A');
+    const first = attach('owner', P, { notices: false, session: 'sess-A' });
+    store.attachments.expire(clock.now() + 1, 0);
+    assert.equal(store.attachments.get(first.id)!.expired_at !== null, true);
+    attach('owner', P);   // a chat with notices
+    const again = attach('owner', P, { notices: false, session: 'sess-A' });
+    store.tasks.setState(mine.task, 'done');
+    assert.deepEqual(q.poll(again).wakes.map((w) => w.roots), [[mine.root]]);
+  });
+
+  it('N3: the renderer gets the creator in a creator\'s key', () => {
+    const keys: unknown[] = [];
+    const spy = new WakeQueue(store, ((_cs: unknown, k: unknown) => { keys.push(k); return null; }) as never);
+    const mine = running('owner', P);
+    createdBy(mine.root, 'sess-A');
+    const plain = running('owner', P);
+    const a = attach('owner', P, { session: 'sess-A' });
+    store.tasks.setState(mine.task, 'done');
+    store.tasks.setState(plain.task, 'done');
+    spy.poll(a);
+    const want = [{ account: 'owner', project: P }, { account: 'owner', project: P, creator: 'sess-A' }];
+    assert.deepEqual(keys.map((k) => JSON.stringify(k)).sort(), want.map((k) => JSON.stringify(k)).sort());
+  });
+
+  it('N4: a needs-approval change\'s digest says where to approve, from either renderer', () => {
+    const { task } = running('owner', P);
+    const chat = attach('owner', P);
+    store.tasks.setState(task, 'needs-approval', 'bash: npm publish');
+    const [w] = q.poll(chat).wakes;
+    assert.ok(w!.text.endsWith(APPROVE_NOTE));
+    assert.match(APPROVE_NOTE, /web app/);
+    assert.match(APPROVE_NOTE, /fleet_answer/);
+
+    const haiku = new WakeQueue(store, (cs) => ({ text: 'Haiku says: an approval waits.', roots: [cs[0]!.root], through: cs.at(-1)!.event }));
+    const other = running('owner', P);
+    store.tasks.setState(other.task, 'needs-approval');
+    const [h2] = haiku.poll(chat, { ack: [w!.id] }).wakes;
+    assert.equal(h2!.text, `Haiku says: an approval waits.\n${APPROVE_NOTE}`);
+
+    const done = running('owner', P);
+    store.tasks.setState(done.task, 'done');
+    const [h3] = q.poll(chat, { ack: [h2!.id] }).wakes;
+    assert.ok(!h3!.text.includes(APPROVE_NOTE), 'no note without an approval');
   });
 });
 

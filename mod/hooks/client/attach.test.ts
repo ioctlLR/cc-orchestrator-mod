@@ -132,7 +132,7 @@ describe('session.start attaches (W1, W2, S1)', () => {
     const a = attaches[0]!
     expect(a.method).toBe('POST')
     expect(a.socketPath).toBe(SOCK)
-    expect(a.body).toEqual({ session_id: 'sess-1', cwd: CWD, protocol: 2 })
+    expect(a.body).toEqual({ session_id: 'sess-1', cwd: CWD, protocol: 2, notices: false })   // 4b: notices, false with the mode and notify off
   })
 
   test('an empty account is left out of attach, not sent as "" (G62)', { options: { ...CHAT, account: '' } }, async ($, on) => {
