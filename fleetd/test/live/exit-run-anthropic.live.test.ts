@@ -38,7 +38,7 @@
 // Cost: two Haiku attempts (facts and judge-tests), each a few short turns: under $0.02.
 //
 // Asserted: facts done on 'anthropic' with model haiku (one attempt); one tests task with one attempt, done, on
-// llama-router with Flash-Next (FakeRouter), whose end snapshot holds TEST_V1; one judge-tests attempt on 'anthropic',
+// llama-router with 27B (FakeRouter), whose end snapshot holds TEST_V1; one judge-tests attempt on 'anthropic',
 // model haiku, done; the verdict `accept` (a verdict tool_calls row with decision accept and a rule, rounds.test 0);
 // the gate commit on fleet/<root> with fleetd's trailers adding exactly test/sub.test.mjs; then cancel and cleanup
 // (exit-run-world's cancelAndAssertClean, the Claude session config dirs under <state>/workers/<task>/ included)
@@ -57,7 +57,7 @@ import { checkClaudeVersion } from '../../src/anthropic/version.ts';
 import { jobDirFor } from '../../src/esa/delegate-spec.ts';
 import { killAll, waitExit } from '../daemon/fixtures/proc.ts';
 import { RouterFake } from '../helpers/router-fake.ts';
-import { FIX_MODEL, FLASH, IMPLEMENT_MODEL, TEST_FILE, TEST_V1, TEST_WRITER_MARK, lineCount } from '../helpers/stack-config.ts';
+import { LOCAL_MODEL, ROUTER_MODELS, TEST_FILE, TEST_V1, TEST_WRITER_MARK, lineCount } from '../helpers/stack-config.ts';
 import { removeTree } from '../helpers/tmp.ts';
 import { filesUnder, procFiles, redactingFailures } from '../integration/claude-world.ts';
 import {
@@ -136,8 +136,8 @@ describe('step 2 exit run with a real haiku judge-tests (FLEET_LIVE_ANTHROPIC=1)
     front = new RouterFake();
     const key = randomBytes(16).toString('hex');
     front.router.apiKey = key;
-    front.router.models = [FLASH, IMPLEMENT_MODEL, FIX_MODEL].map((id) => ({ id, context_length: 131_072 }));
-    front.router.resident = FLASH;
+    front.router.models = ROUTER_MODELS.map((id) => ({ id, context_length: 131_072 }));
+    front.router.resident = LOCAL_MODEL;
     front.router.script = script() as typeof front.router.script;
     await front.start();
     w = await startExitWorld({
@@ -169,7 +169,7 @@ describe('step 2 exit run with a real haiku judge-tests (FLEET_LIVE_ANTHROPIC=1)
     const tests = nodes.filter((t) => t.node === 'tests');
     assert.equal(tests.length, 1, `one tests task (the judge accepted at once): ${JSON.stringify(nodes)}`);
     const ta = attemptsOfNode(w, cardRoot, 'tests');
-    assert.deepEqual(ta.map((a) => [a.state, a.endpoint, a.model]), [['done', 'llama-router', FLASH]]);
+    assert.deepEqual(ta.map((a) => [a.state, a.endpoint, a.model]), [['done', 'llama-router', LOCAL_MODEL]]);
     const judges = nodes.filter((t) => t.node === 'judge-tests');
     assert.equal(judges.length, 1, `one judge-tests task: ${JSON.stringify(nodes)}`);
     const ja = attemptsOfNode(w, cardRoot, 'judge-tests');

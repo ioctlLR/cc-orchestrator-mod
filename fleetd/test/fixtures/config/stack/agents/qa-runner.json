@@ -1,6 +1,6 @@
 {
   "name": "qa-runner",
-  "profile": "flash",
+  "profile": "qa",
   "system_prompt_file": "prompts/qa-runner.md",
   "tools": ["read", "bash", "grep", "find", "ls", "write"],
   "bash_prefixes": ["npm test", "node --test"],

@@ -1,6 +1,6 @@
 {
   "name": "test-writer",
-  "profile": "flash",
+  "profile": "test-write",
   "system_prompt_file": "prompts/test-writer.md",
   "tools": ["read", "bash", "edit", "write", "grep", "find", "ls"],
   "mcp": [],

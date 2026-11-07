@@ -1,11 +1,11 @@
 // Step 2's exit run, the shared world (STEP-2-PLAN §3 9b "exit run", §6 G60; DESIGN §16 step 2). Not a test file.
 // Used by test/integration/exit-run.int.test.ts (FakeRouter's scripted turns) and test/live/exit-run.live.test.ts
-// (llama-router with Flash-Next).
+// (llama-router with 27B).
 //
 // The world, in order:
 //   1. A scratch repo (test/helpers/stack-config.ts SCRATCH_FILES: src/add.mjs and its node --test unit test).
 //   2. A config dir from the stack (stackConfig: the real spec/software/qa templates and agent types, scripted/
-//      for the Anthropic types, every local type on the flash profile, no project).
+//      for the Anthropic types, every local type on 27B, no project).
 //   3. A dev fleetd spawned as test/daemon/fixtures/proc.ts does, on temp state, config and socket paths, with this
 //      process's HOME (ESA finds pi at ~/.pi/agent/install; the jobs run in ESA's bwrap sandbox, as fleetd runs them).
 //   4. `fleet project add <checkout> --account owner --source local --org exitrun --socket <sock>` as the owner
@@ -55,7 +55,7 @@ import { gitTry, scaf, testGitEnv } from '../helpers/git-repo.ts';
 import { call } from '../helpers/socket-client.ts';
 import { RouterFake } from '../helpers/router-fake.ts';
 import {
-  CARD, EXIT_MERGE, FIX_MODEL, FLASH, IMPLEMENT_MODEL, SCRATCH_FILES, TEST_FILE, TEST_V1, TEST_V2, TEST_WRITER_MARK, lineCount, stackConfig,
+  CARD, EXIT_MERGE, LOCAL_MODEL, ROUTER_MODELS, SCRATCH_FILES, TEST_FILE, TEST_V1, TEST_V2, TEST_WRITER_MARK, lineCount, stackConfig,
 } from '../helpers/stack-config.ts';
 import { filesUnder, procFiles } from './claude-world.ts';
 
@@ -208,7 +208,7 @@ export async function startExitWorld(o: { routerUrl: string; key: string; pollMs
   const root = fs.realpathSync(fs.mkdtempSync(ROOT_PREFIX));
   const checkout = scaf(path.join(root, 'src', 'scratch'), { files: SCRATCH_FILES }).dir;
   const dirs = daemonDirs(root);
-  stackConfig(dirs.config, { routerUrl: o.routerUrl, key: o.key, flashOnly: true, ...(o.pollMs !== undefined ? { pollMs: o.pollMs } : {}) });
+  stackConfig(dirs.config, { routerUrl: o.routerUrl, key: o.key, ...(o.pollMs !== undefined ? { pollMs: o.pollMs } : {}) });
   const home = path.join(root, 'home');
   fs.mkdirSync(home, { recursive: true });
   const token = o.anthropic !== undefined ? await anthropicConfig(dirs.config, o.anthropic, home) : undefined;
@@ -342,8 +342,8 @@ export async function liveRouter(): Promise<{ front: RouterFake; key: string }> 
   const front = new RouterFake();
   const key = randomBytes(16).toString('hex');
   front.router.apiKey = key;
-  front.router.models = [FLASH, IMPLEMENT_MODEL, FIX_MODEL].map((id) => ({ id, context_length: 131_072 }));
-  front.router.resident = FLASH;
+  front.router.models = ROUTER_MODELS.map((id) => ({ id, context_length: 131_072 }));
+  front.router.resident = LOCAL_MODEL;
   let sessions = 0;
   front.router.script = ((req: { body: any; allText: string }) => {
     if (!req.allText.includes(TEST_WRITER_MARK)) return { text: 'not now', delayMs: 20_000 };

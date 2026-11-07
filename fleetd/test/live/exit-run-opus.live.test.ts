@@ -22,7 +22,7 @@
 // Asserted (G496: structure, never wording):
 //   - facts: done, every attempt on 'anthropic' model opus with a ClaudeBackend session row (ranOnEngine: not scripted); the fact sheet (the facts task's `fact-sheet` artifact,
 //     and the artifact-dir files it cites) names src/add.mjs, test/add.test.mjs and the test command `node --test`.
-//   - tests: done on llama-router with Flash-Next (FakeRouter).
+//   - tests: done on llama-router with 27B (FakeRouter).
 //   - judge-tests: each instance's attempts on 'anthropic' model opus; each instance records exactly one allowed
 //     fleet_verdict; the last is accept; at most one send-back before it (G496: reported, passes); every deny or ask
 //     row carries a rule (10a). No escalation was opened.
@@ -44,7 +44,7 @@ import path from 'node:path';
 import { jobDirFor } from '../../src/esa/delegate-spec.ts';
 import { killAll, pollUntil, waitExit } from '../daemon/fixtures/proc.ts';
 import type { RouterFake } from '../helpers/router-fake.ts';
-import { FLASH, TEST_FILE } from '../helpers/stack-config.ts';
+import { LOCAL_MODEL, TEST_FILE } from '../helpers/stack-config.ts';
 import { removeTree } from '../helpers/tmp.ts';
 import { redactingFailures } from '../integration/claude-world.ts';
 import {
@@ -110,7 +110,7 @@ describe('3l L1: the exit run on config.example (FLEET_LIVE_ANTHROPIC=1)', { ski
 
     // tests
     const ta = attemptsOfNode(w, cardRoot, 'tests');
-    assert.ok(ta.length >= 1 && ta.every((a) => a.endpoint === 'llama-router' && a.model === FLASH), `tests on FakeRouter: ${JSON.stringify(ta)}`);
+    assert.ok(ta.length >= 1 && ta.every((a) => a.endpoint === 'llama-router' && a.model === LOCAL_MODEL), `tests on FakeRouter: ${JSON.stringify(ta)}`);
 
     // judge-tests
     const judges = nodes.filter((t) => t.node === 'judge-tests');

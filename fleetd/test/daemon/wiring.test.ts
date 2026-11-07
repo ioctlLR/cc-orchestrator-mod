@@ -95,7 +95,7 @@ import type { Store } from '../../src/store/store.ts';
 import type { EffectOp } from '../../src/templates/plan.ts';
 import { TemplateEngine } from '../../src/templates/engine.ts';
 import { sh } from '../helpers/git-repo.ts';
-import { CARD, FACT_SHEET, FLASH, STACK_CONFIG } from '../helpers/stack-config.ts';
+import { CARD, FACT_SHEET, LOCAL_MODEL, STACK_CONFIG } from '../helpers/stack-config.ts';
 import { seedPipeline, seedTask } from '../helpers/store.ts';
 import type { HaikuInput, HaikuResult } from '../../src/anthropic/haiku.ts';
 import { PROTOCOL } from '../../src/socket/protocol.ts';
@@ -331,7 +331,7 @@ describe('fleetd wiring (9b)', () => {
     assert.ok(!spec.firstTurn.includes('return a + b') && !spec.firstTurn.includes('returns `a + b`'), 'a manifest, never content');
     assert.deepEqual((spec as LaunchSpec & { namedPaths?: string[] }).namedPaths, namedPaths(CARD), 'G311');
     const row = store.attempts.get(spec.attemptId)!;
-    assert.deepEqual([row.task, row.state, row.endpoint, row.model], [spec.task.id, 'running', 'llama-router', FLASH]);
+    assert.deepEqual([row.task, row.state, row.endpoint, row.model], [spec.task.id, 'running', 'llama-router', LOCAL_MODEL]);
 
     const starts = w.log.filter((l) => l.startsWith('start:')).map((l) => l.slice(6));
     const t0 = Date.now();
@@ -365,13 +365,13 @@ describe('fleetd wiring (9b)', () => {
     // regression visible without holding npm test for the default 300 s.
     (part(w, 'esa').cfg as Config).router.revoked_backoff_s = 12;
     const leases = part(w, 'leases');
-    const lease = leases.for(FLASH);
+    const lease = leases.for(LOCAL_MODEL);
     await lease.need('probe');
-    const holder = `fleetd/shared:${FLASH}`;
+    const holder = `fleetd/shared:${LOCAL_MODEL}`;
     const id = await until('fleetd\'s lease granted', () => w.front.router.granted().find((l) => l.holder === holder)?.id);
     w.front.router.revoke(id, 'force', 'operator reload');
     await lease.keeper.renewOnce();
-    await until('the pool saw it lost', () => leases.heldSince(FLASH) === null, 5000);
+    await until('the pool saw it lost', () => leases.heldSince(LOCAL_MODEL) === null, 5000);
     const t0 = Date.now();
     await w.d.stop();
     assert.ok(Date.now() - t0 < 10_000, `stop() took ${Date.now() - t0} ms`);

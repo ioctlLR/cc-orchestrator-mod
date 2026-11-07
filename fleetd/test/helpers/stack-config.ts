@@ -10,8 +10,8 @@
 //   - scripted/ := test/fixtures/config/exit-run/scripted/ (G54: <config>/scripted/<type>.json; the loader
 //     reads no such dir, so it is never a config error);
 //   - router.key (0600) := o.key;
-//   - o.flashOnly: implementer and fixer take the `flash` profile, so nothing launched past judge-tests can make
-//     the router load another model (CLAUDE.md: no casual swaps; the exit run cancels there anyway, G60);
+//   - every local type the stack uses is on LOCAL_MODEL (Qwen3.8-27B), so nothing a run launches can make the
+//     router load another model (CLAUDE.md: no casual swaps; the exit run cancels after judge-tests anyway, G60);
 //   - o.projects: projects/<key>.json { account: owner, checkout } and, with `merge`, projects/<key>.merge.json.
 //
 // EXIT_MERGE is the plan's merge.json (9b "exit run") plus the three fields MergeSchema requires that the plan's
@@ -25,9 +25,10 @@ import type { CitationGroup } from '../../src/domain.ts';
 export const STACK_CONFIG = join(import.meta.dirname, '..', 'fixtures', 'config', 'stack');
 export const SCRIPTED_DIR = join(import.meta.dirname, '..', 'fixtures', 'config', 'exit-run', 'scripted');
 export const FACT_SHEET = join(SCRIPTED_DIR, 'fact-sheet.md');
-export const FLASH = 'Qwen3.8-Flash-Next';
-export const IMPLEMENT_MODEL = 'Qwen3.6-35B-A3B';
-export const FIX_MODEL = 'Qwen3.8-27B';
+/** The one model every local type in the stack's profiles uses (the 2026-11-06 bench). */
+export const LOCAL_MODEL = 'Qwen3.8-27B';
+/** What a fake router lists: every llama-router model in the stack's endpoints.json. */
+export const ROUTER_MODELS = ['Qwen3.8-27B', 'Qwen3.8-Flash-Next-Q4', 'Qwen3.6-35B-A3B', 'Gemma-4-31B'];
 
 export const EXIT_MERGE = {
   target: 'main', unit_test: 'node --test', ecosystems: [], inputs: [], build_scripts: [], network_exceptions: [],
@@ -80,7 +81,6 @@ export interface StackConfigOpts {
   key: string;
   /** The monitor's poll interval; undefined keeps the stack's. */
   pollMs?: number;
-  flashOnly?: boolean;
   projects?: Record<string, { checkout: string; merge?: Record<string, unknown> }>;
 }
 
@@ -103,14 +103,6 @@ export function stackConfig(dir: string, o: StackConfigOpts): string {
   endpoints['llama-router'].base_url = o.routerUrl;
   if (o.pollMs !== undefined) endpoints['llama-router'].monitor = { router_poll_ms: o.pollMs, status_poll_ms: o.pollMs, down_after: 2 };
   writeJson(join(dir, 'endpoints.json'), endpoints);
-
-  if (o.flashOnly) {
-    for (const t of ['implementer', 'fixer']) {
-      const a = readJson(join(dir, 'agents', `${t}.json`));
-      a.profile = 'flash';
-      writeJson(join(dir, 'agents', `${t}.json`), a);
-    }
-  }
 
   cpSync(SCRIPTED_DIR, join(dir, 'scripted'), { recursive: true });
   for (const [key, p] of Object.entries(o.projects ?? {})) {

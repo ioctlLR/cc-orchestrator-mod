@@ -2,7 +2,7 @@
 // rules are pinned in wiring.test.ts's header). Not a test file.
 //
 // world(): in process, on temp dirs: the stack config (test/helpers/stack-config.ts) with project local/afward/scratch
-// (EXIT_MERGE) and local/afward/nomerge (no merge.json), a RouterFake with Flash-Next resident, a fleetd-shaped
+// (EXIT_MERGE) and local/afward/nomerge (no merge.json), a RouterFake with 27B resident, a fleetd-shaped
 // bare clone of the scratch repo, then wireFleetd() with every component's start and stop wrapped to log
 // `start:<name>`, `begin:<name>`, `end:<name>`. Nothing is started; a test calls w.d.start().
 // fakeEsaLaunch(w): before the scheduler starts, the EsaBackend's launch and live are replaced, so a local task
@@ -30,7 +30,7 @@ import { realClock, type Clock } from '../../src/util/clock.ts';
 import type { haiku } from '../../src/anthropic/haiku.ts';
 import { fleetClone, gitTry } from '../helpers/git-repo.ts';
 import { RouterFake } from '../helpers/router-fake.ts';
-import { EXIT_MERGE, FIX_MODEL, FLASH, IMPLEMENT_MODEL, SCRATCH_FILES, stackConfig } from '../helpers/stack-config.ts';
+import { EXIT_MERGE, LOCAL_MODEL, ROUTER_MODELS, SCRATCH_FILES, stackConfig } from '../helpers/stack-config.ts';
 import { removeTree } from '../helpers/tmp.ts';
 import { FAKE_TOKEN } from '../helpers/fake-claude.ts';
 
@@ -108,8 +108,8 @@ export async function world(o: WorldOpts = {}): Promise<W> {
   const front = new RouterFake();
   const key = randomBytes(12).toString('hex');
   front.router.apiKey = key;
-  front.router.models = [FLASH, IMPLEMENT_MODEL, FIX_MODEL].map((id) => ({ id, context_length: 131_072 }));
-  front.router.resident = FLASH;
+  front.router.models = ROUTER_MODELS.map((id) => ({ id, context_length: 131_072 }));
+  front.router.resident = LOCAL_MODEL;
   await front.start();
   const args: Args = {
     stateDir: path.join(root, 'state'), configDir: path.join(root, 'config'), socket: path.join(root, 'run', 'fleetd.sock'),
@@ -123,7 +123,7 @@ export async function world(o: WorldOpts = {}): Promise<W> {
   ensureGitconfig(p);
   const { clone, src } = fleetClone(path.join(p.projects, ...KEY.split('/')), path.join(root, 'src', 'scratch'), { files: SCRATCH_FILES });
   stackConfig(args.configDir, {
-    routerUrl: front.url, key, pollMs: 300, flashOnly: true,
+    routerUrl: front.url, key, pollMs: 300,
     projects: { [KEY]: { checkout: src, merge: { ...EXIT_MERGE } }, [NOMERGE]: { checkout: path.join(root, 'src', 'nomerge') } },
   });
   if (o.token) {

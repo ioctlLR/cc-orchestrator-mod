@@ -10,7 +10,7 @@
 //
 // The run: create_task { template: software, input: <card> } through the socket. facts is the fact-gatherer's,
 // an Anthropic type, so the dev ScriptedBackend answers it from <config>/scripted/fact-gatherer.json: a handoff
-// citing the hand-written fact sheet (G54). tests is the local test-writer's (flash): real pi against the FakeRouter,
+// citing the hand-written fact sheet (G54). tests is the local test-writer's (test-write): real pi against the FakeRouter,
 // whose script answers a test-writer request with no assistant turn yet with pi's `write` of test/sub.test.mjs
 // (TEST_V2 when the request carries judge-tests' send-back notes, so the second attempt's first turn must deliver
 // them, else TEST_V1), and the next with fleet_handoff citing it. judge-tests is
@@ -19,7 +19,7 @@
 //
 // Asserted [sources]:
 //   E1 facts done on the 'anthropic' endpoint; the first tests attempt's manifest names the delivered fact sheet
-//      [§4a In; 7a]; two tests tasks with one attempt each, both done, on llama-router with Flash-Next; two
+//      [§4a In; 7a]; two tests tasks with one attempt each, both done, on llama-router with 27B; two
 //      judge-tests tasks; rounds.test 1 [§4 Outcomes and gates; §0 "a send-back is not an attempt"].
 //   E2 the gate commit: fleet/<root>'s head, fleetd's trailers (G44), its diff against main exactly test/sub.test.mjs
 //      holding TEST_V2;
@@ -42,7 +42,7 @@ import path from 'node:path';
 import { jobDirFor } from '../../src/esa/delegate-spec.ts';
 import { killAll, waitExit } from '../daemon/fixtures/proc.ts';
 import { RouterFake } from '../helpers/router-fake.ts';
-import { FIX_MODEL, FLASH, IMPLEMENT_MODEL, TEST_FILE, TEST_V1, TEST_V2, TEST_WRITER_MARK, lineCount } from '../helpers/stack-config.ts';
+import { LOCAL_MODEL, ROUTER_MODELS, TEST_FILE, TEST_V1, TEST_V2, TEST_WRITER_MARK, lineCount } from '../helpers/stack-config.ts';
 import { removeTree } from '../helpers/tmp.ts';
 import {
   assertGateCommit, attemptsOfNode, cancelAndAssertClean, createCard, gateCommit, git, preflight, q, refsOf,
@@ -93,8 +93,8 @@ describe('step 2 exit run (G60): one card through facts, tests ⇄ judge-tests, 
     front = new RouterFake();
     const key = randomBytes(16).toString('hex');
     front.router.apiKey = key;
-    front.router.models = [FLASH, IMPLEMENT_MODEL, FIX_MODEL].map((id) => ({ id, context_length: 131_072 }));
-    front.router.resident = FLASH;
+    front.router.models = ROUTER_MODELS.map((id) => ({ id, context_length: 131_072 }));
+    front.router.resident = LOCAL_MODEL;
     front.router.script = script() as typeof front.router.script;
     await front.start();
     w = await startExitWorld({ routerUrl: front.url, key, pollMs: 500 });
@@ -112,7 +112,7 @@ describe('step 2 exit run (G60): one card through facts, tests ⇄ judge-tests, 
     const ta = attemptsOfNode(w, cardRoot, 'tests');
     assert.equal(ta.length, 2, `two tests attempts: ${JSON.stringify(ta)}`);
     assert.deepEqual(ta.map((a) => a.task), tests.map((t) => t.id), 'one attempt per tests task');
-    for (const a of ta) assert.deepEqual([a.state, a.endpoint, a.model], ['done', 'llama-router', FLASH]);
+    for (const a of ta) assert.deepEqual([a.state, a.endpoint, a.model], ['done', 'llama-router', LOCAL_MODEL]);
     const judges = nodes.filter((t) => t.node === 'judge-tests');
     assert.equal(judges.length, 2);
     const rounds = JSON.parse(q<{ r: string }>(w, 'SELECT rounds AS r FROM pipelines WHERE root = ?', cardRoot)[0]!.r);

@@ -1,5 +1,5 @@
 // Step 2's exit run, live (STEP-2-PLAN §3 9b "live variant"; G60): exit-run.int.test.ts's run with the real
-// llama-router and the Flash-Next test-writer in place of FakeRouter's scripted turns. facts and judge-tests stay
+// llama-router and the 27B test-writer in place of FakeRouter's scripted turns. facts and judge-tests stay
 // scripted (G54; step 3 brings the real judge), so the verdicts are still [send-back to tests, accept].
 //
 //   cd fleetd && npm run test:live                  # sets FLEET_LIVE_ROUTER=1; needs the owner's router key
@@ -10,9 +10,9 @@
 //   FLEET_ROUTER_URL      router base URL; default http://localhost:11434
 //
 // The GPU is shared (CLAUDE.md: no casual swaps). This file never calls the router itself; fleetd does, and only
-// through its lease on Flash-Next, the one model the run can name: every local type in the world's config is on the
-// flash profile. Before any task exists it asks fleetd's own `endpoints` (the monitor's reads: /router, /status,
-// /v1/models, none of which loads anything) and skips, creating nothing, unless Flash-Next is resident and ready.
+// through its lease on 27B, the one model the run can name: every local type in the world's config uses a
+// 27B profile. Before any task exists it asks fleetd's own `endpoints` (the monitor's reads: /router, /status,
+// /v1/models, none of which loads anything) and skips, creating nothing, unless 27B is resident and ready.
 // The run cancels as soon as judge-tests' gate commits, so the implementer it would launch next is stopped.
 //
 // Asserted, loosened from the int run where a real model decides: facts done on 'anthropic'; at least two tests
@@ -30,7 +30,7 @@ import { jobDirFor } from '../../src/esa/delegate-spec.ts';
 import { readRouterKey } from '../../src/router/router-key.ts';
 import { killAll, pollUntil, waitExit } from '../daemon/fixtures/proc.ts';
 import { call } from '../helpers/socket-client.ts';
-import { FLASH } from '../helpers/stack-config.ts';
+import { LOCAL_MODEL } from '../helpers/stack-config.ts';
 import { removeTree } from '../helpers/tmp.ts';
 import {
   assertGateCommit, attemptsOfNode, cancelAndAssertClean, createCard, gateCommit, git, preflight, q, refsOf,
@@ -61,7 +61,7 @@ after(async () => {
   if (w) removeTree(w.root);
 });
 
-describe('step 2 exit run, live (G60): Flash-Next writes the tests', { skip: SKIP }, () => {
+describe('step 2 exit run, live (G60): 27B writes the tests', { skip: SKIP }, () => {
   it('through tests ⇄ judge-tests to the gate commit, then cancel', { timeout: 45 * 60_000 }, async (t) => {
     w = await startExitWorld({ routerUrl: BASE_URL, key: KEY });
 
@@ -70,10 +70,10 @@ describe('step 2 exit run, live (G60): Flash-Next writes the tests', { skip: SKI
       const d = r.json?.data;
       return d?.health?.state === 'up' && d.models ? d : undefined;
     }, 30_000);
-    const flash = view.models[FLASH] as { state?: string; resident?: boolean } | undefined;
-    if (!(flash?.resident === true && flash.state === 'ready')) {
+    const local = view.models[LOCAL_MODEL] as { state?: string; resident?: boolean } | undefined;
+    if (!(local?.resident === true && local.state === 'ready')) {
       await stopWorld(w);
-      t.skip(`${FLASH} is not resident and ready (${JSON.stringify(flash ?? null)}): not loading it on a shared GPU`);
+      t.skip(`${LOCAL_MODEL} is not resident and ready (${JSON.stringify(local ?? null)}): not loading it on a shared GPU`);
       return;
     }
 
@@ -96,7 +96,7 @@ describe('step 2 exit run, live (G60): Flash-Next writes the tests', { skip: SKI
 
     const ta = attemptsOfNode(w, cardRoot, 'tests');
     for (const a of ta.filter((x) => x.state === 'done')) {
-      assert.equal(a.model, FLASH);
+      assert.equal(a.model, LOCAL_MODEL);
       const snaps = snapshotsOf(w, a.id);
       assert.ok(snaps.length >= 1 && snaps.every((s) => s.ref.startsWith(`refs/fleet/${cardRoot}/${a.task}/${a.id}/`)), JSON.stringify(snaps));
       for (const s of snaps) assert.deepEqual(refsOf(w.clone, s.ref), [s.ref]);

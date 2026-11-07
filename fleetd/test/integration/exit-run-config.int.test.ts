@@ -32,7 +32,7 @@ import { configureAnthropic } from './exit-run-world.ts';
 const EXAMPLE = path.resolve(import.meta.dirname, '..', '..', '..', 'config.example');
 
 function stack(): string {
-  return stackConfig(path.join(tmpDir('fleetd-rc-'), 'config'), { routerUrl: 'http://127.0.0.1:1', key: 'k'.repeat(32), flashOnly: true });
+  return stackConfig(path.join(tmpDir('fleetd-rc-'), 'config'), { routerUrl: 'http://127.0.0.1:1', key: 'k'.repeat(32) });
 }
 
 /** [relative path, differs from config.example] for every agents/prompts/skills file. */
@@ -52,11 +52,9 @@ const scripted = (dir: string): string[] => fs.readdirSync(path.join(dir, 'scrip
 describe('exit-run-world anthropic.realConfig (3l)', () => {
   it('RC1: realConfig keeps config.example\'s types, prompts and skills byte for byte', () => {
     const dir = stack();
-    // flashOnly rewrites the two local types' profile, which no live run's Anthropic node reads.
-    const before = diffs(dir);
+    assert.deepEqual(diffs(dir), [], 'the stack is config.example\'s');
     configureAnthropic(dir, { realConfig: { keepScripted: [] } });
-    assert.deepEqual(diffs(dir), before);
-    assert.deepEqual(before, ['agents/fixer.json', 'agents/implementer.json'], 'only the local types differ (flashOnly)');
+    assert.deepEqual(diffs(dir), []);
     const judge = json(dir, 'agents/judge.json');
     assert.deepEqual([judge.model, judge.effort, judge.skills, judge.max_turns], ['opus', 'high', ['review', 'card-scoping'], 50]);
     assert.equal(json(dir, 'agents/fact-gatherer.json').model, 'opus');

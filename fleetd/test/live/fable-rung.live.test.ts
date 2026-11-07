@@ -37,7 +37,7 @@ import path from 'node:path';
 import { jobDirFor } from '../../src/esa/delegate-spec.ts';
 import { killAll, pollUntil, waitExit } from '../daemon/fixtures/proc.ts';
 import type { RouterFake } from '../helpers/router-fake.ts';
-import { FLASH } from '../helpers/stack-config.ts';
+import { LOCAL_MODEL } from '../helpers/stack-config.ts';
 import { removeTree } from '../helpers/tmp.ts';
 import { redactingFailures } from '../integration/claude-world.ts';
 import {
@@ -95,7 +95,7 @@ describe('3l L3: one Fable rung (FLEET_LIVE_ANTHROPIC=1, FLEET_LIVE_FABLE=1)', {
       assert.ok(a.length >= 1 && a.every((x) => !ranOnEngine(W, x.id)), `${n} scripted (no engine session): ${JSON.stringify(a)}`);
     }
     const ta = attemptsOfNode(W, cardRoot, 'tests');
-    assert.ok(ta.length >= 1 && ta.every((a) => a.endpoint === 'llama-router' && a.model === FLASH), `tests on FakeRouter: ${JSON.stringify(ta)}`);
+    assert.ok(ta.length >= 1 && ta.every((a) => a.endpoint === 'llama-router' && a.model === LOCAL_MODEL), `tests on FakeRouter: ${JSON.stringify(ta)}`);
 
     // the escalation and the rung
     const e = escOf();

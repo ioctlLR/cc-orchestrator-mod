@@ -1,6 +1,6 @@
 # Fleet orchestrator mod — design
 
-Living document. Settled 2026-10-09, and revised through 2026-11-05 (16:46 -06:00: §4a citations of handed files, §12b fleet-gap audit; 19:05: §2b GitHub tokens per org, the CI wait without Checks); the main revision was 2026-10-18, when the sidecars written since 2026-10-11 were merged in, later over earlier: REVIEW-2026-10-11 (fourth review), PIVOT-2026-10-11 (no hub, no warden), TEMPLATES-2026-10-12 (pipelines as data), HOUSEHOLD-2026-10-16 (two people on one fleet), ESA-2026-10-17 (local workers through external-subagents) and PIVOT-2026-10-17 with RC-SPIKE-2026-10-17 (notifications as issue chats). The merge was cross-reviewed against a parallel one, and the owner ruled every point the review left open the same day; the sidecars were then retired and remain in git history. D-P8 (notices through a web-app inbox and a claude.ai connector, replacing issue chats) was approved on 2026-11-04 and folded in on 2026-11-05. SPIKE.md and RC-SPIKE-2026-10-17.md keep the measurements, and §13 carries the engine facts that still shape the design; what is still open, and what is still to verify, is in §15.
+Living document. Settled 2026-10-09, and revised through 2026-11-06 (2026-11-05 16:46 -06:00: §4a citations of handed files, §12b fleet-gap audit; 19:05: §2b GitHub tokens per org, the CI wait without Checks; 2026-11-06 20:27: §4 and §12 local models from the model role bench, and the sampling note); the main revision was 2026-10-18, when the sidecars written since 2026-10-11 were merged in, later over earlier: REVIEW-2026-10-11 (fourth review), PIVOT-2026-10-11 (no hub, no warden), TEMPLATES-2026-10-12 (pipelines as data), HOUSEHOLD-2026-10-16 (two people on one fleet), ESA-2026-10-17 (local workers through external-subagents) and PIVOT-2026-10-17 with RC-SPIKE-2026-10-17 (notifications as issue chats). The merge was cross-reviewed against a parallel one, and the owner ruled every point the review left open the same day; the sidecars were then retired and remain in git history. D-P8 (notices through a web-app inbox and a claude.ai connector, replacing issue chats) was approved on 2026-11-04 and folded in on 2026-11-05. SPIKE.md and RC-SPIKE-2026-10-17.md keep the measurements, and §13 carries the engine facts that still shape the design; what is still open, and what is still to verify, is in §15.
 
 History in one line: design settled and spiked 2026-10-09 (hub session, local `claude -p` workers); three reviews folded in by 2026-10-10 (no `--bare`, no autocompaction, the wire hook); the fourth review partly ruled on 2026-10-11, and the hub and warden dropped the same day (every agent a `claude -p` process fleetd hosts); pipelines became templates as data on 2026-10-12; the household (two accounts, wait classes, parcels) added on 2026-10-16; non-Anthropic workers moved into the external-subagents library, and notifications became issue chats over Remote Control, on 2026-10-17; issue chats were replaced by a web-app inbox with Web Push and a claude.ai connector (D-P8) on 2026-11-04.
 
@@ -257,17 +257,17 @@ Requirements come from the user in chat and are refined there; they are not a fl
 | Node | Function | Performer (its type's model today) | Note |
 |---|---|---|---|
 | facts | produce | fact-gatherer (Opus class) | read-only; writes the fact sheet |
-| tests | produce | test writer (Qwen3.8-Flash-Next) | |
+| tests | produce | test writer (Qwen3.8-27B) | |
 | judge-tests | check, gate | judge (Opus) | sends back to `tests` or `facts`; `rounds.test` |
-| implement | produce | implementer (Qwen3.6-35B-A3B or Ornith-1.5-35B) | strong facts and tests let it run on a fast model |
-| review | check | reviewer (Qwen3.8-Flash-Next) | runs the tests as part of its job; sends back to `fix`; `rounds.review`; the owner may move it to a slower, stronger quant |
+| implement | produce | implementer (Qwen3.8-27B) | strong facts and tests let it run on a local model |
+| review | check | reviewer (Qwen3.8-27B) | runs the tests as part of its job; sends back to `fix`; `rounds.review`; the owner may move it to a slower, stronger quant |
 | fix | revise | fixer (Qwen3.8-27B) | returns to `review` |
 | pre-judge | check | `script:test` (`merge.json` `unit_test`) | red sends back to `fix`, counting a review round |
 | judge-card | check, gate | judge (Opus) | sends back to `fix`; `rounds.review` |
 | integrate | act | `script:integrate` | into the spec branch; a conflict goes back to the card (Integrate, below) |
 
 - **qa**: wait for the PR's CI (check by `external:ci`) or run the local build (act), then a QA run (produce: an agent type with the project's QA commands and the full test suite), out a defect list. Back in the spec: triage → decompose the kept defects into cards → check-cards → spawn → join → land → qa again, bounded by `rounds.qa`. QA runs once per spec, at the join, never per card. Passing it is required before merge; it is never skipped.
-- **Triage** of a defect list is a local Flash-Next type, escalating to the project judge, then Fable. Outcomes: in scope → a card; spec gap → a revision past clarification (Revisions, below), so the user; duplicate → folded into the defect it duplicates; flaky or environment → QA re-run once, kept if it fails again; won't fix → listed in the merge report with the reason. The user does not see the defect list before new cards start; the triage summary goes in the merge report.
+- **Triage** of a defect list is a local type (Qwen3.8-27B), escalating to the project judge, then Fable. Outcomes: in scope → a card; spec gap → a revision past clarification (Revisions, below), so the user; duplicate → folded into the defect it duplicates; flaky or environment → QA re-run once, kept if it fails again; won't fix → listed in the merge report with the reason. The user does not see the defect list before new cards start; the triage summary goes in the merge report.
 
 Sketch of `templates/software.json` (shape only; the schema is settled in implementation):
 
@@ -543,7 +543,7 @@ An Anthropic agent's `--system-prompt-file` replaces the system prompt whole, an
 ### At the terminal
 
 - **Orchestrator mode** is opt-in. The mod installs globally, but the allowlist guard, the `prompt.compose` section and the `tool.describe` rewrites (§10) are off until `/fleet on`, so an ordinary session stays ordinary. The choice is stored per project root in `$.store`, so a project once switched on stays on in later sessions until `/fleet off`. The band shows the mode. `fleet_*` tools, pane, band and the other commands work in either mode.
-- `AbovePrompt` band: `fleet [on]: 3 running · 2 queued · 1 ask · llama-router: Flash-Next busy · anthropic: ok`; an Anthropic account that is down shows its reason (§5).
+- `AbovePrompt` band: `fleet [on]: 3 running · 2 queued · 1 ask · llama-router: 27B busy · anthropic: ok`; an Anthropic account that is down shows its reason (§5).
 - `/fleet` pane: the pipeline tree for the current project (a spec and its cards) with state, agent type, model, attempt, age, stale marker, and the age of anything waiting on a person; a global summary header; per agent type the nudge, ask and success rates; the swap total and each pipeline's swap share; Anthropic usage per account; parcels; hotkeys for detail, answer, approve/deny (with scope), cancel and retry.
 - Task detail pane: input, state history, last tool calls, handoff, artifacts. A spec waiting on its merge approval shows the merge report.
 - Toasts for escalations, new asks and stale pipelines. `$.ui.status` for fleetd connection state.
@@ -657,13 +657,17 @@ fleetd builds the environment from scratch, never from its own, so a key in flee
 
 Local model characterization; the per-node choices live in the agent types (§4 The software stack), and context lengths come from discovery, not from here:
 
+From the 2026-11-05/06 model role bench (`~/src/vendor/llama-server-router/bench/results/REPORT.md`; its `fleetd-models.md` is this table's source):
+
 | Model | Use | Notes |
 |---|---|---|
-| Qwen3.8-Flash-Next | smartest local: tests, review, triage, hard implement | ~2x speed of next; the slowest to swap in |
-| Ornith-1.5-35B | implement | stronger than A3B, a bit slower, faster than the rest |
-| Qwen3.6-35B-A3B | implement, fast triage, cheap review | fastest; reasoning fixed `high` |
-| Qwen3.8-27B | fix, implementer | ~1k tok/s prefill, ~40 tok/s decode, image input; quick to swap in |
-| Qwen3-Coder-Next | unused | slow, weak |
+| Qwen3.8-27B (IQ4_XS, 3 × 128Ki) | implement, test-write, fix, review (first pass), triage, QA defect list; fiction edit, continuity, chapter review, reviser, review writer, bible updater; local judge pre-screen | Best all-round. ~53 tok/s alone, ~70 total at 2 users (the 3rd slot adds parallelism, not throughput). Weights fully in VRAM; quick to swap in. Ignores word limits: give hard caps and check them (if prompts can't fix that, the fallback is the Q5_K_M quant with smaller contexts) |
+| Qwen3.8-Flash-Next-Q4 (IQ4_XS) | test-write, fiction drafts, reviser | Equal to 27B on implement and fix, slightly better on tests and drafting. 1 slot, ~72 tok/s. Holds ~40 GB host RAM and is slow to swap in. The IQ3_S quant (`Qwen3.8-Flash-Next`) is not used: too unreliable |
+| Gemma-4-31B | bible summarizer | 2 slots, but the 2nd adds no throughput (~46 tok/s total). Weak bible updater. Host RAM 39–42 GB under load unless `cache-ram` is reined in |
+| Qwen3.6-35B-A3B | fast triage, continuity, short single-shot checks | Fastest useful model (~158 tok/s alone, 5 slots). Its 50k slot ends long agentic sessions; reasoning fixed `high` |
+| gpt-oss-20b, Qwen3-Coder-Next, Devstral-Small-2 | unused | Tool-call slips, timeouts and hangs on the harder agentic card |
+
+Sampling: the bench sent no sampling overrides, so the profiles in `config.example/esa-profiles.json` set none and run on the router's defaults; profiles may still set `sampling`. The values in use before the bench, kept for a later rerun: `implement` temperature 0.4 (on 27B; 0.6 on A3B before that), `fix` temperature 0.4 and top_p 0.95.
 
 ## 12a. Repo layout and testing
 

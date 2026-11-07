@@ -1,6 +1,6 @@
 {
   "name": "triage",
-  "profile": "flash",
+  "profile": "triage",
   "system_prompt_file": "prompts/triage.md",
   "tools": ["read", "grep", "find", "ls", "write"],
   "mcp": [],

@@ -19,8 +19,8 @@
 //     raw JSON is read): max_attempts 2, rounds 3/3/2, active_ms 45 min, swap_quantum_ms 10 min, yield_min_hold_ms
 //     120 s, wait classes urgent 5 min and patient 30 min, citation_header_words 40, token_expiry_warn_days 30
 //     [plan 7h; DESIGN §12 `policy.json`].
-// E4  endpoints.json names llama-router (backend esa) at http://localhost:11434 and the three §12 characterization
-//     models the profiles use (Qwen3.8-Flash-Next, Qwen3.6-35B-A3B, Qwen3.8-27B) each with max_total, speed_class and
+// E4  endpoints.json names llama-router (backend esa) at http://localhost:11434 and the four §12 characterization
+//     models the profiles use (Qwen3.8-27B, Qwen3.8-Flash-Next-Q4, Qwen3.6-35B-A3B, Gemma-4-31B) each with max_total, speed_class and
 //     quality_class, the 27B with vision.min_px; anthropic is backend claude, auth oauth-token, no base_url
 //     [plan 7h; DESIGN §12 `endpoints.json`].
 // E5  accounts/second.json: `names`, wait_class urgent, and in the file neither unix_user, google_sub nor engineer;
@@ -126,7 +126,7 @@ describe('config.example/ alone (7h)', () => {
     assert.equal(e['llama-router']?.backend, 'esa');
     assert.equal(e['llama-router']?.base_url, 'http://localhost:11434');
     const m = e['llama-router']?.models ?? {};
-    for (const id of ['Qwen3.8-Flash-Next', 'Qwen3.6-35B-A3B', 'Qwen3.8-27B']) {
+    for (const id of ['Qwen3.8-27B', 'Qwen3.8-Flash-Next-Q4', 'Qwen3.6-35B-A3B', 'Gemma-4-31B']) {
       assert.equal(typeof m[id]?.max_total, 'number', `${id} max_total`);
       assert.equal(typeof m[id]?.speed_class, 'string', `${id} speed_class`);
       assert.equal(typeof m[id]?.quality_class, 'string', `${id} quality_class`);

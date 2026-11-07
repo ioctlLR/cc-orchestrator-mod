@@ -2,7 +2,7 @@
 
 ## For humans
 
-What changed: 2026-11-06 08:05 -06:00. A Dismiss button on inbox items (not deployed). The deployed `esa-profiles.json` is empty, so no local agent type loads; the fix waits for the 13:00 config and prompts session, and the Ask test with it. 07:35: The two owner todos are built (short project names, launch errors in `fleet_result`); the R2 bucket and its expiry rules exist. 07:20: item 10 built on your rulings (not deployed); items 8, 9 and 11 deployed by you. 2026-11-06 02:34 -06:00: items 8, 9 and 11 built, reviewed and committed; item 10 blocked on R2. 2026-11-05 23:30 -06:00: first version.
+What changed: 2026-11-06 20:27 -06:00. The empty `esa-profiles.json` (Owner todos) is fixed in config.example from the model role bench; copy commands there. 08:05: A Dismiss button on inbox items (not deployed). The deployed `esa-profiles.json` is empty, so no local agent type loads; the fix waits for the 13:00 config and prompts session, and the Ask test with it. 07:35: The two owner todos are built (short project names, launch errors in `fleet_result`); the R2 bucket and its expiry rules exist. 07:20: item 10 built on your rulings (not deployed); items 8, 9 and 11 deployed by you. 2026-11-06 02:34 -06:00: items 8, 9 and 11 built, reviewed and committed; item 10 blocked on R2. 2026-11-05 23:30 -06:00: first version.
 Human section checked: 2026-11-06 08:05 -06:00
 
 **Read this first**
@@ -118,17 +118,14 @@ If you deploy only the Worker, the inbox shows an error until fleetd is updated.
 ### Owner todos outside step 5
 
 - **Found 2026-11-06 08:00: `~fleet/.config/fleet/esa-profiles.json` is `{}`.** Every local type names a missing profile (`flash`, `implement`, `fix`), so `checkAgents` drops all 7 of them and only the Anthropic types load. O7.3 copied `.profiles` from the owner's ESA config, which now has only `implement` (Qwen3.8-27B) and `scaffold` (Flash-Next). This is for the 13:00 config and prompts session (owner). Only `implementer` has grey entries, and Anthropic types write only to their artifacts dir, so no task can raise an ask until it is fixed.
-  - Proposed fix (not applied; model ids from the owner's ESA config, not checked against the router's list). `implement` on Qwen3.8-27B means the Ask test swaps the GPU off Flash-Next; the owner may point it at Flash-Next for that test instead.
+  - **Fixed in config.example, 2026-11-06 20:27 -06:00** (owner's rulings on the model role bench; DESIGN §4 and §12). The profiles are the bench's 10 plus `qa`, all software types on Qwen3.8-27B; test-writer, reviewer, triage and qa-runner now name `test-write`, `review`, `triage` and `qa`, and `flash` is gone. `endpoints.json`: 27B `max_parallel` 2, `Qwen3.8-Flash-Next-Q4` and Gemma-4-31B at `max_parallel` 1. To apply, after `fleet deploy` of this commit:
     ```
-    sudo -u fleet tee ~fleet/.config/fleet/esa-profiles.json >/dev/null <<'EOF'
-    {
-      "flash": { "model": "Qwen3.8-Flash-Next", "kinds": ["code", "research"], "thinking": "medium", "description": "Tests, review, triage." },
-      "implement": { "model": "Qwen3.8-27B", "kinds": ["code"], "thinking": "medium", "sampling": { "temperature": 0.4 }, "description": "Implementing a card against its tests." },
-      "fix": { "model": "Qwen3.8-27B", "kinds": ["code"], "thinking": "medium", "sampling": { "temperature": 0.4, "top_p": 0.95 }, "description": "Fixing what review found." }
-    }
-    EOF
+    R=~fleet/.local/share/fleet/current/config.example; C=~fleet/.config/fleet
+    sudo -u fleet cp $R/esa-profiles.json $C/
+    for t in test-writer reviewer triage qa-runner; do sudo -u fleet cp $R/agents/$t.json $C/agents/; done
+    sudo -u fleet diff $R/endpoints.json $C/endpoints.json   # copy it over too if the only differences are the model entries
     ```
-    fleetd watches its config; restart it if `implementer` is still not found.
+    Then restart fleetd (`sudo systemctl --user -M fleet@ restart fleetd`): it reads `esa-profiles.json` and `endpoints.json` only at start (`RESTART_FILES`, `fleetd/src/daemon/wire.ts`).
 - `fleet project create` (offered 2026-11-06, not asked for): fleetd cannot create GitHub repos. Its fine-grained tokens have no Administration permission and agents never hold one, so this week repos are made through `fleet-rc` with the owner's `gh`. Building it needs a broader token, which is a DESIGN change.
 
 - `fleet project remove <key>` (owner, 2026-11-06 00:46, not urgent). It is the inverse of `fleet project add` (`project_add`, 2a): it refuses while the project has live pipelines, and decides what happens to fleet's clone and `projects/<key>/` (archive, not delete, by default).
