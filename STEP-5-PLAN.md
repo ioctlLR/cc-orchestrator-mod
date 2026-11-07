@@ -24,6 +24,7 @@ Human section checked: 2026-11-06 08:05 -06:00
 | 12 | `policy.json` settings for links and items | after the week | |
 | 13 | The second person end to end | after the week | |
 | 14 | Step 6: band, pane, `/fleet` commands | after the week | |
+| 15 | Secure storage for the fleet's secrets (signing keystores first, DESIGN §15 D-P10; then the tokens and keys now in files under `~/.config/fleet`) | after the week | owner todo, 2026-11-07 |
 
 ### Your testing checklist
 
