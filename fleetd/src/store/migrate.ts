@@ -8,15 +8,20 @@
 
 import type { DatabaseSync } from 'node:sqlite';
 
-import { SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10 } from './schema.sql.ts';
+import {
+  SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11,
+} from './schema.sql.ts';
 
 // SCHEMA_V7: 10a, tool_calls.rule. SCHEMA_V8: D-P8, drops issue_chats and attachments.kind/issue.
 // SCHEMA_V9: step 5 items 8–9, issue_seen and issues.nonce. SCHEMA_V10: attempts.error.
+// SCHEMA_V11: 4b, attachments.notices, pipelines.created_session, wakes.creator.
 /** The schema version this build of fleetd writes (PRAGMA user_version). */
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 /** The DDL that takes a database from version i to i + 1, by index. */
-const STEPS: readonly string[] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10];
+const STEPS: readonly string[] = [
+  SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11,
+];
 
 /** A store written by a newer fleetd (STEP-7-PLAN 7b): refused before anything is written, so a rollback is safe. */
 export class NewerSchemaError extends Error {

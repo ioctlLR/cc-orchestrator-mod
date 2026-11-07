@@ -5,18 +5,22 @@
 import { randomUUID } from 'node:crypto';
 
 import type { Store } from './store.ts';
-import { orNull, type Raw, row, rows } from './json.ts';
+import { fromBool, orNull, toBool, type Raw, row, rows } from './json.ts';
 import type { AccountName, ProjectKey } from '../domain.ts';
 
 export interface AttachmentRow {
   id: string; session_id: string; cwd: string; project: ProjectKey | null; account: AccountName;
   protocol: number; peer_uid: number; peer_pid: number;
   attached_at: number; last_poll_at: number; detached_at: number | null; expired_at: number | null;
+  /** 4b: the chat receives fleet notices (orchestrator mode on, or /fleet notify on), as it last reported. */
+  notices: boolean;
 }
 
 export interface NewAttachment {
   session_id: string; cwd: string; project: ProjectKey | null; account: AccountName;
   protocol: number; peer_uid: number; peer_pid: number;
+  /** Absent: on (an older mod's attach, which knew no switch). */
+  notices?: boolean;
 }
 
 function toAttachment(r: Raw): AttachmentRow {
@@ -33,6 +37,7 @@ function toAttachment(r: Raw): AttachmentRow {
     last_poll_at: r.last_poll_at as number,
     detached_at: orNull<number>(r.detached_at),
     expired_at: orNull<number>(r.expired_at),
+    notices: fromBool(r.notices),
   };
 }
 
@@ -49,13 +54,19 @@ export class AttachmentRepo {
     const at = this.store.clock.now();
     this.store.db.prepare(
       `INSERT INTO attachments (id, session_id, cwd, project, account, protocol, peer_uid,
-         peer_pid, attached_at, last_poll_at, detached_at, expired_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
+         peer_pid, attached_at, last_poll_at, detached_at, expired_at, notices)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
     ).run(
       id, a.session_id, a.cwd, a.project ?? null, a.account, a.protocol,
-      a.peer_uid, a.peer_pid, at, at,
+      a.peer_uid, a.peer_pid, at, at, toBool(a.notices ?? true),
     );
     return id;
+  }
+
+  /** 4b: the chat's notice state as it reports it; throws on an unknown attachment. */
+  setNotices(id: string, on: boolean): void {
+    const r = this.store.db.prepare('UPDATE attachments SET notices = ? WHERE id = ?').run(toBool(on), id);
+    if (Number(r.changes) === 0) throw new Error(`setNotices: unknown attachment ${id}`);
   }
 
   /** detached_at = now; throws on an unknown attachment and on one already detached. */

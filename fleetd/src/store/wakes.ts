@@ -6,18 +6,22 @@
 // project key). The floor is the one row of wake_floor, written by migration 3.
 
 import type { Store } from './store.ts';
-import { fromJson, orNull, type Raw, row, rows } from './json.ts';
+import { fromBool, fromJson, orNull, type Raw, row, rows } from './json.ts';
 import type { AccountName, ProjectKey, TaskId, TaskState } from '../domain.ts';
 
 /** One task_events row, resolved for the renderer. */
 export interface DigestChange {
   event: number; at: number; task: TaskId; root: TaskId; project: ProjectKey | null;
   node: string; to: TaskState; reason: string | null;
+  /** 4b: the session id of the chat that created the pipeline (pipelines.created_session), or null. Part of the key. */
+  creator: string | null;
 }
 
 export interface WakeRow {
   id: number; account: AccountName; project: ProjectKey | null;
   text: string; roots: TaskId[]; created_at: number; acked_at: number | null;
+  /** 4b: the key's creator (DigestChange.creator), or null. */
+  creator: string | null;
 }
 
 export type FfOutcome = 'ff' | 'dirty' | 'not-checked-out-moved' | 'diverged';
@@ -32,9 +36,16 @@ export interface FfRequestRow extends NewFfRequest {
   id: number; created_at: number; done_at: number | null; outcome: FfOutcome | null; done_head: string | null;
 }
 
-export interface LiveAttachment { id: string; project: ProjectKey | null; attached_at: number }
+export interface LiveAttachment { id: string; project: ProjectKey | null; attached_at: number; session_id: string; notices: boolean }
 
-const keyOf = (project: ProjectKey | null): string => project ?? '';
+/**
+ * A digest key's wake_cursors.project_key: the project ('' for none), then `@<session>` when a chat created the
+ * pipeline (4b). A project key holds no '@' ("<source>/<org>/<repo>"), so the two never collide.
+ */
+export const keyOf = (project: ProjectKey | null, creator: string | null = null): string =>
+  (project ?? '') + (creator === null ? '' : `@${creator}`);
+/** keyOf in SQL, over `r` (the root task) and `p` (its pipeline). */
+const KEY_SQL = "COALESCE(r.project, '') || COALESCE('@' || p.created_session, '')";
 
 function toWake(r: Raw): WakeRow {
   return {
@@ -45,6 +56,7 @@ function toWake(r: Raw): WakeRow {
     roots: fromJson<TaskId[]>(r.roots) ?? [],
     created_at: r.created_at as number,
     acked_at: orNull<number>(r.acked_at),
+    creator: orNull<string>(r.creator),
   };
 }
 
@@ -89,7 +101,7 @@ export class WakeRepo {
          UNION ALL
          SELECT 0 AS b FROM pipelines p JOIN tasks r ON r.id = p.root
           WHERE p.account = ? AND NOT EXISTS (
-            SELECT 1 FROM wake_cursors c WHERE c.account = p.account AND c.project_key = COALESCE(r.project, ''))
+            SELECT 1 FROM wake_cursors c WHERE c.account = p.account AND c.project_key = ${KEY_SQL})
        )`,
       account, account,
     );
@@ -103,12 +115,12 @@ export class WakeRepo {
   pendingChanges(account: AccountName): DigestChange[] {
     const floor = this.floor();
     return rows(this.store.db,
-      `SELECT e.id AS event, e.at, e.task, t.root, r.project, t.node, e.to_state, e.reason
+      `SELECT e.id AS event, e.at, e.task, t.root, r.project, t.node, e.to_state, e.reason, p.created_session
          FROM task_events e
          JOIN tasks t ON t.id = e.task
          JOIN pipelines p ON p.root = t.root
          JOIN tasks r ON r.id = p.root
-         LEFT JOIN wake_cursors c ON c.account = p.account AND c.project_key = COALESCE(r.project, '')
+         LEFT JOIN wake_cursors c ON c.account = p.account AND c.project_key = ${KEY_SQL}
         WHERE e.id > ? AND p.account = ? AND e.id > MAX(COALESCE(c.event, 0), ?)
         ORDER BY e.id`,
       this.lowerBound(account, floor), account, floor,
@@ -121,28 +133,29 @@ export class WakeRepo {
       node: (r.node as string | null) ?? '',
       to: r.to_state as TaskState,
       reason: orNull<string>(r.reason),
+      creator: orNull<string>(r.created_session),
     }));
   }
 
-  /** The cursor of (account, project); 0 when it has none. */
-  cursor(account: AccountName, project: ProjectKey | null): number {
-    const r = row(this.store.db, 'SELECT event FROM wake_cursors WHERE account = ? AND project_key = ?', account, keyOf(project));
+  /** The cursor of (account, project, creator); 0 when it has none. */
+  cursor(account: AccountName, project: ProjectKey | null, creator: string | null = null): number {
+    const r = row(this.store.db, 'SELECT event FROM wake_cursors WHERE account = ? AND project_key = ?', account, keyOf(project, creator));
     return r ? (r.event as number) : 0;
   }
 
-  /** Move the cursor of (account, project) to `event`; never back. */
-  advance(account: AccountName, project: ProjectKey | null, event: number): void {
+  /** Move the cursor of (account, project, creator) to `event`; never back. */
+  advance(account: AccountName, project: ProjectKey | null, event: number, creator: string | null = null): void {
     this.store.db.prepare(
       `INSERT INTO wake_cursors (account, project_key, event) VALUES (?, ?, ?)
        ON CONFLICT (account, project_key) DO UPDATE SET event = MAX(event, excluded.event)`,
-    ).run(account, keyOf(project), event);
+    ).run(account, keyOf(project, creator), event);
   }
 
   /** A new wake, created now and not acked; returns its id. */
-  addWake(w: { account: AccountName; project: ProjectKey | null; text: string; roots: TaskId[] }): number {
+  addWake(w: { account: AccountName; project: ProjectKey | null; text: string; roots: TaskId[]; creator?: string | null }): number {
     const r = this.store.db.prepare(
-      'INSERT INTO wakes (account, project, text, roots, created_at, acked_at) VALUES (?, ?, ?, ?, ?, NULL)',
-    ).run(w.account, w.project, w.text, JSON.stringify(w.roots), this.store.clock.now());
+      'INSERT INTO wakes (account, project, text, roots, created_at, acked_at, creator) VALUES (?, ?, ?, ?, ?, NULL, ?)',
+    ).run(w.account, w.project, w.text, JSON.stringify(w.roots), this.store.clock.now(), w.creator ?? null);
     return Number(r.lastInsertRowid);
   }
 
@@ -173,7 +186,7 @@ export class WakeRepo {
   /** The account's attachments neither detached nor expired, newest first. */
   liveAttachments(account: AccountName): LiveAttachment[] {
     return rows(this.store.db,
-      `SELECT id, project, attached_at FROM attachments
+      `SELECT id, project, attached_at, session_id, notices FROM attachments
         WHERE account = ? AND detached_at IS NULL AND expired_at IS NULL
         ORDER BY attached_at DESC, id DESC`,
       account,
@@ -181,6 +194,8 @@ export class WakeRepo {
       id: r.id as string,
       project: orNull<ProjectKey>(r.project),
       attached_at: r.attached_at as number,
+      session_id: r.session_id as string,
+      notices: fromBool(r.notices),
     }));
   }
 

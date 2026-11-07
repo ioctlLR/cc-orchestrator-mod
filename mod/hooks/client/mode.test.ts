@@ -565,3 +565,36 @@ describe('the mode needs no fleetd (N1)', () => {
     expect((await w.call({ tool: 'Bash', command: 'ls' })).deny).toContain(DELEGATED)
   })
 })
+
+// 4b (DESIGN §9 Fleet notices, Commands): `/fleet notify on|off` switches this chat's fleet notices whatever the mode;
+// it is never written to $.store and changes neither the mode nor the guard. The attach says whether the chat
+// receives notices: orchestrator mode on, or notify on.
+describe('/fleet notify (4b)', () => {
+  test('orchestrator mode on: the attach says notices; off: it does not', { options: CHAT }, async ($, on) => {
+    const w = world($, on, { store: { [KEY]: true } })
+    await w.start()
+    expect(w.fleetd.of('attach')[0]!.body?.notices).toBe(true)
+  })
+
+  test('notify on and off: no store write, the guard and the mode untouched, the answer says what changed', { options: CHAT }, async ($, on) => {
+    const w = world($, on)
+    await w.start()
+    expect(w.fleetd.of('attach')[0]!.body?.notices).toBe(false)
+    expect((await w.fleet('notify on')).text).toMatch(/notices/)
+    expect(w.state.last('notify')).toBe(true)
+    expect(w.state.last('mode')).toBe(false)
+    expect((await w.call({ tool: 'Bash', command: 'ls' })).deny).toBeUndefined()
+    expect((await w.fleet('notify off')).text).toMatch(/no longer/)
+    expect(w.state.last('notify')).toBe(false)
+    expect(w.writes).toEqual([])
+  })
+
+  test('/fleet with another argument names the notify subcommand in its usage and changes nothing', { options: CHAT }, async ($, on) => {
+    const w = world($, on)
+    await w.start()
+    expect((await w.fleet('bogus')).text).toMatch(/notify on/)
+    expect((await w.fleet('notify maybe')).text).toMatch(/notify on/)
+    expect(w.writes).toEqual([])
+    expect(w.state.last('notify')).toBeUndefined()
+  })
+})

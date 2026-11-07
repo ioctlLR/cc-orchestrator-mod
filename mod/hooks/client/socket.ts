@@ -16,6 +16,7 @@
 // sent (K11); a reload starts them over and $.state answers again.
 import type { EngineInterface, PluginState } from 'claude-code'
 import type { FleetOptions } from '../options.ts'
+import { receivesNotices } from './mode.ts'
 
 export const PROTOCOL = 2   // 2026-11-05 (D-P8): attach carries no `kind`; must match fleetd's src/socket/protocol.ts
 /** The shortest poll interval the mod keeps, whatever attach answers. */
@@ -138,6 +139,7 @@ async function attachBody($: EngineInterface, options: FleetOptions, sessionId: 
   }
   if (options.account !== '') body.account = options.account
   body.protocol = PROTOCOL
+  body.notices = receivesNotices()   // 4b: only such chats get digests (and the creating chat its own pipelines')
   return body
 }
 

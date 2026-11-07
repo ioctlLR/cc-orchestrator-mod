@@ -39,6 +39,17 @@ const SECTION: PromptComposeSection = {
 
 /** The mode for this session's project, as last read from or written to $.store. */
 let modeOn = false
+/**
+ * 4b (DESIGN §9 Fleet notices): `/fleet notify on`, for this chat only and never stored, so it lasts until
+ * `/fleet notify off` or the session ends; $.state fleet.notify keeps it across a hot reload of the mod.
+ */
+let notifyOn = false
+const NOTIFY = { plugin: 'fleet', key: 'notify' } as const
+
+/** Whether this chat receives fleet notices (digests, the compaction summary): orchestrator mode or /fleet notify on. */
+export function receivesNotices(): boolean {
+  return modeOn || notifyOn
+}
 /** This session's $.store key, once known. */
 let key: string | undefined
 
@@ -93,11 +104,30 @@ async function setMode($: EngineInterface, on: boolean): Promise<void> {
   } catch { /* the mirror is the band's; the mode stands */ }
 }
 
-/** `/fleet on|off`; other arguments change nothing (step 6 adds the other subcommands, G111). */
+const USAGE = 'Usage: /fleet on | /fleet off | /fleet notify on | /fleet notify off'
+
+/** `/fleet notify on|off` (4b): this chat's notices, whatever the mode; nothing is stored. */
+async function runNotify($: EngineInterface, arg: string): Promise<{ text: string }> {
+  if (arg !== 'on' && arg !== 'off') {
+    return { text: `fleet: notices are ${notifyOn ? 'on' : 'off'} for this chat. ${USAGE}` }
+  }
+  notifyOn = arg === 'on'
+  try { await $.state.set(NOTIFY, notifyOn) } catch { /* the switch stands for this module; a reload forgets it */ }
+  if (notifyOn) return { text: 'fleet: this chat now receives fleet notices (digests) until /fleet notify off or the session ends.' }
+  return {
+    text: modeOn
+      ? 'fleet: notify is off, but orchestrator mode is on here, so this chat still receives fleet notices (/fleet off to stop them).'
+      : 'fleet: this chat no longer receives fleet notices, except the digests of pipelines it assigned.',
+  }
+}
+
+/** `/fleet on|off` and `/fleet notify on|off`; other arguments change nothing (step 6 adds the other subcommands, G111). */
 async function runFleet($: EngineInterface, options: FleetOptions, args: string): Promise<{ text: string }> {
   const arg = args.trim()
+  const words = arg.split(/\s+/)
+  if (words[0] === 'notify') return runNotify($, words.slice(1).join(' '))
   if (arg !== 'on' && arg !== 'off') {
-    return { text: `fleet: orchestrator mode is ${modeOn ? 'on' : 'off'} here. Usage: /fleet on | /fleet off` }
+    return { text: `fleet: orchestrator mode is ${modeOn ? 'on' : 'off'} here. ${USAGE}` }
   }
   let k: string
   try {
@@ -158,10 +188,19 @@ export function registerMode(on: On, options: FleetOptions): void {
 export async function startMode($: EngineInterface, options: FleetOptions): Promise<void> {
   key = undefined
   modeOn = false
+  notifyOn = false
   try {
     // Step 6 extends this one registration with the other subcommands (G111).
-    await $.command.register({ name: 'fleet', description: 'Orchestrator mode for this project: /fleet on or /fleet off', argumentHint: 'on|off' })
+    await $.command.register({
+      name: 'fleet',
+      description: 'Orchestrator mode for this project (/fleet on|off), or fleet notices for this chat only (/fleet notify on|off)',
+      argumentHint: 'on|off|notify on|notify off',
+    })
   } catch { /* the guard and the stored mode do not depend on it */ }
+  try {
+    // A hot reload keeps the chat's switch ($.state lives for the session); a fresh session starts with it off.
+    notifyOn = (await $.state.get(NOTIFY)).value === true
+  } catch { /* off */ }
   let wasOn = false
   try {
     wasOn = (await $.state.get(MODE)).value === true

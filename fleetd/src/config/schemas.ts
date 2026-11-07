@@ -120,8 +120,16 @@ const EXECUTABLE_CONFIG_DEFAULT = [
 	'uv.toml', 'pnpm-workspace.yaml', '.esa/config.json', '.github/workflows/', '.husky/',
 ];
 
-export const PolicySchema = z.strictObject({
-	ask_issue_after_ms: posInt.prefault(60 * 60_000),
+/** 4b: keys a deployed policy.json may still hold, read as nothing (asks raise their issue at once since 4b). */
+const RETIRED_POLICY_KEYS = ['ask_issue_after_ms'];
+const dropRetired = (v: unknown): unknown => {
+	if (v === null || typeof v !== 'object' || Array.isArray(v)) return v;
+	const o: Record<string, unknown> = { ...(v as Record<string, unknown>) };
+	for (const k of RETIRED_POLICY_KEYS) delete o[k];
+	return o;
+};
+
+export const PolicySchema = z.preprocess(dropRetired, z.strictObject({
 	attachment_expiry_polls: posInt.prefault(3),
 	poll_interval_ms: posInt.prefault(5000),
 	stop_ignored_denies: posInt.prefault(3),
@@ -169,7 +177,7 @@ export const PolicySchema = z.strictObject({
 	anthropic_max_turns: posInt.prefault(100),   // G441
 	stop_turn_grace_ms: posInt.prefault(30_000),   // G444
 	handoff_deadline_ms: posInt.prefault(120_000),   // G444
-});
+}));
 
 // ---- loops (§4 Loop detection) ----
 

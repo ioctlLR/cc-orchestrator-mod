@@ -12,6 +12,8 @@ import { WakeQueue, type PollReply } from '../../wakes/queue.ts';
 export interface PollWakesReq {
   ack?: number[] | undefined;
   ff_done?: { id: number; outcome: FfOutcome; head?: string | undefined }[] | undefined;
+  /** 4b: the chat's notice state now; absent, unchanged. */
+  notices?: boolean | undefined;
 }
 
 const id = z.number().int().positive();
@@ -19,6 +21,7 @@ const id = z.number().int().positive();
 const pollWakesSchema = z.strictObject({
   ack: z.array(id).optional(),
   ff_done: z.array(z.strictObject({ id, outcome: z.enum(FF_OUTCOMES), head: z.string().optional() })).optional(),
+  notices: z.boolean().optional(),
 });
 
 export function pollWakesCall(deps: BuiltinDeps): BuiltinSpec<PollWakesReq, PollReply> {
@@ -31,6 +34,8 @@ export function pollWakesCall(deps: BuiltinDeps): BuiltinSpec<PollWakesReq, Poll
     handler: (req, ctx) => {
       const attachment = ctx.attachment!;
       deps.store.attachments.touch(attachment.id, deps.clock.now());
+      // 4b: a toggle counts from this poll; the queue routes from the store's rows, so the new state is read there.
+      if (req.notices !== undefined && req.notices !== attachment.notices) deps.store.attachments.setNotices(attachment.id, req.notices);
       queue ??= new WakeQueue(deps.store, deps.wakeRenderer);
       return queue.poll(attachment, req);
     },

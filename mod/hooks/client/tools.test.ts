@@ -594,6 +594,9 @@ describe('fleet_status (G107)', () => {
     expect(text).toMatch(/\b13\b/)
     expect(text).toMatch(/\b7\b/)
     expect(text).toMatch(/\b4\b/)
+    // 4b: asks are permission asks, approved in the web app; a chat model must not take them for questions.
+    expect(text).toMatch(/4 permission asks waiting for approval in the fleet web app/)
+    expect(text).not.toMatch(/question/)
   })
 })
 

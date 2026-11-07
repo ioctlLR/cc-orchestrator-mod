@@ -283,7 +283,7 @@ describe('410: one re-attach and one retry (K6)', () => {
     const r = await call(f.$, OPTS, 'status', { root: 3 })
     expect(r).toEqual({ ok: true, data: { running: 0 } })
     expect(f.fetched.map(x => pathOf(x.url))).toEqual(['/v1/status', '/v1/attach', '/v1/status'])
-    expect(f.fetched[1]!.body).toEqual({ session_id: t.sess, cwd: CWD, protocol: 2 })
+    expect(f.fetched[1]!.body).toEqual({ session_id: t.sess, cwd: CWD, protocol: 2, notices: false })
     expect(f.fetched[1]!.socketPath).toBe(SOCK)
     expect(f.fetched[2]!.body).toEqual({ root: 3, attachment: t.att(2) })
     expect(f.state.get('attachment')).toEqual({ id: t.att(2), sessionId: t.sess, project: 'proj', target: 'main', pollIntervalMs: 5000 })
@@ -293,7 +293,7 @@ describe('410: one re-attach and one retry (K6)', () => {
     const t = fresh()
     const f = fakeEngine([gone(), attachReply(t.att(2)), envelope({})], t.attached(), t.sess)
     await call(f.$, { ...OPTS, account: 'second' }, 'status', {})
-    expect(f.fetched[1]!.body).toEqual({ session_id: t.sess, cwd: CWD, account: 'second', protocol: 2 })
+    expect(f.fetched[1]!.body).toEqual({ session_id: t.sess, cwd: CWD, account: 'second', protocol: 2, notices: false })
   })
 
   test('with no attachment yet (the attach at start failed), a call attaches once and goes through', async () => {

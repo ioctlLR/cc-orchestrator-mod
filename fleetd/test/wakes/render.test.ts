@@ -45,7 +45,7 @@ import type { TaskState } from '../../src/domain.ts';
 
 let ev = 0;
 const change = (root: number, node: string, to: TaskState, reason: string | null = null): DigestChange =>
-  ({ event: ++ev, at: 1_700_000_000_000 + ev, task: root + ev, root, project: 'local/afward/scratch', node, to, reason });
+  ({ event: ++ev, at: 1_700_000_000_000 + ev, task: root + ev, root, project: 'local/afward/scratch', node, to, reason, creator: null });
 const bytes = (s: string) => Buffer.byteLength(s, 'utf8');
 const lines = (s: string) => s.split('\n').filter((l) => l.trim() !== '');
 

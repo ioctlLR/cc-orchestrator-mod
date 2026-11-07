@@ -19,6 +19,8 @@ export interface PipelineRow {
 export interface NewPipeline {
   root: TaskId; template: string; template_def: unknown; account: AccountName;
   parent_task?: TaskId; round_limits: Rounds; implicit_parent?: boolean;
+  /** 4b: the creating chat's session id; absent, a child pipeline takes its parent pipeline's. Read by WakeRepo only. */
+  created_session?: string;
 }
 
 function toPipeline(r: Raw): PipelineRow {
@@ -52,12 +54,13 @@ export class PipelineRepo {
     this.store.db.prepare(
       `INSERT INTO pipelines (root, template, template_def, account, parent_task, state, rounds,
          round_limits, last_gate_commit, implicit_parent, waiting_reapproval, stale_marked_at,
-         created_at, closed_at)
-       VALUES (?, ?, ?, ?, ?, 'open', ?, ?, NULL, ?, 0, NULL, ?, NULL)`,
+         created_at, closed_at, created_session)
+       VALUES (?, ?, ?, ?, ?, 'open', ?, ?, NULL, ?, 0, NULL, ?, NULL,
+         COALESCE(?, (SELECT pp.created_session FROM tasks t JOIN pipelines pp ON pp.root = t.root WHERE t.id = ?)))`,
     ).run(
       p.root, p.template, toJson(p.template_def), p.account, p.parent_task ?? null,
       toJson({ test: 0, review: 0, qa: 0 }), toJson(p.round_limits), toBool(p.implicit_parent),
-      this.store.clock.now(),
+      this.store.clock.now(), p.created_session ?? null, p.parent_task ?? null,
     );
   }
 

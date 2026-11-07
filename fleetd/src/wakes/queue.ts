@@ -3,10 +3,12 @@
 // test/wakes/queue.test.ts. Digests are keyed by (account, pipeline project); routing is computed
 // at each poll from the account's live attachments, so a wake follows its route (after /clear the
 // new attachment gets it). Fast-forward requests ride beside the wakes, not as wakes (G88).
+// 4b: only chats with notices on are routes, except that a pipeline a chat created digests under its own key
+// (account, project, creator) and goes to that chat first while it is live (N1–N4 in the test header).
 
 import type { Store } from '../store/store.ts';
 import type { AttachmentRow } from '../store/attachments.ts';
-import { WakeRepo, type DigestChange, type FfOutcome, type NewFfRequest, type WakeRow } from '../store/wakes.ts';
+import { keyOf, WakeRepo, type DigestChange, type FfOutcome, type NewFfRequest, type WakeRow } from '../store/wakes.ts';
 import type { AccountName, ProjectKey, TaskId } from '../domain.ts';
 import { renderDigest, type RenderedDigest } from './render.ts';
 import { routeDigest, routeFf } from './route.ts';
@@ -17,9 +19,18 @@ export interface FfDone { id: number; outcome: FfOutcome; head?: string | undefi
 export interface PollInput { ack?: readonly number[] | undefined; ff_done?: readonly FfDone[] | undefined }
 /** ff_requests is absent when there are none. */
 export interface PollReply { wakes: DigestWake[]; ff_requests?: FfRequest[] }
+/** A digest key: a project's, or (4b) a creating chat's pipelines in that project, `creator` its session id. */
+export interface DigestKey { account: AccountName; project: ProjectKey | null; creator?: string }
 /** 'wait' (3j): a Haiku text is being prepared; the key's changes stay pending this poll. */
-export type Renderer = (changes: readonly DigestChange[], key: { account: AccountName; project: ProjectKey | null })
-  => RenderedDigest | null | 'wait';
+export type Renderer = (changes: readonly DigestChange[], key: DigestKey) => RenderedDigest | null | 'wait';
+
+/**
+ * 4b (DESIGN §6 Who answers): the line every digest telling a needs-approval ends with, whoever wrote its text, so a
+ * chat's model never tries fleet_answer on a permission ask (it did on 2026-11-06). Until step 6 builds the terminal's
+ * approve path, the web app is the only place to approve.
+ */
+export const APPROVE_NOTE = 'A needs-approval waits for the person in the fleet web app\'s inbox (Approve or Deny there); '
+  + 'fleet_answer cannot answer it.';
 
 const toDigest = (w: WakeRow): DigestWake => ({ id: w.id, kind: 'digest', text: w.text, roots: w.roots });
 
@@ -42,32 +53,32 @@ export class WakeQueue {
       for (const d of input.ff_done ?? []) this.repo.finishFf(account, d.id, d.outcome, d.head ?? null);
 
       const live = this.repo.liveAttachments(account);
-      const held = new Map<ProjectKey | null, WakeRow[]>();
-      for (const w of this.repo.unacked(account)) {
-        const list = held.get(w.project);
-        if (list) list.push(w); else held.set(w.project, [w]);
-      }
-      const pending = new Map<ProjectKey | null, DigestChange[]>();
-      for (const c of this.repo.pendingChanges(account)) {
-        const list = pending.get(c.project);
-        if (list) list.push(c); else pending.set(c.project, [c]);
-      }
+      // Keyed by (project, creator) (4b): a creating chat's pipelines have a cursor and a held wake of their own.
+      const keys = new Map<string, { project: ProjectKey | null; creator: string | null; held?: WakeRow[]; changes?: DigestChange[] }>();
+      const entry = (project: ProjectKey | null, creator: string | null) => {
+        const k = keyOf(project, creator);
+        let e = keys.get(k);
+        if (!e) keys.set(k, e = { project, creator });
+        return e;
+      };
+      for (const w of this.repo.unacked(account)) (entry(w.project, w.creator).held ??= []).push(w);
+      for (const c of this.repo.pendingChanges(account)) (entry(c.project, c.creator).changes ??= []).push(c);
 
       const out: DigestWake[] = [];
-      for (const key of new Set([...held.keys(), ...pending.keys()])) {
-        if (routeDigest(live, key) !== here) continue;   // routed elsewhere, or waiting for a chat
-        const resend = held.get(key);
-        if (resend) { out.push(...resend.map(toDigest)); continue; }   // held until acked
-        const changes = pending.get(key)!;
-        const r = this.render(changes, { account, project: key });
+      for (const { project, creator, held, changes } of keys.values()) {
+        if (routeDigest(live, project, creator) !== here) continue;   // routed elsewhere, or waiting for a chat
+        if (held) { out.push(...held.map(toDigest)); continue; }   // held until acked
+        const r = this.render(changes!, { account, project, ...(creator !== null ? { creator } : {}) });
         if (r === 'wait') continue;
         if (r === null) {
-          this.repo.advance(account, key, changes[changes.length - 1]!.event);
+          this.repo.advance(account, project, changes!.at(-1)!.event, creator);
           continue;
         }
-        const id = this.repo.addWake({ account, project: key, text: r.text, roots: r.roots });
-        this.repo.advance(account, key, r.through);
-        out.push({ id, kind: 'digest', text: r.text, roots: r.roots });
+        const asks = changes!.some((c) => c.event <= r.through && c.to === 'needs-approval');
+        const text = asks ? `${r.text}\n${APPROVE_NOTE}` : r.text;
+        const id = this.repo.addWake({ account, project, text, roots: r.roots, creator });
+        this.repo.advance(account, project, r.through, creator);
+        out.push({ id, kind: 'digest', text, roots: r.roots });
       }
       out.sort((a, b) => a.id - b.id);
 

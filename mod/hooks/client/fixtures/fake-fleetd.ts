@@ -60,12 +60,13 @@ const isId = (v: unknown): v is number => typeof v === 'number' && Number.isSafe
 /**
  * A copy of poll_wakes' strict schema (fleetd/src/socket/handlers/wakes.ts pollWakesSchema), on
  * the body without its `attachment` envelope: `ack?` an array of positive integers; `ff_done?` an
- * array of strict `{ id: positive integer, outcome: one of FF_OUTCOMES, head?: string }`; no other
- * key. Returns null when the body passes, else a one-line reason (fleetd's wording is not copied).
+ * array of strict `{ id: positive integer, outcome: one of FF_OUTCOMES, head?: string }`; `notices?` a boolean (4b);
+ * no other key. Returns null when the body passes, else a one-line reason (fleetd's wording is not copied).
  * test/mod-lib/fake-fleetd-sync.test.ts checks it accepts and refuses what fleetd's does.
  */
 export function pollWakesBodyError(body: Record<string, unknown>): string | null {
-  for (const k of Object.keys(body)) if (k !== 'ack' && k !== 'ff_done') return `body: unrecognized key ${JSON.stringify(k)}`
+  for (const k of Object.keys(body)) if (k !== 'ack' && k !== 'ff_done' && k !== 'notices') return `body: unrecognized key ${JSON.stringify(k)}`
+  if (Object.hasOwn(body, 'notices') && typeof body.notices !== 'boolean') return 'notices: expected a boolean'   // 4b
   if (Object.hasOwn(body, 'ack')) {
     const ack = body.ack
     if (!Array.isArray(ack)) return 'ack: expected an array'

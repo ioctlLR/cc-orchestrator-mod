@@ -70,7 +70,6 @@ export interface LoopsConfig {
 }
 
 export interface PolicyConfig {
-	ask_issue_after_ms: number;
 	attachment_expiry_polls: number;
 	poll_interval_ms: number; /* G6 */
 	stop_ignored_denies: number;

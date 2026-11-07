@@ -193,7 +193,15 @@ describe('create_task (create-task.ts)', () => {
     assert.deepEqual(data, { root: FAKE_ROOT });
     assert.deepEqual(h.engine.assigned, [{
       account: 'owner', project: SCRATCH, template: 'linear', input: { brief: 'add a flag' }, created_by: 'owner',
+      created_session: h.store.attachments.get(a)!.session_id,
     }]);
+  });
+
+  it('4b: the assign carries the attachment\'s session id as created_session (the creating chat gets the digests)', async () => {
+    const h = await start();
+    const a = await h.attach({ cwd: join(h.work, 'scratch'), session_id: 'sess-creator' });
+    ok(await h.callAs(a, 'create_task', { template: 'linear', input: 'x' }));
+    assert.equal(h.engine.assigned[0]!.created_session, 'sess-creator');
   });
 
   it('a project given in the body wins over the chat\'s', async () => {
@@ -226,6 +234,7 @@ describe('create_task (create-task.ts)', () => {
     assert.deepEqual(data, { root: FAKE_ROOT });
     assert.deepEqual(h.engine.assigned, [{
       account: 'owner', project: SCRATCH, task: 'implementer', input: 'fix the typo', created_by: 'owner',
+      created_session: h.store.attachments.get(a)!.session_id,
     }]);
   });
 
@@ -241,6 +250,7 @@ describe('create_task (create-task.ts)', () => {
     assert.deepEqual(h.engine.assigned, [{
       account: 'owner', project: SCRATCH, template: 'linear', input: 'x', deps: [dep], priority: 5, judge: 'general',
       max_attempts: 3, rounds: { test: 1 }, active_ms: 600_000, created_by: 'owner',
+      created_session: h.store.attachments.get(a)!.session_id,
     }]);
   });
 

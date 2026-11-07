@@ -28,7 +28,7 @@ export function issuePusher(d: {
       const last = d.store.issues.events(id).at(-1);
       // An ask raised the push: its notification gets Approve/Deny buttons (DESIGN §9; a button grants once), but only
       // while exactly one ask is pending in the tree, so a button can never act on an ask the notice does not describe
-      // (asks are raised oldest first, after an age; the newest pending one may not be the raised one).
+      // (since 4b each ask raises its own event as it is made, but several may be pending in one tree).
       const asks = last?.kind === 'ask' ? pendingOf(d.store, d.config(), issue).filter((p) => p.kind === 'ask') : [];
       const ask = asks.length === 1 ? asks[0] : undefined;
       const sent = d.uplink.send({

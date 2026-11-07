@@ -31,6 +31,8 @@ declare module 'claude-code' {
       attachment: FleetAttachment
       /** Orchestrator mode for this session's project. */
       mode: boolean
+      /** 4b: `/fleet notify on` in this chat (never stored; kept here only across a hot reload). */
+      notify: boolean
       wakes: FleetWakes
       status: FleetStatus
     }

@@ -172,7 +172,7 @@ export const OWNER = 'owner';    // patient
 export const SECOND = 'second';  // urgent
 
 export const POLICY: PolicyConfig = {
-  ask_issue_after_ms: 3_600_000, attachment_expiry_polls: 3, poll_interval_ms: 5000, stop_ignored_denies: 3,
+  attachment_expiry_polls: 3, poll_interval_ms: 5000, stop_ignored_denies: 3,
   defaults: { max_attempts: 2, rounds: { test: 3, review: 3, qa: 2 }, active_ms: 2_700_000, priority: 0 },
   retention_days: 30, stale_days: 14, evidence_grace_days: 7, haiku: { input_tokens: 8000, digest_quiet_ms: 5000, digest_max_wait_ms: 60_000 }, citation_header_words: 40, max_cards: 20,
   swap_quantum_ms: 10 * MIN, yield_min_hold_ms: 120 * S,

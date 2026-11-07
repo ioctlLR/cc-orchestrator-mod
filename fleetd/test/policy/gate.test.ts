@@ -71,10 +71,11 @@
 //   row: the attempt is stopping for the gate (only fleet_handoff passes, evaluate's stop reason)
 //   and { kind: 'attempt-failed', task, failure: 'loop' } is emitted once. check's own denies do
 //   not count until the engine reports their results.
-// - sweep(now): each pending ask with now - raised_at >= policy.ask_issue_after_ms and no issue
-//   yet raises the issue { account: routed_to, kind: 'ask', root: the task's top-level pipeline root (the tests use top-level pipelines only) }
-//   (IssueRepo.raise upserts, so asks of one pipeline share an issue, one event each, §9) and
-//   marks the ask's issue_raised_at; never twice for one ask.
+// - Issues (4b, §6 Who answers): a held call's ask raises the issue { account: routed_to, kind: 'ask', root: the
+//   task's top-level pipeline root (the tests use top-level pipelines only) } in the transaction that creates the
+//   ask (IssueRepo.raise upserts, so asks of one pipeline share an issue, one event each, §9), and marks the ask's
+//   issue_raised_at; its push follows the commit (IssueRepo's onRaise). sweep(), run once at fleetd's start, does
+//   the same for a pending ask with no issue (one an older fleetd left); never twice for one ask.
 // - Rules (10a, DESIGN §6 Prose and guards; the ids are evaluate.test.ts's): check's deny is
 //   { allow: false, rule?: RuleId, reason }; every deny the gate returns has one, and an allow is as before (no rule).
 //   tool_calls.rule: an evaluator deny's rule; a held call's ask rule however it settles (verdict allow on approve,
@@ -106,7 +107,6 @@ import { createCitationValidator, type CitationValidator, type TreeView } from '
 import { PolicyGate, type AttemptRef } from '../../src/policy/gate.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const HOUR_MS = 60 * 60 * 1000;
 const t = policyTree();
 
 const implementer = agentType('implementer');                 // esa, writable, grey `Bash:npm publish`
@@ -582,61 +582,65 @@ describe('who answers (§3 Accounts, §6 Who answers)', () => {
   });
 });
 
-describe('aged asks raise an issue (§6 Who answers, §9)', () => {
-  it('an ask aged past ask_issue_after_ms raises one event on its pipeline\'s issue for routed_to, and never again', async () => {
+describe('an ask raises its issue at once (§6 Who answers, §9; 4b)', () => {
+  it('a held call raises one event on its pipeline\'s issue for routed_to as it parks, and never again', async () => {
     const a = seedAttempt(h, { account: 'owner' });
+    const at = h.clock.now();
     const held = await hold(a);
-    h.clock.advance(HOUR_MS - 1);
-    h.gate.sweep(h.clock.now());
-    assert.deepEqual(h.store.issues.open(), [], 'not yet aged');
-    assert.equal(h.store.asks.get(held.ask)!.issue_raised_at, null);
-
-    h.clock.advance(1);
-    h.gate.sweep(h.clock.now());
     const open = h.store.issues.open();
-    assert.equal(open.length, 1);
+    assert.equal(open.length, 1, 'raised with the ask, no age needed');
     assert.equal(open[0]!.account, 'owner');
     assert.equal(open[0]!.kind, 'ask');
     assert.equal(open[0]!.root, rootOf(a));
     assert.equal(h.store.issues.events(open[0]!.id).length, 1);
-    assert.equal(h.store.asks.get(held.ask)!.issue_raised_at, T0 + HOUR_MS);
+    assert.equal(h.store.asks.get(held.ask)!.issue_raised_at, at);
 
     h.clock.advance(DAY_MS);
-    h.gate.sweep(h.clock.now());
+    h.gate.sweep();
     assert.equal(h.store.issues.open().length, 1);
     assert.equal(h.store.issues.events(open[0]!.id).length, 1, 'not raised again');
     assert.equal(await settledState(held.p), 'pending', 'raising an issue does not settle the call');
   });
 
-  it('asks on two pipelines raise two issues; the second person\'s goes to the owner; answered asks raise none', async () => {
+  it('asks on two pipelines raise two issues; the second person\'s goes to the owner', async () => {
     const mine = seedAttempt(h, { account: 'owner' });
     const hers = seedAttempt(h, { account: 'second' });
-    const done = seedAttempt(h, { account: 'owner' });
     const h1 = await hold(mine);
     const h2 = await hold(hers);
-    const h3 = await hold(done);
-    h.gate.approve(h3.ask, 'once', 'owner');
-    await h3.p;
-    h.clock.advance(2 * HOUR_MS);
-    h.gate.sweep(h.clock.now());
     const open = h.store.issues.open();
     assert.deepEqual(open.map((i) => [i.account, i.root]).sort(), [['owner', rootOf(mine)], ['owner', rootOf(hers)]].sort());
     assert.deepEqual(h.store.issues.open('second'), []);
     assert.notEqual(h.store.asks.get(h1.ask)!.issue_raised_at, null);
     assert.notEqual(h.store.asks.get(h2.ask)!.issue_raised_at, null);
-    assert.equal(h.store.asks.get(h3.ask)!.issue_raised_at, null);
   });
 
-  it('two aged asks of one pipeline share its issue, one event each (§9: one issue per pipeline)', async () => {
+  it('two asks of one pipeline share its issue, one event each (§9: one issue per pipeline)', async () => {
     const a = seedAttempt(h);
     const b = seedAttempt(h, { root: rootOf(a) });
     await hold(a);
     await hold(b);
-    h.clock.advance(HOUR_MS);
-    h.gate.sweep(h.clock.now());
     const open = h.store.issues.open();
     assert.equal(open.length, 1);
     assert.equal(h.store.issues.events(open[0]!.id).length, 2);
+  });
+
+  it('sweep (once, at start) raises a pending ask an older fleetd left with no issue, once; an answered ask raises none', () => {
+    const a = seedAttempt(h, { account: 'owner' });
+    const b = seedAttempt(h, { account: 'owner' });
+    const ask = (ref: AttemptRef): number => h.store.asks.create({
+      task: ref.task, attempt: ref.attempt, tool: 'bash', input: { command: 'npm publish' }, input_key: 'k',
+      scope_key: 'npm publish', reason: 'grey', routed_to: 'owner',
+    });
+    const left = ask(a);
+    const answered = ask(b);
+    h.store.asks.answer(answered, { state: 'denied', by: 'owner', deny_reason: 'no' });
+    h.gate.sweep();
+    const open = h.store.issues.open();
+    assert.deepEqual(open.map((i) => i.root), [rootOf(a)]);
+    assert.equal(h.store.asks.get(left)!.issue_raised_at, h.clock.now());
+    assert.equal(h.store.asks.get(answered)!.issue_raised_at, null);
+    h.gate.sweep();
+    assert.equal(h.store.issues.events(open[0]!.id).length, 1, 'once');
   });
 });
 
@@ -861,13 +865,11 @@ describe('streak pruning and pipeline roots (review try 1)', () => {
     assert.deepEqual(h.engine.events, []);
   });
 
-  it('a nested pipeline\'s aged ask raises on the top-level pipeline\'s issue', async () => {
+  it('a nested pipeline\'s ask raises on the top-level pipeline\'s issue', async () => {
     const top = seedAttempt(h);
     const childRoot = seedPipeline(h.store, { account: 'owner', template: 'software-like', parent_task: top.task });
     const child = seedAttempt(h, { root: childRoot });
     await hold(child);
-    h.clock.advance(HOUR_MS);
-    h.gate.sweep(h.clock.now());
     assert.deepEqual(h.store.issues.open().map((i) => i.root), [rootOf(top)]);
   });
 
@@ -877,8 +879,6 @@ describe('streak pruning and pipeline roots (review try 1)', () => {
     const b = seedAttempt(h, { root: bRoot });
     h.store.db.prepare('UPDATE pipelines SET parent_task = ? WHERE root = ?').run(b.task, rootOf(a));
     await hold(b);
-    h.clock.advance(HOUR_MS);
-    h.gate.sweep(h.clock.now());
     assert.equal(h.store.issues.open().length, 1);
   });
 });

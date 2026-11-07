@@ -70,7 +70,7 @@ function variant(base: Json, mutate: (v: Json) => void): Json {
 const MIN = 60_000;
 
 // policy.json with nothing given (DESIGN §4 Escalation, §5, §12, §4a; G6, G30). Values the docs do not
-// give are G31's: ask_issue_after_ms 1 h, stop_ignored_denies 3, retention_days 30, stale_days 14,
+// give are G31's: stop_ignored_denies 3, retention_days 30, stale_days 14 (ask_issue_after_ms is retired, 4b),
 // evidence_grace_days 7 (10b; §4 Cleanup "Evidence"; read by nothing until the harness review),
 // parcel_caps 100 MiB / 50 MiB / 100 items, token_expiry_warn_days 30, min_release_age_days 7.
 const EXECUTABLE_CONFIG_DEFAULT = [
@@ -82,7 +82,6 @@ function ITEM4_POLICY_DEFAULTS() {
   return { anthropic_levers: { slow: 0.8, steer: 0.9, cap: 1.0 }, anthropic_max_turns: 100, stop_turn_grace_ms: 30_000, handoff_deadline_ms: 120_000 };
 }
 const POLICY_DEFAULTS: PolicyConfig = {
-  ask_issue_after_ms: 60 * MIN,
   attachment_expiry_polls: 3,
   poll_interval_ms: 5000,
   stop_ignored_denies: 3,
@@ -406,6 +405,14 @@ describe('policy (§12, §4 Escalation, §5, §4a, G6, G30)', () => {
     assert.deepEqual(Object.keys(given).sort(), Object.keys(POLICY_DEFAULTS).filter((k) => !later.includes(k)).sort());
     const haiku = { ...(given.haiku as object), digest_quiet_ms: 5000, digest_max_wait_ms: 60_000 };   // 3j's keys
     assert.deepEqual(accepts(PolicySchema, given), { ...given, ...filled, haiku });
+  });
+
+  it('4b: ask_issue_after_ms is retired: a policy.json that still has it loads, and the key is dropped', () => {
+    const p = accepts(PolicySchema, { ask_issue_after_ms: 3_600_000, poll_interval_ms: 4000 });
+    assert.equal('ask_issue_after_ms' in p, false);
+    assert.equal(p.poll_interval_ms, 4000);
+    assert.deepEqual(accepts(PolicySchema, { ask_issue_after_ms: 3_600_000 }), POLICY_DEFAULTS);
+    rejects(PolicySchema, { ask_issue_after_mss: 1 });   // still strict for any other key
   });
 
   it('executable_config is loaded as given, order kept, not merged with the default', () => {

@@ -38,7 +38,10 @@
 // own artifact dir, required on a scope change and checked when present on a clarification.
 //
 // The streak lives in memory per attempts row; whoever ends an attempt calls attemptEnded(attempt)
-// to drop it. The gate starts no timers (sweep is driven by the daemon) and never writes tasks.state.
+// to drop it. The gate starts no timers (the daemon runs sweep once at start) and never writes tasks.state.
+//
+// 4b (DESIGN §6 Who answers): an ask raises its issue in the transaction that creates it, so its Web Push goes out at
+// once; there is no ask age any more (policy.json's ask_issue_after_ms is retired).
 
 import { lstatSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
@@ -199,23 +202,30 @@ export class PolicyGate {
     else this.#release(askId, held, { allow: false, rule: held.rule, reason }, 'deny', write);
   }
 
-  /** Aged pending asks raise an event on their pipeline's issue for routed_to, once per ask (§6, §9). */
-  sweep(now: number): void {
+  /**
+   * Run once at fleetd's start (4b): a pending ask with no issue (one a fleetd before 4b left, which raised them only
+   * after an age) raises it now. Every ask since raises its issue as it is created (#hold).
+   */
+  sweep(): void {
     const { store } = this.#deps;
-    for (const ask of store.asks.agedWithoutIssue(now, this.#deps.config().policy.ask_issue_after_ms)) {
+    for (const ask of store.asks.withoutIssue()) {
       const task = store.tasks.get(ask.task);
       if (task === undefined) continue;
-      store.tx(() => {
-        store.issues.raise({
-          account: ask.routed_to ?? this.#routeOf(task),
-          kind: 'ask',
-          root: this.#topRoot(task),
-          title: `Approval waiting: ${ask.tool} ${ask.scope_key}`,
-          text: `ask ${ask.id} (${task.node}): ${ask.tool} ${ask.scope_key}${ask.reason !== null ? `: ${ask.reason}` : ''}`,
-        });
-        store.asks.markIssueRaised(ask.id, now);
-      });
+      store.tx(() => this.#raiseIssue(ask, task));
     }
+  }
+
+  /** The ask's event on its top-level pipeline's issue for routed_to (§6 Who answers, §9); its push follows the commit. */
+  #raiseIssue(ask: AskRow, task: TaskRow): void {
+    const { store } = this.#deps;
+    store.issues.raise({
+      account: ask.routed_to ?? this.#routeOf(task),
+      kind: 'ask',
+      root: this.#topRoot(task),
+      title: `Approval waiting: ${ask.tool} ${ask.scope_key}`,
+      text: `ask ${ask.id} (${task.node}): ${ask.tool} ${ask.scope_key}${ask.reason !== null ? `: ${ask.reason}` : ''}`,
+    });
+    store.asks.markIssueRaised(ask.id, this.#deps.clock.now());
   }
 
   // -------------------------------------------------------------------------------------
@@ -398,9 +408,16 @@ export class PolicyGate {
 
   #hold(ref: AttemptRef, call: ToolCall, callId: string | undefined, v: { rule: RuleId; reason: string; scopeKey: string; inputKey: string },
     signal: AbortSignal): Promise<CheckResult> {
-    const ask = this.#deps.store.asks.create({
-      task: ref.task, attempt: ref.attempt, tool: call.tool, input: call.input, input_key: v.inputKey,
-      scope_key: v.scopeKey, reason: v.reason, routed_to: this.#routeOf(this.#task(ref.task)),
+    // 4b: the ask and its issue in one transaction, so its push goes out at once (a failure denies, as before).
+    const { store } = this.#deps;
+    const task = this.#task(ref.task);
+    const ask = store.tx(() => {
+      const id = store.asks.create({
+        task: ref.task, attempt: ref.attempt, tool: call.tool, input: call.input, input_key: v.inputKey,
+        scope_key: v.scopeKey, reason: v.reason, routed_to: this.#routeOf(task),
+      });
+      this.#raiseIssue(store.asks.get(id)!, task);
+      return id;
     });
     let resolve!: (r: CheckResult) => void;
     const p = new Promise<CheckResult>((r) => { resolve = r; });

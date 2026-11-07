@@ -81,6 +81,8 @@ export interface AssignRequest {
   account: AccountName; project: ProjectKey | null; template?: string; task?: string /* agent type */;
   input: unknown; deps?: TaskId[]; priority?: number; judge?: 'project' | 'general'; max_attempts?: number;
   rounds?: Partial<Record<RoundName, number>>; active_ms?: number; created_by: string;
+  /** 4b: the session id of the chat that assigned it (create_task); it gets the pipeline's digests first while live. */
+  created_session?: string;
 }
 
 export interface EngineDeps {
@@ -167,7 +169,7 @@ export class TemplateEngine {
       const root = this.#createPipeline(tx, {
         def, account: req.account, project: req.project, parent: parentTask, implicit: false, defaults,
         limits: roundLimits(tx.cfg, def, req.rounds), judge: req.judge ?? null, created_by: req.created_by,
-        input: { value: req.input },
+        created_session: req.created_session, input: { value: req.input },
       });
       this.#steer(tx, this.#createNode(root, firstNode(def), req.deps ?? [], req.created_by));
       return root;
@@ -790,7 +792,7 @@ export class TemplateEngine {
   #createPipeline(tx: Tx, o: {
     def: TemplateDef; account: AccountName; project: ProjectKey | null; parent: TaskId | null; implicit: boolean;
     defaults: TaskDefaults; limits: Rounds; judge: 'project' | 'general' | null; created_by: string;
-    input?: { value: unknown; from?: TaskId };
+    input?: { value: unknown; from?: TaskId }; created_session?: string | undefined;
   }): TaskId {
     const root = this.#store.tasks.insert({
       template: o.def.name, node: '@root', fn: null, performer: null, seq: 0, parent: o.parent, project: o.project,
@@ -800,6 +802,7 @@ export class TemplateEngine {
     this.#store.pipelines.create({
       root, template: o.def.name, template_def: structuredClone(o.def), account: o.account,
       ...(o.parent !== null ? { parent_task: o.parent } : {}), round_limits: o.limits, implicit_parent: o.implicit,
+      ...(o.created_session !== undefined ? { created_session: o.created_session } : {}),
     });
     if (o.input) {
       const from = o.input.from;
@@ -850,6 +853,7 @@ export class TemplateEngine {
     const root = this.#createPipeline(tx, {
       def, account: req.account, project: req.project, parent: null, implicit: true, defaults,
       limits: roundLimits(tx.cfg, def, undefined), judge: req.judge ?? null, created_by: req.created_by,
+      created_session: req.created_session,
     });
     let prev: TaskId | undefined;
     for (const n of def.nodes) {

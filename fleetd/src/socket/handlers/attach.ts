@@ -42,6 +42,8 @@ const attachSchema = z.object({
     .refine((s) => !s.includes('\0'), 'cwd must not contain NUL'),
   account: z.string().min(1).max(256).optional(),
   protocol: z.number().int(),
+  /** 4b: the chat receives fleet notices (orchestrator mode on, or /fleet notify on); absent, on (an older mod). */
+  notices: z.boolean().optional(),
 });
 
 type AttachBody = z.infer<typeof attachSchema>;
@@ -90,6 +92,7 @@ export function attachCall(deps: BuiltinDeps): BuiltinSpec<AttachBody, AttachRes
       const attachment = deps.store.attachments.attach({
         session_id: req.session_id, cwd: req.cwd, project, account,
         protocol: req.protocol, peer_uid: ctx.peer.uid, peer_pid: ctx.peer.pid,
+        ...(req.notices !== undefined ? { notices: req.notices } : {}),
       });
       return { attachment, project, project_target, protocol: PROTOCOL, poll_interval_ms: cfg.policy.poll_interval_ms };
     },

@@ -18,6 +18,7 @@ import type { EngineInterface, On, PluginState } from 'claude-code'
 import type { FleetOptions } from '../options.ts'
 import { formatDigestTurn, type Wake } from '../lib/digest.ts'
 import { call } from './socket.ts'
+import { receivesNotices } from './mode.ts'
 
 /** What every main-conversation compaction is told to keep (DESIGN §7 "Chat compaction"). */
 export const COMPACT_INSTRUCTIONS =
@@ -59,10 +60,13 @@ async function writeWakes($: EngineInterface): Promise<void> {
   await $.state.set(WAKES, v)
 }
 
-/** The poll body's part: `{ ack }` with every delivered, unacked id, or {} when there is none. */
+/**
+ * The poll body's part: `notices` (4b: whether this chat receives fleet notices now, so a toggle counts from the next
+ * poll), and `{ ack }` with every delivered, unacked id when there is one.
+ */
 export function wakesBody(_$: EngineInterface): Record<string, unknown> {
   carried = [...submitted].sort((a, b) => a - b)
-  return carried.length > 0 ? { ack: carried } : {}
+  return carried.length > 0 ? { notices: receivesNotices(), ack: carried } : { notices: receivesNotices() }
 }
 
 /** The submit resolved or failed: a turn that entered is acked from the next poll on (G67). */
@@ -128,7 +132,7 @@ async function summarizeAfterCompaction($: EngineInterface, options: FleetOption
     // fleetd's status has no unseen count yet (G101, G116): 0 until it does.
     const status = { running: count(d.running), queued: count(d.queued), asks: count(d.asks_pending), unseen: count(d.unseen) }
     await $.state.set(STATUS, status)
-    const asks = status.asks === 1 ? '1 ask pending' : `${status.asks} asks pending`
+    const asks = `${status.asks === 1 ? '1 permission ask' : `${status.asks} permission asks`} pending (approved in the fleet web app's inbox, not with fleet_answer)`
     void $.prompt.submit({
       text: `fleetd: after the compaction, the fleet has ${status.running} running, ${status.queued} queued, ${asks}; `
         + 'fleet_status and fleet_unseen give the details.',
@@ -147,8 +151,9 @@ export function registerWakes(on: On, options: FleetOptions): void {
       ? `${e.instructions}\n\n${COMPACT_INSTRUCTIONS}`
       : COMPACT_INSTRUCTIONS
     const r = await next({ ...e, instructions })
-    // A precompute installs nothing; a skip compacted nothing.
-    if (e.trigger !== 'precompute' && r.messages !== undefined) {
+    // A precompute installs nothing; a skip compacted nothing. The summary is a fleet notice (4b): only for a chat that
+    // receives them (DESIGN §9), so an ordinary session gets no fleet turn and no ask count.
+    if (e.trigger !== 'precompute' && r.messages !== undefined && receivesNotices()) {
       void summarizeAfterCompaction($, options)
     }
     return r

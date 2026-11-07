@@ -56,12 +56,13 @@ const DESCRIPTIONS: Record<FleetTool, string> = {
     '`input` carries the goal and what done looks like (text or an object). `project` defaults to this chat\'s project; `deps`, `priority`, `judge`, `max_attempts`, `rounds` and `active_ms` are optional. ' +
     'Returns the root task id, which fleet_status, fleet_result, fleet_cancel and fleet_retry take.',
   fleet_status:
-    'Shows the fleet for this person\'s account: tasks running and queued, questions waiting for an answer, the counts by state and the local endpoint\'s health.',
+    'Shows the fleet for this person\'s account: tasks running and queued, permission asks waiting for approval (in the fleet web app), the counts by state and the local endpoint\'s health.',
   fleet_result:
     'Shows what a task produced: its state and outcome, its summary and handoff, its history, its latest tool calls and the artifacts it wrote. Takes the task id (a root id from fleet_assign, or a node\'s id from a digest); ' +
     'for a pipeline\'s root it also lists the nodes. `artifact`, optional, names one of the task\'s artifacts to read (its first 64 KiB).',
   fleet_answer:
-    'Answers a question the fleet asked this person (a worker\'s or a judge\'s, named by its question id in a digest or in fleet_unseen). Send the person\'s answer as they gave it.',
+    'Answers a question the fleet asked this person (a worker\'s or a judge\'s, named by its question id in a digest or in fleet_unseen). Send the person\'s answer as they gave it. ' +
+    'It never answers a permission ask (a task in needs-approval): the person approves or denies those in the fleet web app\'s inbox.',
   fleet_cancel:
     'Cancels a pipeline: takes its root task id. Call it only when the person asks to stop that work.',
   fleet_retry:
@@ -177,7 +178,8 @@ async function status($: EngineInterface, options: FleetOptions): Promise<Answer
   const head: string[] = []
   if (running !== undefined) head.push(`${running} running`)
   if (queued !== undefined) head.push(`${queued} queued`)
-  if (asks !== undefined) head.push(`${asks} ${asks === 1 ? 'question' : 'questions'} pending an answer (asks pending)`)
+  // 4b: these are permission asks, approved only by the person in the fleet web app (until step 6), never with fleet_answer.
+  if (asks !== undefined) head.push(`${asks} ${asks === 1 ? 'permission ask' : 'permission asks'} waiting for approval in the fleet web app's inbox (fleet_answer cannot answer them)`)
   const account = typeof d.account === 'string' ? ` for ${d.account}` : ''
   const lines = [head.length > 0 ? `Fleet status${account}: ${head.join(', ')}.` : `Fleet status${account}: fleetd's answer carried no counts.`]
 
