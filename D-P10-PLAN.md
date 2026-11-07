@@ -1,0 +1,87 @@
+# D-P10 plan: Android app projects
+
+## For humans
+
+What changed: 2026-11-06 23:30 -06:00. First version, after the offline-Gradle spike. Nothing is built yet: it waits on your rulings below.
+Human section checked: 2026-11-06 23:30 -06:00
+
+**Read this first**
+
+- **The spike passed.** RoadToHighcrest's debug APK built offline, inside bwrap with no network, from read-only caches. It took 13 s and was signed with a keystore bound read-only (the fingerprints match).
+- **Three surprises shape the plan.** The Gradle wrapper (`./gradlew`) can't run from a read-only distribution, so fleet runs the unpacked Gradle directly. AGP ignores `HOME` when looking for the debug keystore and needs `ANDROID_USER_HOME`. Everything Gradle needs is set through environment variables, and ESA jobs can't take per-job environment variables today.
+- **One security change compared with npm and the rest.** For those, the online fetch never runs the project's own code. Gradle can't fetch without running the project's build scripts, so the fetch runs repo code, with network limited to the package hosts. Ruling R1.
+- **Five rulings needed (R1–R5 below).** I've given a default for each.
+
+### What gets built
+
+1. **A Gradle bootstrap.** Outside the sandbox, with network limited to Google's Maven, Maven Central and the Gradle plugin portal, it fetches the Gradle version the project's wrapper names, unpacks it, and warms a dependency cache. Builds then run offline against both, read-only.
+2. **The build environment.** Builds get the SDK in `/opt/android-sdk`, Java 21, a fleet debug keystore, and a writable scratch Gradle home for each job. This applies both to `land`'s build (run by fleetd) and to local workers (run by ESA).
+3. **The keystore.** fleet generates one debug keystore once and binds it read-only into every Android build.
+4. **The APK out.** After a green build, `land` copies the files `merge.json` names into the task's artifacts. `fleet_download_link` can then hand them to your phone, and the Worker serves `.apk` with Android's MIME type.
+5. **Later:** an emulator test runner.
+
+### Your rulings
+
+| # | Question | Default |
+|---|---|---|
+| R1 | The Gradle fetch runs the project's build scripts with network limited to the package hosts. Accept, or ask you each time a build script changes? | Accept for your own projects; ask when a `*.gradle*` file or `gradle/libs.versions.toml` changes in a fleet branch |
+| R2 | Local workers (qa-runner) need environment variables for Gradle. Extend ESA with a per-job `env` (small, in `../external-subagents`), or run Gradle only in `land`? | Extend ESA. QA's `lintDebug` and `testDebugUnitTest` need it |
+| R3 | Keystore: one for the whole fleet, or one per project? | One for the whole fleet (the Android norm). Your two apps have different package IDs, so a shared key costs nothing |
+| R4 | Rounds lands by PR (GitHub remote, no CI), so no local build makes its APK. Let `land` also run `build` for PR projects when `merge.json` has one? | Yes: `land` runs `build` before pushing, and the APK becomes an artifact |
+| R5 | The dependency report for Gradle: coordinates added or changed only, without the publish dates and build-script checks npm gets? | Yes for v1 |
+
+<!-- agents: read the whole file. Humans can stop here. -->
+
+## Agent detail
+
+### Spike, 2026-11-06 23:05–23:20 -06:00 (scratchpad, owner's user, RoadToHighcrest clean clone after `npm ci`, build, `cap sync`)
+
+- Warm run, online: `GRADLE_USER_HOME=<warm> ./gradlew --no-daemon clean assembleDebug` → `caches/modules-2` 228 MB, `wrapper/dists` 489 MB (`gradle-8.14.3-all`).
+- RO dependency cache: a copy of `modules-2` with `*.lock` and `gc.properties` removed, `chmod -R a-w` (Gradle's documented preparation), given as `GRADLE_RO_DEP_CACHE` (the dir that *contains* `modules-2`).
+- 3a: `./gradlew --offline` with a fresh `GRADLE_USER_HOME` → the wrapper tries to download its distribution (`org.gradle.wrapper.Install.forceFetch`) and fails.
+- 3b: the wrapper with `wrapper/` bound read-only → `FileNotFoundException …/gradle-8.14.3-all.zip.lck (Read-only file system)`. The wrapper needs its dists dir writable.
+- 3c–3e: run `<dist>/gradle-8.14.3/bin/gradle --no-daemon --offline` directly, dist read-only, in `bwrap --unshare-net` with `--clearenv`-like env (PATH, HOME, ANDROID_HOME, JAVA_HOME, GRADLE_USER_HOME fresh, GRADLE_RO_DEP_CACHE) → dependencies resolve; fails at `:app:validateSigningDebug`, "Unable to create debug keystore in /home/afward/.android". AGP uses `user.home` (passwd), not `$HOME`. With `ANDROID_USER_HOME=<dir>` holding `debug.keystore` bound read-only → `clean assembleDebug` exit 0 in 13 s; `apksigner verify --print-certs` SHA-256 = the keystore's.
+- Gotcha met: one non-clean run "passed" without `ANDROID_USER_HOME` because signing was up to date in the project's build dir; always test with `clean`.
+- The per-job `GRADLE_USER_HOME` grew to ~290 MB (transforms, build-output caches): per-job scratch, on the job dir or a tmpfs, discarded after. It is rebuilt each job; the cost was within the 13 s above.
+- Not yet run: Rounds offline (AGP 9.3, Gradle 9.6.1 `-bin`, NDK + CMake for `libcknat.so`); as the `fleet` user; the bootstrap's egress proxy instead of an open network for the warm step.
+
+### Sources read for this plan
+
+- ESA job env is fixed (`../external-subagents/src/job.ts:973`: ESA_*, PI_* only; sandbox `--clearenv` in `src/sandbox.ts:204`); `DelegateSpec` has no env field (`src/types.ts`). R2's extension: `DelegateSpec.env?: Record<string,string>`, merged after ESA's own keys, which it must not override (refuse `ESA_*`, `PI_*`, `PATH`).
+- `land` (`fleetd/src/runners/land.ts`): `build` from `merge.json` through `/bin/sh` in the spec worktree on 6a's script line (no network), only when `land: 'build'`; writes `build-ref` and `qa-runs[]` artifacts. `MergeSchema` (`fleetd/src/config/schemas.ts:199`): `ecosystems`, `land: 'pr'|'build'`, `build` (required for `build`). R4 makes `build` optional for `pr` and runs it before the push; a red build stops the push.
+- `fleet_download_link` (`fleetd/src/uplink/files.ts`): `{ task, artifact }` read through `readArtifactBytes`, so an APK must be a named artifact of a task the asker may read. New `merge.json` field `outputs: string[]` (repo-relative globs); `land` copies matches after a green build as artifacts named by basename, capped at `FILE_MAX_BYTES` (Rounds' debug APK is 52 MB).
+- Worker download headers: `worker/src/files.ts:91`, `application/octet-stream` for everything → `.apk` gets `application/vnd.android.package-archive`.
+- Bootstrap contract: `fleetd/src/runners/bootstrap/eco.ts` (`Ecosystem`, `Step`, `CacheLayout`, `EcoName`); orchestration `index.ts` (toolchain check → per ecosystem resolve/fetch on the net line, policy, build on the script line). Drivers are pure and return argv and env.
+
+### The Gradle ecosystem (`gradle.ts`)
+
+- `allow`: `dl.google.com:443`, `maven.google.com:443`, `repo.maven.apache.org:443`, `repo1.maven.org:443`, `plugins.gradle.org:443`, `plugins-artifacts.gradle.org:443`, `services.gradle.org:443`, `downloads.gradle.org:443`, `github.com:443` and `objects.githubusercontent.com:443` only if a distribution redirects there (check in the build's first test against the real proxy). A repo-declared `maven { url }` outside these is a finding of kind `index` (refused), read from `settings.gradle*`/`build.gradle*` by a text scan. shortcut: a text scan misses repositories added from a plugin or an init script; upgrade if a project needs one.
+- Distribution: fleetd downloads `distributionUrl` from `gradle/wrapper/gradle-wrapper.properties` itself (a `Download`; check `distributionSha256Sum` when the file has it, and ask when it doesn't, since neither project sets one) and unpacks it to `<paths.pkg>/gradle-dists/<name>/`, shared across projects, read-only to builds. `-all` and `-bin` both work; the build uses `<dist>/bin/gradle`.
+- resolve+fetch: one online step, `<dist>/bin/gradle --no-daemon -g <cache>/home <tasks>`, cwd the Gradle root (`android/` for Capacitor, the repo root for Rounds; from `merge.json`, see below). It runs the project's build scripts (R1). Tasks: `merge.json`'s `build` tasks with `--dry-run` do not resolve everything; use the real tasks (`assembleDebug`) once, so AGP's own downloads (aapt2 from Google Maven) land in the cache. Afterwards, copy `home/caches/modules-2` to `<cache>/ro/modules-2` with the documented cleanup.
+- Policy findings: R5. `index` from the scan; nothing else in v1. The dependency report lists `group:name:version` added or removed between the last and this `modules-2` (directory listing of `files-2.1/<group>/<name>/<version>`).
+- `build` steps: none in the bootstrap itself; the project's build is `land`'s and QA's.
+- Toolchains: `java` 21 at `/usr/lib/jvm/java-21-openjdk-amd64` and `/opt/android-sdk` are fleet tools (`Tools.java`, `Tools.androidSdk`); `toolchain.ts` refuses when absent. Java 25 is the default `java` and Gradle 8.14 cannot run on it.
+- `merge.json` additions: `gradle: { root: "android" }` (the dir with `settings.gradle*`; default the repo root), `outputs: [...]`.
+
+### The build environment (one function, used by land, the script runner and ESA jobs)
+
+`gradleEnv(project)` → `{ JAVA_HOME, ANDROID_HOME: /opt/android-sdk, ANDROID_USER_HOME: <job>/android-user, GRADLE_USER_HOME: <job>/gradle-home, GRADLE_RO_DEP_CACHE: <cache>/ro, GRADLE_OPTS: -Dorg.gradle.daemon=false }`, plus PATH with `<dist>/bin` first so `gradle` is the fleet's. Binds: the dist and `<cache>/ro` read-only, `/opt/android-sdk` read-only, the keystore read-only at `<job>/android-user/debug.keystore`. The QA command the fact sheet cites is then `gradle --offline …` in the Gradle root, not `./gradlew` (fact-gatherer's prompt needs one line on this for Gradle projects: "cite the wrapper's task list, and run it as `gradle --offline`"; decide wording with the prompt rules from 88ac57d).
+
+### Keystore
+
+`fleet keystore init` (or at fleetd start when absent): `keytool -genkeypair` with the standard debug parameters (alias `androiddebugkey`, store and key password `android`, RSA 2048, 10000 days, `CN=Android Debug,O=Android,C=US`) into `~fleet/.config/fleet/android/debug.keystore`, mode 0600, read by fleetd and bound read-only. Losing it means reinstalling the fleet-built apps, so it goes in the backup list; STEP-5-PLAN item 15 (secure storage) supersedes the file later. R3 per-project: same, under `projects/<key>/debug.keystore`.
+
+### Order and tests
+
+1. ESA `env` (R2) in `../external-subagents`, with its tests; bump the vendored copy.
+2. `gradle.ts` driver + toolchain entries, pinned by `test/runners/bootstrap/gradle.test.ts` (pure: argv, env, allow, findings from fixture repos for both project shapes).
+3. `gradleEnv` + binds in the script runner and `buildDelegate` (`delegate-spec.ts`), tests beside theirs.
+4. Keystore init, `merge.json` `gradle` and `outputs`, `land` running `build` for `pr` (R4) and copying outputs; tests in `land.test.ts`.
+5. Worker MIME; `files.test.ts`.
+6. Live: a gated integration test running the real bootstrap and `land` on a RoadToHighcrest-shaped fixture as the owner's user; then the real projects as `fleet`, after deploy.
+
+### Rejected
+
+- Writable wrapper dists per job (a copy of the 489 MB dist each job): slow, and the wrapper would still try to download if the copy was wrong. Running `bin/gradle` directly is simpler and pins the same version.
+- Building the APK in qa-runner and handing it over: a local worker's artifact route is its handoff; a 52 MB binary does not belong there, and `land` already owns "the build".
+- Gradle's own offline mirror plugins: extra project config in the owner's repos.
