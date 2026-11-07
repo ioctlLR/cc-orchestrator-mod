@@ -149,10 +149,14 @@ describe('the stack templates: DESIGN §4 node lists', () => {
     assert.equal(node(spec, 'merge')!.by, 'script:merge');
   });
 
-  it('qa: the CI wait (land already made the build), the QA run, then triage out the kept defects', () => {
-    assert.deepEqual(qa.nodes.map((n) => n.id), ['ci', 'qa', 'triage']);
+  it('qa: the CI wait (land already made the build), the QA commands as facts, the QA run, then triage out the kept defects', () => {
+    assert.deepEqual(qa.nodes.map((n) => n.id), ['ci', 'facts', 'qa', 'triage']);
     assert.equal(node(qa, 'ci')!.by, 'external:ci');
+    // The QA runner runs the commands the fact sheet cites (owner, 2026-11-06): qa-run carries only kind and head.
+    assert.equal(node(qa, 'facts')!.by, 'fact-gatherer');
+    assert.deepEqual(node(qa, 'facts')!.out, ['fact-sheet']);
     assert.equal(node(qa, 'qa')!.by, 'qa-runner');
+    assert.deepEqual(node(qa, 'qa')!.in, ['qa-run', 'fact-sheet']);
     assert.deepEqual(node(qa, 'qa')!.out, ['raw-defects']);
     assert.equal(node(qa, 'triage')!.by, 'triage');
     assert.ok(node(qa, 'triage')!.in!.includes('raw-defects'));

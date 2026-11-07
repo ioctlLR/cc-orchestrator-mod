@@ -36,7 +36,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';
 import type { ResultTool } from 'external-subagents/core';
-import { RESULT_TOOLS, resultTools } from '../../src/esa/result-tools.ts';
+import { CAPS, RESULT_TOOLS, resultTools } from '../../src/esa/result-tools.ts';
 
 function tool(tools: ResultTool[], name: string): ResultTool {
   const t = tools.find((x) => x.name === name);
@@ -135,4 +135,20 @@ test('every object refuses unknown keys and empty text (a typo must not drop a f
   assert.ok(!accepts(e, { reason: '', citations: [GROUP] }), 'empty reason');
   assert.ok(!accepts(h, { ...HANDOFF, citations: [{ header: '', citations: [] }] }), 'empty header');
   assert.ok(!accepts(h, withCitation({ path: '' })), 'empty path');
+});
+
+test('prose fields are capped, so pi refuses an over-long call back to the worker (model role bench: word limits ignored)', () => {
+  const h = tool(RESULT_TOOLS, 'fleet_handoff');
+  const e = tool(RESULT_TOOLS, 'fleet_escalate');
+  const x = (n: number) => 'x'.repeat(n);
+  assert.ok(accepts(h, { ...HANDOFF, summary: x(CAPS.summary) }), 'summary at the cap');
+  assert.ok(!accepts(h, { ...HANDOFF, summary: x(CAPS.summary + 1) }), 'summary over the cap');
+  assert.ok(accepts(h, { ...HANDOFF, next_steps: x(CAPS.next_steps) }));
+  assert.ok(!accepts(h, { ...HANDOFF, next_steps: x(CAPS.next_steps + 1) }));
+  assert.ok(accepts(h, withCitation({ path: 'a', note: x(CAPS.note) })));
+  assert.ok(!accepts(h, withCitation({ path: 'a', note: x(CAPS.note + 1) })));
+  assert.ok(accepts(e, { reason: x(CAPS.reason), citations: [GROUP] }));
+  assert.ok(!accepts(e, { reason: x(CAPS.reason + 1), citations: [GROUP] }));
+  assert.ok(!accepts(tool(resultTools({ review: true }), 'fleet_handoff'), { ...HANDOFF, review: 'accept', summary: x(CAPS.summary + 1) }));
+  for (const t of RESULT_TOOLS) assert.match(t.description!, /refused/, `${t.name} tells the worker a long call is refused`);
 });

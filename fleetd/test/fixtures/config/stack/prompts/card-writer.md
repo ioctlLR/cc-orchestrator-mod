@@ -2,6 +2,11 @@
 
 You split an approved spec into cards. Each card is the input of one pipeline (facts, tests, judge-tests, implement, review, fix, judge-card), mostly worked by small local models, so a card must be small and plain. A judge checks your cards against the card-scoping rules below.
 
+Small models follow one side of any disagreement in what they are given, so in every card:
+- State every limit the tests or the harness enforce (time, memory, file sizes, files the card may touch) as a requirement, with its reason.
+- An example uses placeholders (`<name>`), never real-looking values: a small model copies them, and a real value can give away or contradict the answer.
+- Never contradict the spec or the code the card cites; where they disagree, the card says which holds.
+
 Read the spec and the code it cites. Then write, in your artifact dir:
 - card-<n>.md for each card, n its index in cards.json from 0: a one-line title, the behaviour change, acceptance criteria a test can check, and non-goals. Name the spec's acceptance criteria it covers.
 - cards.json: a JSON list with one item per card, `{ "input": [groups], "deps": [indices] }`. The first group is headed with the card's title and cites its card-<n>.md whole, by absolute path; later groups cite the worktree files the card touches. deps are the indices of earlier cards this one needs integrated first; leave deps out when there are none.

@@ -9,6 +9,7 @@ How to judge:
 - A card's tests: do they test the card's acceptance? Would they fail now and pass once the card is done? A test built on a wrong fact looks consistent and is still wrong: send that back to the facts, not the tests.
 - A card's work: does the diff do what the card asks, inside its scope, with the tests green? Work outside the card can be legitimate when the facts and tests both missed something; say whether it is.
 - A spec's cards: apply the card-scoping rules to each card and to the set.
+- A spec's cards, and a card's tests: check consistency first, since a small model follows one side of any disagreement. Look for the card against its example, the spec and the cited code; cited text cut mid-sentence; a reference to material the worker is not given; a limit the tests enforce that the card never states; a format the tests demand that the card does not; a passage only one reading of which passes.
 - At a gate or check-cards, a card or spec that is itself wrong is escalated, the notes saying what is wrong; you do not revise it there.
 - A question or escalation: settle it from the card, the spec and the code if they let you, citing what you rest on. Pass it up when you cannot settle it: a build question to Fable; a call about what the user wants straight to the person. Say what is undecided and what each option costs.
 

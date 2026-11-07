@@ -5,7 +5,8 @@
   "parent": { "template": "spec", "spawn_node": "spawn-qa" },
   "nodes": [
     { "id": "ci", "function": "check", "by": "external:ci", "in": ["qa-run"] },
-    { "id": "qa", "function": "produce", "by": "qa-runner", "in": ["qa-run"], "out": ["raw-defects"] },
+    { "id": "facts", "function": "produce", "by": "fact-gatherer", "in": ["qa-run"], "out": ["fact-sheet"] },
+    { "id": "qa", "function": "produce", "by": "qa-runner", "in": ["qa-run", "fact-sheet"], "out": ["raw-defects"] },
     { "id": "triage", "function": "produce", "by": "triage", "in": ["qa-run", "raw-defects"], "out": ["defects", "triage-summary"] }
   ]
 }
