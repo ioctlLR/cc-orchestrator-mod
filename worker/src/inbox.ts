@@ -31,15 +31,20 @@ export function failText(r: Extract<Reply, { ok: false }>): string {
   return `${r.error.message} (${r.error.code})`;
 }
 
-export function inboxBody(email: string, items: unknown[]): string {
-  const rows = items.filter(isPlainObject).map((i) => {
+/** Resolved items (fleetd lists them for INBOX_RESOLVED_DAYS) show only with `?resolved=1` (owner, 2026-11-08). */
+export function inboxBody(email: string, items: unknown[], showResolved = false): string {
+  const all = items.filter(isPlainObject);
+  const shown = showResolved ? all : all.filter((i) => i.state !== 'resolved');
+  const hidden = all.length - shown.length;
+  const rows = shown.map((i) => {
     const pend = typeof i.pending === 'number' && i.pending > 0 ? `<span class="badge">${i.pending} waiting on you</span>` : '';
     const res = i.state === 'resolved' ? '<span class="badge">resolved</span>' : '';
     return `<li><a class="${i.unseen ? 'new' : ''}" href="/app/item/${Number(i.id)}">${s(i.title)}</a>${pend}${res}
 <div class="mute">${when(i.updated_at)} · ${s(i.last)}</div></li>`;
   });
   return `<h1>Fleet</h1><p class="mute">Signed in as ${esc(email)}. <a href="/app/notifications">Notifications</a></p>
-${rows.length ? `<ul class="items">${rows.join('')}</ul>` : '<p>Nothing here yet.</p>'}`;
+${rows.length ? `<ul class="items">${rows.join('')}</ul>` : '<p>Nothing here yet.</p>'}
+${hidden ? `<p class="mute"><a href="/app?resolved=1">Show resolved (${hidden})</a></p>` : showResolved ? '<p class="mute"><a href="/app">Hide resolved</a></p>' : ''}`;
 }
 
 /**

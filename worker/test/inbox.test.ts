@@ -5,7 +5,7 @@ import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { seal } from '../src/app.ts';
 import type { Env } from '../src/env.ts';
-import { chatUrl, itemBody, parseAct } from '../src/inbox.ts';
+import { chatUrl, inboxBody, itemBody, parseAct } from '../src/inbox.ts';
 
 const env = testEnv as unknown as Env;
 const worker = (exports as unknown as { default: Fetcher }).default;
@@ -29,6 +29,18 @@ async function fleetd(answer: (call: string, body: Record<string, unknown>) => o
 const get = async (path: string) => worker.fetch(`https://fleet.test${path}`, { headers: { Cookie: await session() }, redirect: 'manual' });
 
 describe('the inbox pages', () => {
+  it('hides resolved items behind a link unless asked', () => {
+    const items = [{ id: 1, title: 'open one', state: 'open' }, { id: 2, title: 'done one', state: 'resolved' }];
+    const def = inboxBody('a@b', items);
+    expect(def).toContain('open one');
+    expect(def).not.toContain('done one');
+    expect(def).toContain('href="/app?resolved=1">Show resolved (1)');
+    const all = inboxBody('a@b', items, true);
+    expect(all).toContain('done one');
+    expect(all).toContain('Hide resolved');
+    expect(inboxBody('a@b', [items[0]])).not.toContain('resolved');
+  });
+
   it('lists items on the web channel, escaped, and says so when the fleet is offline', async () => {
     const offline = await (await get('/app')).text();
     expect(offline).toContain('The fleet is offline');

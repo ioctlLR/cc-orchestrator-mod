@@ -105,7 +105,7 @@ export async function appFetch(req: Request, env: Env): Promise<Response | null>
   if (path === '/app') {
     const r = await webCall(env, who.google_sub, 'issues', {});
     const items = r.ok && typeof r.data === 'object' && r.data !== null ? (r.data as { items?: unknown }).items : undefined;
-    return shell('Fleet inbox', r.ok ? inboxBody(who.email, Array.isArray(items) ? items : [])
+    return shell('Fleet inbox', r.ok ? inboxBody(who.email, Array.isArray(items) ? items : [], url.searchParams.get('resolved') === '1')
       : `<h1>Fleet</h1><p class="err">${esc(failText(r))}</p><p><a href="/app/notifications">Notifications</a></p>`);
   }
   // Opening marks the item seen and mints its link nonce. shortcut: a GET, so a cross-site top-level link can mark an
