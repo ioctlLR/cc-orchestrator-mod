@@ -107,6 +107,15 @@ describe('the connector\'s link tools', () => {
     ws.close();
   });
 
+  it('fleet_cancel and fleet_retry send fleetd { task }, a digit string as a number', async () => {
+    const frames: Record<string, unknown>[] = [];
+    const ws = await connect((f) => { frames.push(f); return { ok: true, data: {} }; });
+    await call('fleet_cancel', { id: 12 });
+    await call('fleet_retry', { id: '34' });
+    expect(frames.map((f) => [f.call, f.body])).toEqual([['cancel', { task: 12 }], ['retry', { task: 34 }]]);
+    ws.close();
+  });
+
   it('fleet_upload_link passes fleetd\'s refusal through', async () => {
     const ws = await connect(() => ({ ok: false, error: { code: 'bad_request', message: 'unknown recipient x' } }));
     const out = (await (await call('fleet_upload_link', { to: 'x' })).json()) as { result: { isError?: boolean; content: { text: string }[] } };

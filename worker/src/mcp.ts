@@ -20,6 +20,12 @@ const down: Call = async (env, sub, call, body) =>
 const inner = (r: Extract<Reply, { ok: true }>) => ((r.data as { data?: Record<string, unknown> } | null)?.data ?? {});
 
 const id = { type: 'integer', minimum: 1 };
+
+/** fleet_cancel and fleet_retry take `id` (as the terminal's tools do); fleetd's calls take `task`. A chat may send the id as a digit string. */
+const byTask = (call: string) => (env: Env, sub: string, args: Record<string, unknown>): Promise<Reply> => {
+  const v = typeof args.id === 'string' && /^[1-9]\d{0,15}$/.test(args.id) ? Number(args.id) : args.id;
+  return down(env, sub, call, { task: v });
+};
 const text = { type: 'string', minLength: 1 };
 const none: Schema = { type: 'object', properties: {}, additionalProperties: false };
 const nonNeg = { type: 'integer', minimum: 0 };
@@ -58,10 +64,12 @@ export const TOOLS: readonly Tool[] = [
     inputSchema: { type: 'object', properties: { question: id, text }, required: ['question', 'text'], additionalProperties: false } },
   { name: 'fleet_cancel', call: 'cancel',
     description: 'Cancels a pipeline: takes its root task id. Call it only when the person asks to stop that work.',
-    inputSchema: { type: 'object', properties: { id }, required: ['id'], additionalProperties: false } },
+    inputSchema: { type: 'object', properties: { id }, required: ['id'], additionalProperties: false },
+    run: byTask('cancel') },
   { name: 'fleet_retry', call: 'retry',
     description: 'Retries a task that failed or was cancelled: takes its task id. Call it when the person asks to run it again.',
-    inputSchema: { type: 'object', properties: { id }, required: ['id'], additionalProperties: false } },
+    inputSchema: { type: 'object', properties: { id }, required: ['id'], additionalProperties: false },
+    run: byTask('retry') },
   { name: 'fleet_unseen', call: 'unseen', inputSchema: none,
     description: 'Lists what the fleet told this person that they have not seen yet: completions (a spec merged, a task or pipeline done, failed or cancelled), wait messages and parcels that arrived. '
       + 'Call it whenever the person refers to something they were told about or may have been told about, in any phrasing ("what did it say", "the thing that finished", "did they send it"). Reading it does not mark anything seen.' },
