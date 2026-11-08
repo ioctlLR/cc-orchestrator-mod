@@ -113,6 +113,18 @@ describe('the Bootstrapper acts on the verdict before the fetch', () => {
     assert.deepEqual(r.lines(), ['npm:resolve', 'npm:policy', 'npm:fetch', 'npm:downloads', 'npm:build']);
   });
 
+  it('pending (G423) → stops before the fetch, pending and the ask in the result, the root not failed', async () => {
+    const r = rig();
+    r.ecos.npm!.findings = [f('build-script', 'sharp')];
+    r.asks.answer = 'pending';
+    const res = await r.boot().bootstrap({ root: r.card, kind: 'card' });
+    assert.equal(res.ok, false);
+    assert.equal(res.pending, true);
+    assert.equal(res.ask, 42);
+    assert.ok(!r.lines().includes('npm:fetch'));
+    assert.deepEqual(r.failed, [], 'a person is asked: the launch is deferred, not escalated');
+  });
+
   it('denied → fails before the fetch, the reason naming the ask', async () => {
     const r = rig();
     r.ecos.npm!.findings = [f('build-script', 'sharp')];

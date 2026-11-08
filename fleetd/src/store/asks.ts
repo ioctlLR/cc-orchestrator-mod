@@ -104,6 +104,12 @@ export class AskRepo {
     return r ? toAsk(r) : undefined;
   }
 
+  /** The oldest pending ask of `task` for `tool`, or undefined (the scheduler skips a root waiting on one). */
+  pendingFor(task: TaskId, tool: string): AskRow | undefined {
+    const r = row(this.store.db, "SELECT * FROM asks WHERE task = ? AND tool = ? AND state = 'pending' ORDER BY id LIMIT 1", task, tool);
+    return r ? toAsk(r) : undefined;
+  }
+
   /** Pending with issue_raised_at null (4b: only what a fleetd before 4b left); ordered by raised_at then id. */
   withoutIssue(): AskRow[] {
     return rows(this.store.db,

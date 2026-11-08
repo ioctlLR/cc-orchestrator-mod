@@ -73,7 +73,17 @@ export interface BootstrapDeps {
   download(d: Download, dir: string): Promise<void>;
 }
 
-export interface BootstrapResult { ok: boolean; reason?: string; report?: string; reports: string[]; ask?: number }
+/** pending: an ask waits on a person (G423); not a failure of the root, so no failRoot: the caller defers. */
+export interface BootstrapResult { ok: boolean; reason?: string; report?: string; reports: string[]; ask?: number; pending?: true }
+
+/** A launch deferred until a bootstrap ask is answered (G423): no attempt used; the scheduler skips the root meanwhile. */
+export class BootstrapPending extends Error {
+  readonly ask: number;
+  constructor(root: TaskId, ask: number) {
+    super(`the bootstrap of root ${root} waits for ask ${ask}`);
+    this.ask = ask;
+  }
+}
 
 interface Job {
   root: TaskId;
@@ -109,7 +119,7 @@ export class Bootstrapper {
   async bootstrap(o: { root: TaskId; kind: 'card' | 'spec' }): Promise<BootstrapResult> {
     const res = await this.#job({ root: o.root, task: o.root, wait: true });
     this.#record(o.root, res);
-    if (!res.ok && o.kind === 'card') {
+    if (!res.ok && o.kind === 'card' && res.pending !== true) {
       await this.#d.failRoot({ root: o.root, reason: res.reason ?? 'the bootstrap failed', ...(res.report !== undefined ? { report: res.report } : {}) });
     }
     return res;
@@ -340,7 +350,7 @@ export class Bootstrapper {
       ? `ask ${a.ask} (${e.name}: ${ask.input.packages.join(', ')}) was denied${a.reason ? `: ${a.reason}` : ''}`
       : `ask ${a.ask} (${e.name}: ${ask.input.packages.join(', ')}) waits for approval`;
     if (o.mustStop) return { reason, ask: a.ask };
-    throw new Stop({ reason, ask: a.ask });
+    throw new Stop({ reason, ask: a.ask, ...(a.state === 'pending' ? { pending: true as const } : {}) });
   }
 
   async #run(job: Job, e: Ecosystem, s: Step, env: { path: string; homeBinds: { path: string; rw: boolean }[] }, line: Partial<RunSpec>): Promise<RunResult> {

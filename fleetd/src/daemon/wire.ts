@@ -68,7 +68,7 @@ import { StoreIssues } from '../ports/issues.ts';
 import { makeEngine } from '../router/esa-config.ts';
 import { RouterMonitor } from '../router/monitor.ts';
 import { readRouterKey } from '../router/router-key.ts';
-import { Bootstrapper } from '../runners/bootstrap/index.ts';
+import { BootstrapPending, Bootstrapper } from '../runners/bootstrap/index.ts';
 import { Cleanup } from '../runners/cleanup.ts';
 import { ExternalChecks } from '../runners/external.ts';
 import { startGithubTokenChecks } from '../runners/github-token.ts';
@@ -552,6 +552,8 @@ export function wireFleetd(d: WireDeps): Fleetd {
     // A card whose last bootstrap failed is bootstrapped again (a retry after its escalation, G423).
     let st = bootstrap.status(t.root);
     if (st === undefined || (card && !st.ok)) st = await bootstrap.bootstrap({ root: t.root, kind: card ? 'card' : 'spec' });
+    // G423: an ask waits on a person: defer the launch (no attempt used); the scheduler skips the root until it is answered.
+    if (!st.ok && card && st.pending === true && st.ask !== undefined) throw new BootstrapPending(t.root, st.ask);
     // failRoot has escalated the task: this launch delivers nothing (the loop's attempt-failed is then refused).
     if (!st.ok && card) throw new Error(`the bootstrap of card ${t.root}'s worktree failed: ${st.reason ?? 'no reason given'}`);
     const art = artifactDir(p, t.id);

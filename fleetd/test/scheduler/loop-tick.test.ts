@@ -105,6 +105,8 @@ import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { EsaLaunchError } from '../../src/esa/backend.ts';
+import { BootstrapPending } from '../../src/runners/bootstrap/index.ts';
+import { BOOTSTRAP_TOOL } from '../../src/runners/bootstrap/policy.ts';
 import { LedgerRepo } from '../../src/store/ledger.ts';
 import { SCHEDULER_TICK_MS } from '../../src/scheduler/loop.ts';
 import { P95_DEFAULT_MS } from '../../src/scheduler/wait-messages.ts';
@@ -410,6 +412,29 @@ describe('L: launches', () => {
       assert.equal(r.store.attempts.byTask(t).length, 1);
     });
   }
+
+  it('G423 a bootstrap ask defers the launch with no attempt used, and the root is skipped until it is answered', async () => {
+    const r = setup({ plan: launchReady });
+    await r.s.start();
+    const t = direct(r, 'implementer');
+    const root = task(r, t).root;
+    const ask = r.store.asks.create({ task: root, tool: BOOTSTRAP_TOOL, input: {}, input_key: 'k', scope_key: 'gradle: x', reason: 'r', routed_to: 'owner' });
+    r.specError = new BootstrapPending(root, ask);
+    await tick(r);
+    assert.equal(task(r, t).failed_attempts, 0, 'no attempt used');
+    assert.ok(['queued', 'ready'].includes(task(r, t).state), task(r, t).state);
+    const launched = r.specInputs.length;
+    r.specError = undefined;
+    r.engine.promote();
+    await tick(r);
+    await tick(r);
+    assert.equal(r.specInputs.length, launched, 'skipped while the ask is pending');
+    assert.match(task(r, t).state_reason ?? '', new RegExp(`bootstrap ask ${ask}`));
+    r.store.asks.answer(ask, { state: 'approved', scope: 'once', by: 'owner' });
+    r.engine.promote();
+    await tick(r);
+    assert.equal(r.specInputs.length, launched + 1, 'launched once answered');
+  });
 
   it('L2 any other rejection, the spec builder included, is attempt-failed harness', async () => {
     const r = setup({ plan: launchReady });

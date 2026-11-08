@@ -59,6 +59,8 @@ import type { Clock, TimerHandle } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import { plan as realPlan, type Decision, type ReadyItem, type RunningItem, type SchedInput, type Turn, type WaitMessage } from './plan.ts';
 import { p95RequestMs, waitIssue } from './wait-messages.ts';
+import { BootstrapPending } from '../runners/bootstrap/index.ts';
+import { BOOTSTRAP_TOOL } from '../runners/bootstrap/policy.ts';
 
 /** The timer's floor tick: work that no event announces (a timer-only change) waits at most this long. */
 export const SCHEDULER_TICK_MS = 5_000;
@@ -405,6 +407,11 @@ export class Scheduler {
         continue;
       }
       if (p?.kind !== 'agent' && p?.kind !== 'judge') continue;
+      const waiting = store.asks.pendingFor(t.root, BOOTSTRAP_TOOL);
+      if (waiting !== undefined) {
+        this.#reason(t, `waits for approval of bootstrap ask ${waiting.id}`);
+        continue;
+      }
       this.#startFailed(t.id, t);
       const name = p.kind === 'agent' ? p.type : 'judge';   // a judge runs as config's type `judge` (G395)
       const type = cfg.agents.get(name);
@@ -731,7 +738,8 @@ export class Scheduler {
     } catch (err) {
       // L2: no kick here; the failure's requeue waits for the next event or the timer.
       const tokenRefused = err instanceof ClaudeLaunchError && (err.code === 'no-token' || err.code === 'token-file');
-      const outage = tokenRefused || (err instanceof EsaLaunchError && (err.class === 'router' || err.class === 'auth'));
+      // G423: a bootstrap ask waiting on a person defers the launch like an outage (no attempt used); #work skips the root.
+      const outage = tokenRefused || err instanceof BootstrapPending || (err instanceof EsaLaunchError && (err.class === 'router' || err.class === 'auth'));
       if (err instanceof ClaudeLaunchError && err.code === 'token-file') {
         // B2 (G468): a present file with bad content: the account down auth-style until the file changes, no relaunch.
         try {
