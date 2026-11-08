@@ -2,8 +2,8 @@
 
 ## For humans
 
-What changed: 2026-11-06 23:30 -06:00. First version, after the offline-Gradle spike. Nothing is built yet: it waits on your rulings below.
-Human section checked: 2026-11-06 23:30 -06:00
+What changed: 2026-11-08 07:00 -06:00. R1, R2 and R3 ruled (defaults; R3 fleet-wide "for now"). The Rounds offline spike passed: debug APK built offline in bwrap in 40 s, NDK and CMake included. R4 and R5 still open. 2026-11-06 23:30 -06:00. First version, after the offline-Gradle spike. Nothing is built yet: it waits on your rulings below.
+Human section checked: 2026-11-08 07:00 -06:00
 
 **Read this first**
 
@@ -43,7 +43,14 @@ Human section checked: 2026-11-06 23:30 -06:00
 - 3c–3e: run `<dist>/gradle-8.14.3/bin/gradle --no-daemon --offline` directly, dist read-only, in `bwrap --unshare-net` with `--clearenv`-like env (PATH, HOME, ANDROID_HOME, JAVA_HOME, GRADLE_USER_HOME fresh, GRADLE_RO_DEP_CACHE) → dependencies resolve; fails at `:app:validateSigningDebug`, "Unable to create debug keystore in /home/afward/.android". AGP uses `user.home` (passwd), not `$HOME`. With `ANDROID_USER_HOME=<dir>` holding `debug.keystore` bound read-only → `clean assembleDebug` exit 0 in 13 s; `apksigner verify --print-certs` SHA-256 = the keystore's.
 - Gotcha met: one non-clean run "passed" without `ANDROID_USER_HOME` because signing was up to date in the project's build dir; always test with `clean`.
 - The per-job `GRADLE_USER_HOME` grew to ~290 MB (transforms, build-output caches): per-job scratch, on the job dir or a tmpfs, discarded after. It is rebuilt each job; the cost was within the 13 s above.
-- Not yet run: Rounds offline (AGP 9.3, Gradle 9.6.1 `-bin`, NDK + CMake for `libcknat.so`); as the `fleet` user; the bootstrap's egress proxy instead of an open network for the warm step.
+### Rounds spike, 2026-11-08 06:56–06:59 -06:00 (`~/.cache/fleet/spike/rounds-2026-11-08/spike.sh`, owner's user, clean clone)
+
+- Gradle 9.6.1-bin run directly; warm online `clean assembleDebug` exit 0. AGP 9.3's default NDK is the installed 28.2 (`ndkVersion` unset, no NDK download), CMake 3.22.1 from `/opt/android-sdk`.
+- Offline in bwrap (`--unshare-net`, `--clearenv`, fresh `GRADLE_USER_HOME`, `GRADLE_RO_DEP_CACHE`): exit 0 in 40 s, 54 tasks, all four ABIs' `libcknat.so`; `app-debug.apk` 52 MB, signer SHA-256 = the keystore's.
+- AGP 9 writes `debug.keystore.lock` beside the keystore: `ANDROID_USER_HOME` must be a writable per-job dir with only the keystore file bound read-only (as `gradleEnv` already says). A read-only `ANDROID_USER_HOME` fails at `validateSigningDebug`.
+- Sizes: per-job `GRADLE_USER_HOME` 817 MB (RoadToHighcrest: 290 MB), RO cache 367 MB, dist 286 MB. Per-job scratch on a tmpfs needs that much RAM; use the job dir.
+- Still not run: as the `fleet` user; the bootstrap's egress proxy for the warm step.
+- (2026-11-06) Not yet run: Rounds offline (AGP 9.3, Gradle 9.6.1 `-bin`, NDK + CMake for `libcknat.so`); as the `fleet` user; the bootstrap's egress proxy instead of an open network for the warm step.
 
 ### Sources read for this plan
 
