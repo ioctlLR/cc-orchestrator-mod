@@ -1,0 +1,12 @@
+{
+  "name": "scout",
+  "model": "sonnet",
+  "system_prompt_file": "prompts/scout.md",
+  "tools": ["Read", "Grep", "Glob", "Write"],
+  "mcp": [],
+  "skills": [],
+  "effort": "medium",
+  "git": true,
+  "scope": "project",
+  "local_equivalent": "scout-local"
+}

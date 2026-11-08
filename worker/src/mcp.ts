@@ -31,6 +31,8 @@ export const TOOLS: readonly Tool[] = [
     name: 'fleet_assign', call: 'create_task',
     description: 'Assigns work to the fleet. Name a template (for example `spec` with the requirements as input, or `software` with a card) or, instead, a `task`: one agent type that does the work alone. '
       + '`input` carries the goal and what done looks like (text or an object). `project` names the repo, by its full key or just its last part when only one project ends in it; leave it out to let the fleet infer it from the request, and it asks when unsure. '
+      + 'To ask about a project\'s code while planning with the person, use `task: "scout"` with the questions as `input` (batch related ones, and pass on earlier answers it should build on); it reads the code and answers with citations, changing nothing. Once it is done, fleet_result on the root lists its scout node, and fleet_result on that node shows the answers. '
+      + '`task: "scout-local"` does the same on a local model when the person asks for one: no Anthropic usage, but slower and with less context. '
       + '`deps`, `priority`, `judge`, `max_attempts`, `rounds` and `active_ms` are optional. Returns the root task id, which fleet_status, fleet_result, fleet_cancel and fleet_retry take.',
     inputSchema: {
       type: 'object',

@@ -1,0 +1,10 @@
+{
+  "name": "scout-local",
+  "profile": "scout",
+  "system_prompt_file": "prompts/scout.md",
+  "tools": ["read", "grep", "find", "ls", "write"],
+  "mcp": [],
+  "skills": [],
+  "max_questions": 1,
+  "scope": "project"
+}

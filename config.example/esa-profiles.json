@@ -41,6 +41,12 @@
     "thinking": "medium",
     "description": "Running the suite and writing the QA defect list. Bench: 1.00 on the defect list from captured suite output."
   },
+  "scout": {
+    "model": "Qwen3.8-27B",
+    "kinds": ["code", "research"],
+    "thinking": "medium",
+    "description": "Answering questions about a project's code for planning (scout-local). Not benched yet; the same model as review and triage."
+  },
   "triage-fast": {
     "model": "Qwen3.6-35B-A3B",
     "kinds": ["code", "research"],
