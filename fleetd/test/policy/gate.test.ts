@@ -1171,6 +1171,13 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
         reason: `target must be a node id of the template, one of: ${nodes.join(', ')} (not a task id)` });
       assert.equal((await check(rung, verdict())).allow, false, 'a rung names its target');
       assert.equal((await check(rung, verdict('implement'))).allow, true);
+
+      // A failed effect's escalation has no node to send back to.
+      const eff = h.store.escalations.create({ task: failed.task, trigger: { kind: 'effect', op: { op: 'commit-gate' } }, rung: 'fable' });
+      const effRung = seedAttempt(h, { type: judge, node: '@escalation', fn: 'check', root: rootOf(gate) });
+      h.store.db.prepare('UPDATE tasks SET trigger = ? WHERE id = ?').run(JSON.stringify({ escalation: eff }), effRung.task);
+      assert.deepEqual(await check(effRung, verdict('implement')),
+        { allow: false, rule: 'gate.send-back-target', reason: 'this node has no send-back target; accept or escalate instead' });
     });
 
     it('gate.citations: the validator\'s reason verbatim', async () => {

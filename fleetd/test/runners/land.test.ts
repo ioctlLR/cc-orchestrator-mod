@@ -81,7 +81,7 @@ const CANARY = 'sk-6d-land-canary';
 process.env.ANTHROPIC_API_KEY = CANARY;
 
 interface Rig { land: Land; runs: RunSpec[]; reports: string[]; result: Partial<RunResult>; onRun?: (s: RunSpec) => void }
-function rig(fx: Fx, o: { config?: () => FleetConfig } = {}): Rig {
+function rig(fx: Fx, o: { config?: () => FleetConfig; bootstrap?: LandDeps['bootstrap'] } = {}): Rig {
   const runs: RunSpec[] = [];
   const reports: string[] = [];
   const r: Rig = { land: undefined as unknown as Land, runs, reports, result: {} };
@@ -100,6 +100,7 @@ function rig(fx: Fx, o: { config?: () => FleetConfig } = {}): Rig {
   const deps: LandDeps = {
     paths: fx.p, store: fx.store, config: o.config ?? (() => fx.cfg), worktrees: fx.wt, runner,
     artifacts: new DiskArtifacts({ store: fx.store, paths: fx.p }), issues: fx.issues,
+    ...(o.bootstrap !== undefined ? { bootstrap: o.bootstrap } : {}),
   };
   r.land = new Land(deps);
   return r;
@@ -410,5 +411,39 @@ describe('script:build (the build template; owner, 2026-11-08): build only, what
     assert.equal((await r2.land.buildOnly(sp2.land)).ok, false);
     assert.equal(r2.runs.length, 0);
     assert.ok(ownerIssues(fx2).some((i) => /no build command/.test(i.text)), JSON.stringify(fx2.raised));
+  });
+});
+
+describe('script:build bootstraps the root first (a script node gets no launch bootstrap)', { skip: SKIP, timeout: 120_000 }, () => {
+  const fake = (results: { ok: boolean; pending?: true; ask?: number; reason?: string }[]) => {
+    const calls: number[] = [];
+    let last: { ok: boolean; reports: string[] } | undefined;
+    return { calls, b: {
+      status: () => last as never,
+      bootstrap: async (o: { root: number }) => { calls.push(o.root); last = { reports: [], ...results.shift()! }; return last as never; },
+    } };
+  };
+
+  it('pending: refused with an issue naming the ask and the task to retry, nothing run; then ok runs, and a later build does not bootstrap again', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    const sp = await seedSpec(fx, BUILD_KEY);
+    const f = fake([{ ok: false, pending: true, ask: 7 }, { ok: true }]);
+    const r = rig(fx, { bootstrap: f.b });
+    assert.equal((await r.land.buildOnly(sp.land)).ok, false);
+    assert.equal(r.runs.length, 0);
+    assert.ok(ownerIssues(fx).some((i) => /approval of ask 7/.test(i.text) && new RegExp(`retry task ${sp.land.id}`).test(i.text)), JSON.stringify(fx.raised));
+    assert.equal((await r.land.buildOnly(sp.land)).ok, true);
+    assert.equal(r.runs.length, 1);
+    await r.land.buildOnly(sp.land);
+    assert.deepEqual(f.calls, [sp.root, sp.root], 'bootstrapped once ok, never again');
+  });
+
+  it('a failed bootstrap: refused with its reason, nothing run', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    const sp = await seedSpec(fx, BUILD_KEY);
+    const r = rig(fx, { bootstrap: fake([{ ok: false, reason: 'npm ci exited 1' }]).b });
+    assert.equal((await r.land.buildOnly(sp.land)).ok, false);
+    assert.equal(r.runs.length, 0);
+    assert.ok(ownerIssues(fx).some((i) => /npm ci exited 1/.test(i.text)), JSON.stringify(fx.raised));
   });
 });

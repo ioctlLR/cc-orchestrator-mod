@@ -315,7 +315,12 @@ export class PolicyGate {
       const id = (task.trigger as { escalation?: unknown } | null)?.escalation;
       const esc = typeof id === 'number' ? store.escalations.get(id) : undefined;
       const e = esc === undefined ? undefined : store.tasks.get(esc.task);
-      return e === undefined ? undefined : nodesOf(e.root)?.map((n) => n.id);
+      if (e === undefined) return undefined;
+      // As ladder.ts resolveSendBack: a refused delta goes back to its own node; a failed effect or a root has none.
+      const trig = esc!.trigger as { kind?: string; op?: { op?: string } } | null;
+      if (trig?.kind === 'effect') return trig.op?.op === 'deliver-delta' ? [e.node] : [];
+      if (e.id === e.root) return [];
+      return nodesOf(e.root)?.map((n) => n.id);
     }
     const node = nodesOf(task.root)?.find((n) => n.id === task.node);
     return node === undefined ? undefined : node.send_back ?? [];

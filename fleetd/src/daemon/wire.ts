@@ -479,7 +479,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
       resync = new ResyncWatcher({ bootstrap, worktree: (root) => store.tasks.get(root)?.worktree ?? '' });
       const testRun = new TestRun({ paths: p, store, config, worktrees, runner, issues, artifacts, tools });
       const integrate = new Integrate({ paths: p, store, config, worktrees, runner, bootstrap, artifacts, issues });
-      const land = new Land({ paths: p, store, config, worktrees, runner, artifacts, issues, tools });
+      const land = new Land({ paths: p, store, config, worktrees, runner, artifacts, issues, tools, bootstrap });
       merge = new Merge({
         paths: p, store, config, worktrees, runner, wakes: new WakeQueue(store), issues, events, clock, intervalMs: FORGE_POLL_MS,
       });

@@ -30,6 +30,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AccountName, ProjectKey, TaskId } from '../domain.ts';
 import { git } from '../git/run.ts';
+import type { Bootstrapper } from './bootstrap/index.ts';
 import type { Worktrees } from '../git/worktrees.ts';
 import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
@@ -54,6 +55,8 @@ export interface LandDeps {
   issues: Pick<Ports, 'raiseIssue'>;
   /** The fleet's tools (Java and the Android SDK for a Gradle build). */
   tools?: Tools;
+  /** script:build's bootstrap of the root's worktree (a script node gets none from a launch, wire.ts launchSpec). */
+  bootstrap?: Pick<Bootstrapper, 'status' | 'bootstrap'>;
 }
 
 interface Where { root: TaskId; key: ProjectKey; account: AccountName; merge: MergeConfig; forge?: string }
@@ -89,6 +92,16 @@ export class Land {
     const rec = await this.#d.worktrees.ensureSpec(w.root);
     const head = await headOf(this.#d.paths, w.key, rec.branch);
     if (head === undefined) throw new Error(`build: the branch ${rec.branch} is not in the clone of ${w.key}`);
+    // DESIGN §4 Bootstrap, once per worktree: dependencies and the warmed Gradle the build runs offline against.
+    const b = this.#d.bootstrap;
+    if (b !== undefined) {
+      const st = b.status(w.root)?.ok === true ? b.status(w.root)! : await b.bootstrap({ root: w.root, kind: 'spec' });
+      if (!st.ok) {
+        return this.#refuse(task, 'bootstrap', st.pending === true && st.ask !== undefined
+          ? `the build of ${w.key} needs its dependencies first, and their bootstrap waits for your approval of ask ${st.ask}; approve it, then retry task ${task.id}`
+          : `the bootstrap of ${w.key} for the build failed: ${st.reason ?? 'no reason given'}${st.report !== undefined ? ` (report ${st.report})` : ''}`);
+      }
+    }
     const r = await this.#runBuild(task, w, cmd, rec.worktree);
     if (typeof r === 'string') return this.#refuse(task, 'land-config', r);
     if (!r.ok) return { kind: 'script', task: task.id, ok: false, report: r.report };
