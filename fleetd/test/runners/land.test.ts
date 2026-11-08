@@ -80,7 +80,7 @@ const KEYS = [BUILD_KEY, PR_KEY, SAM_KEY];
 const CANARY = 'sk-6d-land-canary';
 process.env.ANTHROPIC_API_KEY = CANARY;
 
-interface Rig { land: Land; runs: RunSpec[]; reports: string[]; result: Partial<RunResult> }
+interface Rig { land: Land; runs: RunSpec[]; reports: string[]; result: Partial<RunResult>; onRun?: (s: RunSpec) => void }
 function rig(fx: Fx, o: { config?: () => FleetConfig } = {}): Rig {
   const runs: RunSpec[] = [];
   const reports: string[] = [];
@@ -88,6 +88,7 @@ function rig(fx: Fx, o: { config?: () => FleetConfig } = {}): Rig {
   const runner = {
     run: async (spec: RunSpec): Promise<RunResult> => {
       runs.push(spec);
+      r.onRun?.(spec);
       const dir = path.join(fx.p.tasks, String(spec.task.id), 'reports');
       fs.mkdirSync(dir, { recursive: true });
       const report = path.join(dir, `${spec.name}-${runs.length}.log`);
@@ -296,5 +297,79 @@ describe('land pr: failures', { skip: SKIP, timeout: 120_000 }, () => {
     assert.ok(fs.existsSync(ev.report!));
     const written = filesText(path.join(fx.p.tasks, String(sp.land.id))) + allText(ev) + allText(fx.raised);
     assert.ok(!written.includes(TOKENS.owner), 'no report, issue or event holds the token');
+  });
+});
+
+/** fx.cfg with one project's merge.json changed (D-P10). */
+function withMerge(fx: Fx, key: ProjectKey, extra: Record<string, unknown>): () => FleetConfig {
+  const projects = new Map(fx.cfg.projects);
+  const p = projects.get(key)!;
+  projects.set(key, { ...p, merge: { ...p.merge!, ...extra } });
+  const cfg = { ...fx.cfg, projects };
+  return () => cfg;
+}
+
+describe('land, D-P10: a pr project builds before the push (R4) and keeps its outputs', { skip: SKIP, timeout: 120_000 }, () => {
+  it('a pr project with a build runs it in the spec worktree before the push; red stops the push', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    forgeFor(fx, PR_KEY);
+    const sp = await seedSpec(fx, PR_KEY);
+    const r = rig(fx, { config: withMerge(fx, PR_KEY, { build: BUILD_CMD }) });
+    r.onRun = () => assert.equal(pushes(fx).length, 0, 'the build runs before any push');
+    r.result = { ok: false, code: 1, reason: 'exit 1' };
+    const red = await r.land.run(sp.land);
+    assert.equal(red.ok, false);
+    assert.equal(red.report, r.reports[0]);
+    assert.equal(pushes(fx).length, 0, 'a red build pushes nothing');
+    assert.equal(ghCalls(s).length, 0, 'and opens no PR');
+    r.result = {};
+    const green = await r.land.run(sp.land);
+    assert.equal(green.ok, true, JSON.stringify(green));
+    assert.equal(r.runs.length, 2);
+    assert.equal(r.runs[1]!.line, 'script');
+    assert.ok(r.runs[1]!.command.join(' ').includes(BUILD_CMD));
+    assert.equal(pushes(fx).length, 1, 'pushed after the green build');
+  });
+
+  it('a pr project without a build runs nothing before the push', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    forgeFor(fx, PR_KEY);
+    const sp = await seedSpec(fx, PR_KEY);
+    const r = rig(fx);
+    assert.equal((await r.land.run(sp.land)).ok, true);
+    assert.equal(r.runs.length, 0);
+  });
+
+  it('outputs: matches become output artifacts; a symlink out of the worktree and a dir are skipped', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    const sp = await seedSpec(fx, BUILD_KEY);
+    const outside = path.join(fx.p.tasks, 'secret.txt');
+    fs.mkdirSync(fx.p.tasks, { recursive: true });
+    fs.writeFileSync(outside, 'secret');
+    const r = rig(fx, { config: withMerge(fx, BUILD_KEY, { outputs: ['out/*.apk', 'out/leak*', 'nothing/*.apk'] }) });
+    r.onRun = (spec) => {
+      fs.mkdirSync(path.join(spec.cwd, 'out', 'dir.apk'), { recursive: true });
+      fs.writeFileSync(path.join(spec.cwd, 'out', 'app-debug.apk'), 'APK');
+      fs.symlinkSync(outside, path.join(spec.cwd, 'out', 'leak.txt'));
+    };
+    assert.equal((await r.land.run(sp.land)).ok, true);
+    const row = fx.store.artifacts.get(sp.land.id, 'app-debug.apk');
+    assert.ok(row !== undefined, 'the APK is an artifact');
+    assert.equal(row.kind, 'output');
+    assert.equal(row.bytes, 3);
+    assert.equal(fs.readFileSync(row.path, 'utf8'), 'APK');
+    assert.ok(row.path.startsWith(path.join(fx.p.tasks, String(sp.land.id)) + path.sep), 'inside the task dir');
+    assert.equal(fx.store.artifacts.get(sp.land.id, 'leak.txt'), undefined, 'no symlink out');
+    assert.equal(fx.store.artifacts.get(sp.land.id, 'dir.apk'), undefined, 'no dir');
+  });
+
+  it('a red build keeps no outputs', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    const sp = await seedSpec(fx, BUILD_KEY);
+    const r = rig(fx, { config: withMerge(fx, BUILD_KEY, { outputs: ['out/*'] }) });
+    r.onRun = (spec) => { fs.mkdirSync(path.join(spec.cwd, 'out'), { recursive: true }); fs.writeFileSync(path.join(spec.cwd, 'out', 'a.apk'), 'x'); };
+    r.result = { ok: false, code: 1, reason: 'exit 1' };
+    assert.equal((await r.land.run(sp.land)).ok, false);
+    assert.equal(fx.store.artifacts.get(sp.land.id, 'a.apk'), undefined);
   });
 });

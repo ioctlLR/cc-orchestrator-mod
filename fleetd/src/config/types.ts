@@ -116,6 +116,8 @@ export interface MergeConfig {
 	remote?: string;
 	ci_checks?: string[];
 	approval: 'standing' | 'report';
+	gradle?: { root: string; tasks: string[] };
+	outputs?: string[];
 }
 
 /** ESA's thinking levels (its profile validation accepts exactly these). */

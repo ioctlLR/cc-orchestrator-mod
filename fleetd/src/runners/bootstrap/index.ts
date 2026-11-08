@@ -28,6 +28,7 @@ import type { Clock } from '../../util/clock.ts';
 import { DEFAULT_PATH, type RunResult, type RunSpec, type ScriptRunner } from '../run.ts';
 import { cargo } from './cargo.ts';
 import type { CacheLayout, Download, EcoCtx, EcoName, Ecosystem, FleetToolchains, PolicyFinding, Step, Tools } from './eco.ts';
+import { gradle } from './gradle.ts';
 import { npm } from './npm.ts';
 import { pip } from './pip.ts';
 import { pnpm } from './pnpm.ts';
@@ -35,7 +36,7 @@ import { ASK_SCOPES, BOOTSTRAP_TOOL, answerer, judge } from './policy.ts';
 import { checkToolchains } from './toolchain.ts';
 import { uv } from './uv.ts';
 
-export const ECOSYSTEMS: Readonly<Record<EcoName, Ecosystem>> = { npm, pnpm, cargo, uv, pip };
+export const ECOSYSTEMS: Readonly<Record<EcoName, Ecosystem>> = { npm, pnpm, cargo, uv, pip, gradle };
 
 export interface BootstrapAsk {
   root: TaskId;
@@ -63,7 +64,7 @@ export interface BootstrapDeps {
   home: string;
   /** PATH inside after the tools' dirs; default run.ts's DEFAULT_PATH. */
   path?: string;
-  /** Default: the five drivers. */
+  /** Default: every driver in ECOSYSTEMS. */
   ecosystems?: Partial<Record<EcoName, Ecosystem>>;
   asks: BootstrapAsks;
   issues: IssuesPort;
@@ -232,7 +233,7 @@ export class Bootstrapper {
     };
 
     const net = (s: Step, o: { lockfile: boolean }): Partial<RunSpec> => ({
-      line: 'net', allow: [...e.allow], rw: [cache],
+      line: 'net', allow: [...e.allow, ...(s.hosts ?? [])], rw: [cache],
       ...(o.lockfile && s.lockfileOk !== undefined ? { lockfileOk: [...s.lockfileOk] } : {}),
     });
 
@@ -366,7 +367,7 @@ export class Bootstrapper {
     for (const t of e.tools) {
       const bin = d.tools[t];
       if (bin === undefined) continue;
-      dirs.push(path.dirname(bin));
+      if (t !== 'androidSdk') dirs.push(path.dirname(bin));   // a directory, not a binary
       own[t] = bin;
     }
     let homeBinds: { path: string; rw: boolean }[];

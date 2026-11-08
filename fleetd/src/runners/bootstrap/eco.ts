@@ -11,7 +11,7 @@
 
 import type { MergeConfig } from '../../config/types.ts';
 
-export type EcoName = 'npm' | 'pnpm' | 'cargo' | 'uv' | 'pip';
+export type EcoName = 'npm' | 'pnpm' | 'cargo' | 'uv' | 'pip' | 'gradle';
 
 /** The fleet's own tool binaries, absolute (DESIGN §2b, §4 Toolchains). Absent: the fleet lacks the tool. */
 export interface Tools {
@@ -21,6 +21,10 @@ export interface Tools {
   cargo?: string;
   uv?: string;
   python?: string;
+  /** Java 21 (Gradle 8 cannot run on the default 25). */
+  java?: string;
+  /** The Android SDK: a directory, not a binary (D-P10). */
+  androidSdk?: string;
 }
 
 /** What the fleet has installed, for toolchain.ts (versions as the tools print them, no leading `v`). */
@@ -59,7 +63,8 @@ export interface Step {
   env: Record<string, string>;
   /** Repo-relative lockfiles the step may rewrite (a resolve's); nothing else may change a tracked file. */
   lockfileOk?: string[];
-  /** A merge.json network_exceptions package's build: it runs on the net line with these hosts added. */
+  /** A merge.json network_exceptions package's build, or a fetch step of fleet's own (gradle's fetch-dist): it runs
+   * on the net line with these hosts added. */
   hosts?: string[];
 }
 

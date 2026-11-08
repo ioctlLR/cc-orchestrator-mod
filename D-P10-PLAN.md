@@ -2,8 +2,8 @@
 
 ## For humans
 
-What changed: 2026-11-08 07:00 -06:00. R1, R2 and R3 ruled (defaults; R3 fleet-wide "for now"). The Rounds offline spike passed: debug APK built offline in bwrap in 40 s, NDK and CMake included. R4 and R5 still open. 2026-11-06 23:30 -06:00. First version, after the offline-Gradle spike. Nothing is built yet: it waits on your rulings below.
-Human section checked: 2026-11-08 07:00 -06:00
+What changed: 2026-11-08 08:10 -06:00. Built (not deployed): the Gradle bootstrap, the offline build environment for land and the pre-judge, the fleet-wide keystore, land building PR projects before the push (R4, your default) and keeping `outputs` as artifacts, and APK downloads. R5 (the dependency report) is not built yet; only the check that refuses repositories outside the package hosts is. A live run through fleetd's own sandbox and egress proxy built Rounds' APK. Still open: QA's Gradle runs (wait on ESA's per-job env), the deploy, and each app's merge.json (drafts below). 2026-11-08 07:00 -06:00. R1, R2 and R3 ruled (defaults; R3 fleet-wide "for now"). The Rounds offline spike passed: debug APK built offline in bwrap in 40 s, NDK and CMake included. R4 and R5 still open. 2026-11-06 23:30 -06:00. First version, after the offline-Gradle spike. Nothing is built yet: it waits on your rulings below.
+Human section checked: 2026-11-08 08:10 -06:00
 
 **Read this first**
 
@@ -29,6 +29,14 @@ Human section checked: 2026-11-08 07:00 -06:00
 | R3 | Keystore: one for the whole fleet, or one per project? | One for the whole fleet (the Android norm). Your two apps have different package IDs, so a shared key costs nothing |
 | R4 | Rounds lands by PR (GitHub remote, no CI), so no local build makes its APK. Let `land` also run `build` for PR projects when `merge.json` has one? | Yes: `land` runs `build` before pushing, and the APK becomes an artifact |
 | R5 | The dependency report for Gradle: coordinates added or changed only, without the publish dates and build-script checks npm gets? | Yes for v1 |
+
+### To make it live (yours)
+
+1. `fleetd/bin/fleet deploy`, then the fleetd restart. No store migration. fleetd makes the keystore on the first Gradle build (`~fleet/.config/fleet/android/debug.keystore`; back it up).
+2. Each app's merge.json gets the lines below (merged into what it has), copied into fleet's config dir with `sudo -u fleet`.
+   - Rounds: `"ecosystems": ["gradle"]`, `"unit_test": "gradle --offline testDebugUnitTest"`, `"build": "gradle --offline assembleDebug"`, `"outputs": ["app/build/outputs/apk/debug/*.apk"]`, `"gradle": { "tasks": ["assembleDebug", "testDebugUnitTest"] }`.
+   - RoadToHighcrest: `"ecosystems": ["npm", "gradle"]`, `"gradle": { "root": "android" }`, `"build": "npm run build && npx cap sync android && cd android && gradle --offline assembleDebug"`, `"outputs": ["android/app/build/outputs/apk/debug/*.apk"]`. Unchecked: whether `cap sync` works with no network.
+3. The first task on each app is the real test as `fleet`.
 
 <!-- agents: read the whole file. Humans can stop here. -->
 
@@ -77,6 +85,20 @@ Human section checked: 2026-11-08 07:00 -06:00
 ### Keystore
 
 `fleet keystore init` (or at fleetd start when absent): `keytool -genkeypair` with the standard debug parameters (alias `androiddebugkey`, store and key password `android`, RSA 2048, 10000 days, `CN=Android Debug,O=Android,C=US`) into `~fleet/.config/fleet/android/debug.keystore`, mode 0600, read by fleetd and bound read-only. Losing it means reinstalling the fleet-built apps, so it goes in the backup list; STEP-5-PLAN item 15 (secure storage) supersedes the file later. R3 per-project: same, under `projects/<key>/debug.keystore`.
+
+### As built, 2026-11-08 (build/step-2)
+
+- `src/runners/bootstrap/gradle.ts`: the driver, `gradleRun`/`gradleSpec` (the build environment), `ensureKeystore`. Departures from the plan above:
+  - The distribution is fetched by a fleet-owned step, `fetch-dist` (curl, sha256 check when the properties carry one, unzip, `<cache>/dist/<name>`), not as a `Download`, because `downloads()` runs after the fetch. Only official `services.gradle.org` URLs are accepted. The download redirects to `github.com` and `release-assets.githubusercontent.com` (checked 2026-11-08). Those hosts are that step's own `Step.hosts`; `index.ts`'s net steps now add `s.hosts`. The step that runs the build scripts never gets them, and the repo's wrapper jar never runs.
+  - Java ignores `HTTPS_PROXY`, so the warm step sets `JAVA_TOOL_OPTIONS` proxy properties from it.
+  - R1's ask is `preflight`: `git diff --name-only refs/heads/<target> -- <root>` in the worktree. Each changed build file is a `config` finding: `*.gradle*`, `libs.versions.toml`, wrapper properties and jar, `gradlew`, `gradle.properties`. A failed comparison is one finding too, never a pass.
+  - The keystore is copied into a writable per-run Android home under `<tasks>/<task>/gradle-scratch` (removed after), not bound: AGP 9 locks beside it, and the config dir is masked.
+- Tools: `java` (`/usr/lib/jvm/java-21-openjdk-amd64/bin/java`) and `androidSdk` (`/opt/android-sdk`) found at fixed places in `daemon/tools.ts`.
+- `land.ts`: `#runBuild` (Gradle env when merge.json lists gradle) for both modes; pr builds first when `build` is set; `#outputs` copies `outputs` glob matches (regular files inside the worktree, ≤ `FILE_MAX_BYTES`) to `<tasks>/<task>/outputs/` as `output` artifacts. `test-run.ts` gets the same env for the pre-judge.
+- Worker `files.ts`: `contentType()`, `.apk` → `application/vnd.android.package-archive`.
+- Tests: `gradle.test.ts` 12, `land.test.ts` +4, Worker +1; fleetd 6104/0 (5 skipped), Worker 34/0.
+- Live, 2026-11-08 08:00 (owner's user, `~/.cache/fleet/spike/rounds-2026-11-08/live-src/live.mts`): Rounds' fetch steps through `EgressProxy` + `netLine`, then the offline build through `scriptLine` with `gradleRun`'s env. fetch-dist 2 s, warm 98 s, snapshot, offline `clean assembleDebug` 41 s, APK 52 MB, no egress refusals.
+- Not built: the R5 dependency report (`group:name:version` added or removed between snapshots); ESA job env and `buildDelegate` (step 1, 3's second half: QA's Gradle runs), the fact-gatherer prompt line, the emulator runner.
 
 ### Order and tests
 

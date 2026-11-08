@@ -3,7 +3,7 @@ import { env as testEnv } from 'cloudflare:test';
 import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../src/env.ts';
-import { disposition, downloadLink, uploadLink } from '../src/files.ts';
+import { contentType, disposition, downloadLink, uploadLink } from '../src/files.ts';
 import { mcpHandler } from '../src/mcp.ts';
 
 const env = testEnv as unknown as Env;
@@ -49,6 +49,11 @@ describe('upload links', () => {
 });
 
 describe('download links', () => {
+  it('gives an APK Android\'s type and everything else octet-stream', () => {
+    expect(contentType('app-debug.APK')).toBe('application/vnd.android.package-archive');
+    expect(contentType('report.apk.txt')).toBe('application/octet-stream');
+  });
+
   it('not ready leaves the link usable; then one download, then refused', async () => {
     const key = `dl/${crypto.randomUUID()}`;
     const url = pathOf(await downloadLink(env, key, 'f\n"x.bin'));

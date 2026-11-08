@@ -88,10 +88,13 @@ export async function filesFetch(req: Request, env: Env): Promise<Response | nul
   const obj = await env.FILES.get(t.key);
   if (!obj) return gone();
   return new Response(obj.body, { headers: {
-    'Content-Type': 'application/octet-stream', 'Content-Disposition': disposition(t.name), 'Content-Length': String(obj.size),
+    'Content-Type': contentType(t.name), 'Content-Disposition': disposition(t.name), 'Content-Length': String(obj.size),
     'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store',
   } });
 }
+
+/** An APK gets Android's type so the phone offers to install it (D-P10); everything else stays opaque. */
+export const contentType = (name: string) => (/\.apk$/i.test(name) ? 'application/vnd.android.package-archive' : 'application/octet-stream');
 
 async function fleetdFiles(req: Request, env: Env, key: string, url: URL): Promise<Response> {
   const k = bearer(req);

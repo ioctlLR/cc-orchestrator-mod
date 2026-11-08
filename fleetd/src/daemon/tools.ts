@@ -32,12 +32,18 @@ export function toolDirs(home: string): string[] {
   return [path.join(home, '.local', 'bin'), path.join(home, '.cargo', 'bin'), ...TOOL_DIRS];
 }
 
+export const JAVA21 = '/usr/lib/jvm/java-21-openjdk-amd64/bin/java';
+export const ANDROID_SDK = '/opt/android-sdk';
+
 export function fleetTools(home: string, dirs: readonly string[] = toolDirs(home)): Tools {
   const out: Tools = { node: process.execPath };
   for (const [k, name] of [['npm', 'npm'], ['pnpm', 'pnpm'], ['cargo', 'cargo'], ['uv', 'uv'], ['python', 'python3']] as const) {
     const f = find(name, dirs);
     if (f !== undefined) out[k] = f;
   }
+  // D-P10: fixed places, since `java` on PATH is 25 and the SDK is no binary.
+  if (fs.existsSync(JAVA21)) out.java = JAVA21;
+  if (fs.existsSync(path.join(ANDROID_SDK, 'platforms'))) out.androidSdk = ANDROID_SDK;
   return out;
 }
 

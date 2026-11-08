@@ -208,6 +208,10 @@ export const MergeSchema = z.strictObject({
 	remote: nonEmpty.optional(),
 	ci_checks: z.array(nonEmpty).optional(),
 	approval: z.enum(['standing', 'report']),
+	// D-P10: the Gradle root (the dir with settings.gradle*, repo-relative) and the tasks the bootstrap warms.
+	gradle: z.strictObject({ root: nonEmpty.refine((r) => !r.startsWith('/') && !r.split('/').includes('..'), 'gradle.root must be inside the repo').prefault('.'), tasks: z.array(nonEmpty).min(1).prefault(['assembleDebug']) }).optional(),
+	// D-P10: repo-relative files (globs) a green land build copies into the land task's artifacts.
+	outputs: z.array(nonEmpty).optional(),
 }).superRefine((m, ctx) => {
 	if (m.land === 'build' && m.build === undefined)
 		ctx.addIssue({ code: 'custom', path: ['build'], message: 'build is required when land is build' });

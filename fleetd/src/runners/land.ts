@@ -15,9 +15,16 @@
 // - Failures before anything runs (no merge.json, no build command, no forge_remote, no token file) are
 //   ok false with an issue for the engineer; a refused push or a failed gh is ok false with a report.
 // - run() delivers nothing: it returns the `script` event for the caller (8b) to deliver.
+// - D-P10 (R4, 2026-11-08): pr also runs merge.json's `build` when it has one, before the push; a red build
+//   stops the push. A Gradle project's build gets gradle.ts's offline environment. After a green build in either
+//   mode, the files merge.json's `outputs` globs match become the land task's artifacts (kind `output`), each a
+//   regular file inside the worktree and at most FILE_MAX_BYTES.
 
 import type { FleetConfig, MergeConfig } from '../config/types.ts';
 import type { Paths } from '../daemon/paths.ts';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { AccountName, ProjectKey, TaskId } from '../domain.ts';
 import { git } from '../git/run.ts';
 import type { Worktrees } from '../git/worktrees.ts';
@@ -27,7 +34,10 @@ import type { EngineEvent } from '../templates/engine.ts';
 import type { Ports, SpawnItem } from '../templates/ports.ts';
 import { log } from '../util/log.ts';
 import { cloneOf, credentialArgs, engineerOf, errText, gh, githubToken, redact, repoOf, writeReport } from './forge.ts';
-import type { ScriptRunner } from './run.ts';
+import { FILE_MAX_BYTES } from '../uplink/files.ts';
+import type { Tools } from './bootstrap/eco.ts';
+import { gradleSpec } from './bootstrap/gradle.ts';
+import type { RunResult, ScriptRunner } from './run.ts';
 
 export { githubTokenFile } from './forge.ts';
 
@@ -39,6 +49,8 @@ export interface LandDeps {
   runner: Pick<ScriptRunner, 'run'>;
   artifacts: Pick<Ports, 'writeArtifact'>;
   issues: Pick<Ports, 'raiseIssue'>;
+  /** The fleet's tools (Java and the Android SDK for a Gradle build). */
+  tools?: Tools;
 }
 
 interface Where { root: TaskId; key: ProjectKey; account: AccountName; merge: MergeConfig; forge?: string }
@@ -90,10 +102,10 @@ export class Land {
     const rec = await this.#d.worktrees.ensureSpec(w.root);
     const head = await headOf(this.#d.paths, w.key, rec.branch);
     if (head === undefined) throw new Error(`land: the spec branch ${rec.branch} is not in the clone of ${w.key}`);
-    const r = await this.#d.runner.run({
-      task, root: w.root, name: 'build', line: 'script', cwd: rec.worktree, command: ['/bin/sh', '-c', cmd],
-    });
+    const r = await this.#runBuild(task, w, cmd, rec.worktree);
+    if (typeof r === 'string') return this.#refuse(task, 'land-config', r);
     if (!r.ok) return { kind: 'script', task: task.id, ok: false, report: r.report };
+    this.#outputs(task, w, rec.worktree);
     this.#d.artifacts.writeArtifact(task, 'build-ref', { head, report: r.report });
     const items: SpawnItem[] = [{ input: { kind: 'build', head } }];
     this.#d.artifacts.writeArtifact(task, 'qa-runs[]', items);
@@ -114,6 +126,13 @@ export class Land {
     const branch = rec.branch;
     const head = await headOf(p, w.key, branch);
     if (head === undefined) throw new Error(`land: the spec branch ${branch} is not in the clone of ${w.key}`);
+    const cmd = w.merge.build;
+    if (cmd !== undefined && cmd.trim() !== '') {
+      const b = await this.#runBuild(task, w, cmd, rec.worktree);
+      if (typeof b === 'string') return this.#refuse(task, 'land-config', b);
+      if (!b.ok) return { kind: 'script', task: task.id, ok: false, report: b.report };
+      this.#outputs(task, w, rec.worktree);
+    }
     const fail = (what: string, text: string): ScriptEvent => {
       const report = writeReport(p, task.id, 'land', redact(`land of spec ${w.root} (${w.key}, ${branch} at ${head}): ${what}\n${text}`, token));
       log('warn', 'land: failed', { task: task.id, root: w.root, what, report });
@@ -145,6 +164,49 @@ export class Land {
     const items: SpawnItem[] = [{ input: { kind: 'pr', number: pr.number, url: pr.url, branch, head } }];
     this.#d.artifacts.writeArtifact(task, 'qa-runs[]', items);
     return { kind: 'script', task: task.id, ok: true };
+  }
+
+  /** merge.json's build through /bin/sh in the spec worktree on the script line; a string when it cannot start. */
+  async #runBuild(task: TaskRow, w: Where, cmd: string, worktree: string): Promise<RunResult | string> {
+    let g: ReturnType<typeof gradleSpec>;
+    try {
+      g = gradleSpec({ paths: this.#d.paths, key: w.key, merge: w.merge, worktree, tools: this.#d.tools ?? {}, task: task.id });
+    } catch (e) {
+      return `project ${w.key}'s Gradle build cannot start: ${errText(e)}`;
+    }
+    try {
+      return await this.#d.runner.run({
+        task, root: w.root, name: 'build', line: 'script', cwd: worktree, command: ['/bin/sh', '-c', cmd],
+        ...(g !== undefined ? { env: g.env, ro: g.ro, rw: g.rw } : {}),
+      });
+    } finally {
+      g?.done();
+    }
+  }
+
+  /** merge.json's outputs after a green build: each match copied into the task's dir as an `output` artifact. */
+  #outputs(task: TaskRow, w: Where, worktree: string): void {
+    const real = fs.realpathSync(worktree);
+    const dir = path.join(this.#d.paths.tasks, String(task.id), 'outputs');
+    for (const pattern of w.merge.outputs ?? []) {
+      const found = fs.globSync(pattern, { cwd: real });
+      if (found.length === 0) log('warn', 'land: an output matched nothing', { task: task.id, pattern });
+      for (const rel of found) {
+        const src = path.join(real, rel);
+        try {
+          const st = fs.lstatSync(src);
+          if (!st.isFile() || !fs.realpathSync(src).startsWith(`${real}/`)) continue;   // no symlink out, no dir
+          if (st.size > FILE_MAX_BYTES) { log('warn', 'land: an output is too big to keep', { task: task.id, rel, bytes: st.size }); continue; }
+          fs.mkdirSync(dir, { recursive: true, mode: 0o750 });
+          const dest = path.join(dir, path.basename(rel));
+          fs.copyFileSync(src, dest);
+          const sha256 = crypto.createHash('sha256').update(fs.readFileSync(dest)).digest('hex');
+          this.#d.store.artifacts.put({ task: task.id, name: path.basename(rel), path: dest, kind: 'output', bytes: st.size, sha256 });
+        } catch (e) {
+          log('warn', 'land: an output could not be kept', { task: task.id, rel, error: errText(e) });
+        }
+      }
+    }
   }
 
   /** The open PR whose head is the branch, undefined when none, or gh's failure as text. */

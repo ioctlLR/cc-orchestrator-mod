@@ -482,9 +482,9 @@ export function wireFleetd(d: WireDeps): Fleetd {
         download: async (dl) => { throw new Error(`fleetd's own downloads are not wired yet (G423): ${dl.url}`); },
         failRoot: (f) => failRoot(f),
       });
-      const testRun = new TestRun({ paths: p, store, config, worktrees, runner, issues, artifacts });
+      const testRun = new TestRun({ paths: p, store, config, worktrees, runner, issues, artifacts, tools });
       const integrate = new Integrate({ paths: p, store, config, worktrees, runner, bootstrap, artifacts, issues });
-      const land = new Land({ paths: p, store, config, worktrees, runner, artifacts, issues });
+      const land = new Land({ paths: p, store, config, worktrees, runner, artifacts, issues, tools });
       merge = new Merge({
         paths: p, store, config, worktrees, runner, wakes: new WakeQueue(store), issues, events, clock, intervalMs: FORGE_POLL_MS,
       });

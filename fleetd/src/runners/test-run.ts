@@ -30,6 +30,8 @@ import type { IssueSpec, Ports } from '../templates/ports.ts';
 import { log } from '../util/log.ts';
 import { engineerOf } from './forge.ts';
 import { writeOneOff } from './one-off.ts';
+import type { Tools } from './bootstrap/eco.ts';
+import { gradleSpec } from './bootstrap/gradle.ts';
 import type { RunResult, ScriptRunner } from './run.ts';
 
 export type ScriptEvent = Extract<EngineEvent, { kind: 'script' }>;
@@ -47,6 +49,8 @@ export interface TestRunDeps {
   issues: Pick<Ports, 'raiseIssue'>;
   /** G480: a green report becomes the task's `test-report` artifact, judge-card's input. */
   artifacts: Pick<Ports, 'writeArtifact'>;
+  /** The fleet's tools (Java and the Android SDK for a Gradle project, D-P10). */
+  tools?: Tools;
 }
 
 /** The report name of a unit-test run (6a's reports/ and the artifact-dir copy). */
@@ -108,9 +112,24 @@ export class TestRun {
       return { kind: 'failed', task: task.id, reason: u.why };
     }
     const rec = await this.#d.worktrees.ensureCard(root);
-    const r = await this.#d.runner.run({
-      task, root, name: UNIT_TEST_REPORT, line: 'script', cwd: rec.worktree, command: ['/bin/sh', '-c', u.cmd],
-    });
+    let g: ReturnType<typeof gradleSpec>;
+    try {
+      g = gradleSpec({ paths: this.#d.paths, key: u.key, merge: u.merge, worktree: rec.worktree, tools: this.#d.tools ?? {}, task: task.id });
+    } catch (e) {
+      const why = `project ${u.key}'s Gradle environment cannot start: ${(e as Error).message}`;
+      log('warn', 'test-run: refused', { task: task.id, root, why });
+      this.#d.issues.raiseIssue({ account: engineerOf(cfg), kind: 'gradle-env', standalone_key: `gradle-env:${u.key}`, title: `the pre-judge run of card ${root} cannot start`, text: why });
+      return { kind: 'failed', task: task.id, reason: why };
+    }
+    let r: RunResult;
+    try {
+      r = await this.#d.runner.run({
+        task, root, name: UNIT_TEST_REPORT, line: 'script', cwd: rec.worktree, command: ['/bin/sh', '-c', u.cmd],
+        ...(g !== undefined ? { env: g.env, ro: g.ro, rw: g.rw } : {}),
+      });
+    } finally {
+      g?.done();
+    }
     if (r.ok) {
       // G480: copied into the artifact dir (7a delivers only from there) and cited whole as judge-card's `test-report`.
       const report = writeOneOff(this.#d.paths, task.id, UNIT_TEST_REPORT, 'log', `pre-judge of card ${root} (task ${task.id}): merge.json unit_test \`${u.cmd}\` is green\n\n--- the run's output ---\n\n`, r.report);

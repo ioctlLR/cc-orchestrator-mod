@@ -44,7 +44,7 @@ import { rig } from './rig.ts';
 
 const FLEET: FleetToolchains = { node: ['22.22.1'], python: ['3.14.4'], rust: ['1.90.0', 'stable'], managers: { npm: '11.21.1', pnpm: '10.34.7' } };
 const TOOLS: Tools = { node: '/n/node', npm: '/n/npm', pnpm: '/n/pnpm', cargo: '/r/cargo', uv: '/u/uv', python: '/usr/bin/python3' };
-const ECO_TOOLS: Record<EcoName, (keyof Tools)[]> = { npm: ['node', 'npm'], pnpm: ['node', 'pnpm'], cargo: ['cargo'], uv: ['uv', 'python'], pip: ['python'] };
+const ECO_TOOLS: Record<EcoName, (keyof Tools)[]> = { npm: ['node', 'npm'], pnpm: ['node', 'pnpm'], cargo: ['cargo'], uv: ['uv', 'python'], pip: ['python'], gradle: ['java', 'androidSdk'] };
 
 function check(files: Record<string, string>, ecos: EcoName[], tools: Tools = TOOLS): Refusal[] {
   const wt = fs.realpathSync(tmpDir('fleetd-tc-'));
