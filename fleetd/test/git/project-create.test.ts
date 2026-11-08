@@ -268,6 +268,38 @@ async function refusedWith(p: Promise<unknown>, code: 'bad_request' | 'conflict'
   });
 }
 
+const STARTER = { target: 'main', unit_test: 'npm test', ecosystems: ['npm'], inputs: [], build_scripts: [], network_exceptions: [], land: 'build', build: 'npm run build', approval: 'report' };
+const mergeOf = (c: Ctx) => path.join(c.configDir, 'projects', 'local', 'o', 'widget.merge.json');
+
+describe('projectCreate: the starter merge.json (owner, 2026-11-06)', { timeout: 60_000 }, () => {
+  it('written beside the project file, 0640, and the loader takes it; the answer says written', async () => {
+    const c = await setup();
+    const r = await create(c, { merge: STARTER });
+    assert.equal(r.merge, 'written');
+    assert.deepEqual(JSON.parse(fs.readFileSync(mergeOf(c), 'utf8')), STARTER);
+    assert.equal(mode(mergeOf(c)), 0o640);
+    const reloaded = loadHarnessConfig(c.root);
+    assert.equal(reloaded.projects.get('local/o/widget' as never)?.merge?.land, 'build');
+    assert.deepEqual(reloaded.errors.filter((e) => JSON.stringify(e).includes('widget')), []);
+  });
+
+  it('an existing merge.json is kept byte for byte, whatever it holds; the answer says kept', async () => {
+    const c = await setup();
+    await create(c);
+    fs.writeFileSync(mergeOf(c), 'hand-made\n');
+    const r = await create(c, { merge: STARTER });
+    assert.equal(r.merge, 'kept');
+    assert.equal(fs.readFileSync(mergeOf(c), 'utf8'), 'hand-made\n');
+  });
+
+  it('no starter in the request: no merge.json, no merge key in the answer', async () => {
+    const c = await setup();
+    const r = await create(c);
+    assert.equal('merge' in r, false);
+    assert.equal(fs.existsSync(mergeOf(c)), false);
+  });
+});
+
 describe('projectCreate: conflicts (409) leave what is there', { timeout: 60_000 }, () => {
   it('the project exists for another checkout, or another account', async () => {
     const c = await setup();
@@ -381,6 +413,7 @@ describe('projectCreate: bad fields (400) write nothing', { timeout: 60_000 }, (
     ['a forge_remote off GitHub', { forge_remote: 'https://gitlab.com/Acme/widget.git' }, /forge|github/i],
     ['a forge_remote over plain http', { forge_remote: 'http://github.com/Acme/widget.git' }, /forge|github|https/i],
     ['a forge_remote in scp form', { forge_remote: 'git@github.com:Acme/widget.git' }, /forge|github|https/i],
+    ['a starter merge.json that fails MergeSchema', { merge: { target: 'main' } }, /merge\.json/],
     ...BAD_BRANCHES.map((b): [string, Record<string, unknown>, RegExp] => [`branch ${JSON.stringify(b)}`, { branch: b }, /branch/i]),
   ];
 

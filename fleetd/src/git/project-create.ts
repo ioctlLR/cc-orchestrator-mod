@@ -18,6 +18,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { parseFile } from '../config/schemas.ts';
 import type { FleetConfig } from '../config/types.ts';
 import type { Paths } from '../daemon/paths.ts';
 import type { AccountName, ProjectKey } from '../domain.ts';
@@ -38,9 +39,12 @@ export interface ProjectCreateReq {
   object_format: string;
   branch: string;
   forge_remote?: string;
+  /** A starter merge.json the CLI drafted from the checkout (owner, 2026-11-06): written only when the project has none. */
+  merge?: unknown;
 }
 
-export interface ProjectCreateRes { key: ProjectKey; remote: string; branch_exists: boolean }
+/** `merge`: whether the starter was written, or an existing merge.json kept; absent when the request had none. */
+export interface ProjectCreateRes { key: ProjectKey; remote: string; branch_exists: boolean; merge?: 'written' | 'kept' }
 
 export interface ProjectCreateDeps {
   paths: Paths;
@@ -68,6 +72,10 @@ function checkFields(req: ProjectCreateReq, cfg: FleetConfig): void {
   if (branch !== undefined) bad(branch);
   if (req.forge_remote !== undefined && !FORGE.test(req.forge_remote)) {
     bad(`forge_remote must be an https://github.com/<org>/<repo> URL, not ${JSON.stringify(req.forge_remote)}`);
+  }
+  if (req.merge !== undefined) {
+    const r = parseFile('merge', JSON.stringify(req.merge));
+    if (!r.ok) bad(`the starter merge.json is refused: ${r.message}`);
   }
 }
 
@@ -219,6 +227,9 @@ async function createLocked(req: ProjectCreateReq, deps: ProjectCreateDeps): Pro
     ?? realPathProblem(path.join(deps.configDir, 'projects'), [req.source, req.org, `${req.repo}.json`]);
   if (elsewhere !== undefined) throw new CallError('conflict', `project ${key}: ${elsewhere}; left as it was`);
   const fileCurrent = checkProjectFile(file, key, req, body);
+  const mergeFile = path.join(path.dirname(file), `${req.repo}.merge.json`);
+  // Any existing merge.json is the owner's, whatever it holds: never replaced.
+  const mergeKept = req.merge !== undefined && fs.existsSync(mergeFile);
   const plan = await planClone(deps.paths, clone, key, req.object_format);
 
   // ---- write ----
@@ -228,7 +239,12 @@ async function createLocked(req: ProjectCreateReq, deps: ProjectCreateDeps): Pro
     recheck(key, path.join(deps.configDir, 'projects'), [req.source, req.org]);
     atomicWrite(file, body, 0o640);
   }
+  if (req.merge !== undefined && !mergeKept) {
+    mkdirs(path.dirname(mergeFile), 0o750);
+    recheck(key, path.join(deps.configDir, 'projects'), [req.source, req.org]);
+    atomicWrite(mergeFile, `${JSON.stringify(req.merge, null, 2)}\n`, 0o640);
+  }
   const ref = `refs/heads/${req.branch}`;
   const has = await git(gitEnv(deps.paths, { gitDir: clone }), ['show-ref', '--verify', '--quiet', ref], { okCodes: [0, 1] });
-  return { key, remote: `fleet::${key}`, branch_exists: has.code === 0 };
+  return { key, remote: `fleet::${key}`, branch_exists: has.code === 0, ...(req.merge === undefined ? {} : { merge: mergeKept ? 'kept' : 'written' }) };
 }

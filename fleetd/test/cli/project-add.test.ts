@@ -42,6 +42,7 @@ import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { SocketServer } from '../../src/socket/server.ts';
 import { projectAddCall } from '../../src/socket/handlers/project-add.ts';
+import { projectRemoveCall } from '../../src/socket/handlers/project-remove.ts';
 import { ensureGitconfig } from '../../src/git/env.ts';
 import { paths, type Paths } from '../../src/daemon/paths.ts';
 import type { PeerCred } from '../../src/socket/protocol.ts';
@@ -114,7 +115,7 @@ async function setup(o: { origin?: string; fleetUser?: boolean } = {}): Promise<
       const out = await add.handler(req as never, ctx as never);
       if (c.afterAdd) c.peer = c.afterAdd;
       return out;
-    } }],
+    } }, projectRemoveCall({ paths: p, configDir, config: () => loadHarnessConfig(root), store, now: () => Date.now() })],
     gitStream: { paths: p, hooksDir: hooksDir() },
   };
   const server = new SocketServer(deps);
@@ -125,8 +126,8 @@ async function setup(o: { origin?: string; fleetUser?: boolean } = {}): Promise<
 
 interface Run { code: number | null; stdout: string; stderr: string }
 
-function run(c: Ctx, args: string[], o: { env?: Record<string, string>; cwd?: string } = {}): Promise<Run> {
-  const child = spawn(process.execPath, ['--import', TSX, FLEET, 'project', 'add', ...args], {
+function run(c: Ctx, args: string[], o: { env?: Record<string, string>; cwd?: string; sub?: string } = {}): Promise<Run> {
+  const child = spawn(process.execPath, ['--import', TSX, FLEET, 'project', o.sub ?? 'add', ...args], {
     cwd: o.cwd ?? REPO,
     env: { PATH: [c.bin, path.dirname(process.execPath), process.env.PATH ?? '/usr/bin:/bin'].join(':'), HOME: c.home, LANG: process.env.LANG ?? 'C.UTF-8', ...o.env },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -233,6 +234,29 @@ describe('fleet project add', { timeout: 180_000 }, () => {
     assert.match(r.stderr, /git push fleet main/);
     assert.ok(fs.existsSync(fileOf(c, `local/${USER}/widget`)), 'the project was not created');
     assert.equal(sh(c.checkout, ['config', '--get', 'remote.fleet.url']), `fleet::local/${USER}/widget`);
+  });
+});
+
+describe('fleet project add: the starter merge.json, then fleet project remove', { timeout: 180_000 }, () => {
+  it('add prints the starter it wrote; remove archives, drops the checkout\'s remote fleet, and a second remove is refused', async () => {
+    const c = await setup();
+    const add = await run(c, [c.checkout, '--account', 'owner', ...sock(c)]);
+    assertExit(add, 0);
+    const key = /project (\S+): remote fleet/.exec(add.stdout)![1]!;
+    assert.match(add.stdout, /wrote a starter projects\/.*\.merge\.json/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(c.configDir, 'projects', `${key}.merge.json`), 'utf8')).land, 'build', 'local: land build');
+    const again = await run(c, [c.checkout, '--account', 'owner', ...sock(c)]);
+    assertExit(again, 0);
+    assert.match(again.stdout, /kept the existing/);
+
+    const rm = await run(c, [key, ...sock(c)], { sub: 'remove' });
+    assertExit(rm, 0);
+    assert.match(rm.stdout, /archived in .*archive/);
+    assert.match(rm.stdout, /removed the remote fleet/);
+    assert.equal(gitTry(c.checkout, ['config', '--get', 'remote.fleet.url']).status, 1);
+    assert.equal(fs.existsSync(fileOf(c, key)), false);
+    assertExit(await run(c, [key, ...sock(c)], { sub: 'remove' }), 1);
+    assertOwnerUntouched(c);
   });
 });
 

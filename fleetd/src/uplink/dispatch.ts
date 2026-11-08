@@ -17,8 +17,8 @@ import type { ProjectInference } from './project.ts';
 
 export type Channel = 'connector' | 'web';
 
-/** Never on any channel (whatever the lists below say): token, gc, pause, resume, stop, project_add, attach, detach, poll_wakes. */
-export const NEVER: ReadonlySet<string> = new Set(['token', 'gc', 'pause', 'resume', 'stop', 'project_add', 'attach', 'detach', 'poll_wakes', 'git_stream']);
+/** Never on any channel (whatever the lists below say): token, gc, pause, resume, stop, project_add, project_remove, attach, detach, poll_wakes. */
+export const NEVER: ReadonlySet<string> = new Set(['token', 'gc', 'pause', 'resume', 'stop', 'project_add', 'project_remove', 'attach', 'detach', 'poll_wakes', 'git_stream']);
 
 /** Per channel (STEP-5-PLAN §4). approve and deny are the web app's only: the connector never approves. */
 export const ALLOW: Readonly<Record<Channel, ReadonlySet<string>>> = {

@@ -17,6 +17,7 @@ const schema = z.strictObject({
   object_format: z.string(),
   branch: z.string(),
   forge_remote: z.string().optional(),
+  merge: z.unknown().optional(),   // checked against MergeSchema by projectCreate
 });
 
 export function projectAddCall(deps: ProjectCreateDeps): CallSpec<ProjectCreateReq, ProjectCreateRes> {

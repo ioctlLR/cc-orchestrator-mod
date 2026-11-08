@@ -87,6 +87,7 @@ import { parcelImportCall } from '../socket/handlers/parcel-import.ts';
 import { parcelCalls, type ParcelDeps } from '../socket/handlers/parcels.ts';
 import { pauseCall } from '../socket/handlers/pause.ts';
 import { projectAddCall } from '../socket/handlers/project-add.ts';
+import { projectRemoveCall } from '../socket/handlers/project-remove.ts';
 import { resultCall } from '../socket/handlers/result.ts';
 import { resumeCall } from '../socket/handlers/resume.ts';
 import { stopCall } from '../socket/handlers/stop.ts';
@@ -619,6 +620,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
       const calls = [
         ...buildCalls({ engine: kicking, gate: gateCalls, monitor, keyStatus: () => readRouterKey(p.routerKey), store, config, dev: args.dev, anthropicState }),
         projectAddCall({ paths: p, configDir: p.configDir, config }),
+        projectRemoveCall({ paths: p, configDir: p.configDir, config, store, now: () => clock.now() }),
         ...parcelCalls(parcelDeps), parcelImportCall(parcelDeps),
         resultCall({ store, config, paths: p }), guideCall({ store, config }), gcCall({ store, config, cleanup }),
         pauseCall({ config, scheduler: sched }), resumeCall({ config, scheduler: sched }), stopCall({ config, scheduler: sched }),

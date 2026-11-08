@@ -6,6 +6,7 @@
 //   fleet token set <account> [--config-dir <dir>]
 //   fleet github-token set <account> [--owner <github user or org>] [--config-dir <dir>]
 //   fleet project add <checkout> --account <a> [--source local|GitHub --org <o>] [--socket <path>]
+//   fleet project remove <key> [--purge] [--socket <path>]
 //
 // project add (2a, reworked for the G133 ruling; DESIGN §2b Projects and "Git through fleetd"): run by
 // the owner, a client of fleetd. It reads the checkout (src/git/checkout.ts) and decides the key,
@@ -26,9 +27,11 @@
 // dir defaults to $HOME/.config/fleet; a missing one is created, each level 0750 (G32). It makes no
 // socket call. The key never reaches stdout, stderr, a log, process.env, an error message or argv.
 
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { atomicWrite } from '../util/atomic-write.ts';
+import { draftMerge } from './merge-starter.ts';
 import { checkKeyFlags, ownerGit, projectKeyFor, readCheckout } from '../git/checkout.ts';
 import { ownerBaseGitEnv } from '../git/env.ts';
 import { signalLiveGit } from '../git/run.ts';
@@ -45,6 +48,7 @@ const USAGE = [
   `       ${DEPLOY_STAGE_USAGE}`,
   `       ${DEPLOY_INSTALL_USAGE}`,
   '       fleet project add <checkout> --account <a> [--source local|GitHub --org <o>] [--socket <path>]',
+  '       fleet project remove <source>/<org>/<repo> [--purge] [--socket <path>]',
 ].join('\n');
 
 async function routerKeySet(args: string[]): Promise<void> {
@@ -153,19 +157,28 @@ async function projectAddCmd(args: string[]): Promise<void> {
     throw new Refusal('the checkout already has a remote fleet with a pushurl but no url; fix or remove it first');
   }
 
+  // ---- the starter merge.json, drafted here (fleetd never reads the checkout) ----
+  const head = k.forgeRemote === undefined ? undefined : await ownerGit(co.top, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']);
+  const defaultBranch = head?.code === 0 && head.stdout.trim().startsWith('origin/') ? head.stdout.trim().slice('origin/'.length) : undefined;
+  const merge = draftMerge({
+    top: co.top, branch: co.branch, forge: k.forgeRemote !== undefined, mergeName: `projects/${key}.merge.json`,
+    ...(defaultBranch !== undefined ? { defaultBranch } : {}),
+  });
+
   // ---- fleetd creates the project ----
   let reply;
   try {
     reply = await callFleetd(socket, 'project_add', {
       source: k.source, org: k.org, repo: k.repo, account, checkout: co.top, object_format: co.format, branch: co.branch,
       ...(k.forgeRemote !== undefined ? { forge_remote: k.forgeRemote } : {}),
+      merge,
     });
   } catch (error) {
     if (error instanceof SocketError) throw new Refusal(error.message);
     throw error;
   }
   if (reply.status !== 200 || reply.json?.ok !== true) throw new Refusal(replyMessage(reply));
-  const data = reply.json.data as { key?: unknown; remote?: unknown; branch_exists?: unknown };
+  const data = reply.json.data as { key?: unknown; remote?: unknown; branch_exists?: unknown; merge?: unknown };
   if (data?.key !== key || data.remote !== remote || typeof data.branch_exists !== 'boolean') {
     throw new Refusal(`fleetd's answer to project_add is not for ${key}: ${JSON.stringify(data)}`);
   }
@@ -190,6 +203,50 @@ async function projectAddCmd(args: string[]): Promise<void> {
     }
   }
   process.stdout.write(`project ${key}: remote fleet = ${remote}, ${co.branch} ${data.branch_exists ? 'already there' : 'pushed'}\n`);
+  if (data.merge === 'written') {
+    process.stdout.write(`wrote a starter projects/${key}.merge.json in fleet's config; check it (sudo -u fleet) before the first task:\n${JSON.stringify(merge, null, 2)}\n`);
+  } else if (data.merge === 'kept') {
+    process.stdout.write(`kept the existing projects/${key}.merge.json\n`);
+  }
+}
+
+// project remove (owner, 2026-11-06; archive by default, 2026-11-08): fleetd archives (or with --purge deletes) the
+// project's clone and config and deletes its caches (src/git/project-remove.ts), refusing while a pipeline is open.
+// Then the checkout's remote `fleet` is removed when it is exactly `fleet::<key>`; the checkout is otherwise untouched.
+async function projectRemoveCmd(args: string[]): Promise<void> {
+  let purge = false;
+  let socketFlag: string | undefined;
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--purge') purge = true;
+    else if (a === '--socket' || a.startsWith('--socket=')) {
+      const v = a === '--socket' ? args[++i] : a.slice('--socket='.length);
+      if (v === undefined || v === '') throw new UsageError('--socket needs a value');
+      socketFlag = v;
+    } else if (a.startsWith('-')) throw new UsageError(`unknown flag ${a}`);
+    else positional.push(a);
+  }
+  if (positional.length !== 1) throw new UsageError('project remove takes one project key (<source>/<org>/<repo>)');
+  const key = positional[0]!;
+  const socket = socketFlag !== undefined ? path.resolve(socketFlag) : fleetSocket();
+  let reply;
+  try {
+    reply = await callFleetd(socket, 'project_remove', { key, ...(purge ? { purge } : {}) });
+  } catch (error) {
+    if (error instanceof SocketError) throw new Refusal(error.message);
+    throw error;
+  }
+  if (reply.status !== 200 || reply.json?.ok !== true) throw new Refusal(replyMessage(reply));
+  const data = reply.json.data as { archived?: unknown; checkout?: unknown };
+  process.stdout.write(typeof data.archived === 'string'
+    ? `project ${key} removed; its clone and config are archived in ${data.archived}\n` : `project ${key} removed and deleted\n`);
+  if (typeof data.checkout !== 'string' || !fs.existsSync(data.checkout)) return;
+  const url = await ownerGit(data.checkout, ['config', '--get', 'remote.fleet.url']);
+  if (url.code !== 0 || url.stdout.trim() !== `fleet::${key}`) return;
+  const r = await ownerGit(data.checkout, ['remote', 'remove', 'fleet']);
+  process.stdout.write(r.code === 0 ? `removed the remote fleet from ${data.checkout}\n`
+    : `the remote fleet in ${data.checkout} is left (${r.stderr.trim()}); remove it with git remote remove fleet\n`);
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -222,6 +279,10 @@ async function main(argv: string[]): Promise<number> {
     }
     if (cmd === 'project' && sub === 'add') {
       await projectAddCmd(rest);
+      return 0;
+    }
+    if (cmd === 'project' && sub === 'remove') {
+      await projectRemoveCmd(rest);
       return 0;
     }
     throw new UsageError(cmd === undefined ? 'no command' : `unknown command ${[cmd, sub].filter(Boolean).join(' ')}`);

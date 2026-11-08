@@ -92,7 +92,7 @@ export interface CallSpec<Req, Res> {
   schema: ZodType<Req>;
   /** §2b allowlisted: refused (403) to a peer authorizePeer refuses. */
   acting: boolean;
-  /** false: the call carries no envelope (an acting CLI call with no attachment: project_add). */
+  /** false: the call carries no envelope (an acting CLI call with no attachment: project_add, project_remove). */
   envelope?: false;
   /** Only an account with git rights (`engineer: true`, DESIGN §2b "Git through fleetd") may make it; needs acting. */
   gitRights?: true;
@@ -120,7 +120,7 @@ export interface BuiltinSpec<Req, Res> extends Omit<CallSpec<Req, Res>, 'envelop
 }
 
 /** The calls that act for a person (DESIGN §2b; key status G10; project_add, 2a). `git_stream` is an Upgrade route with the same checks (server.ts). */
-export const ACTING_CALLS = ['approve', 'deny', 'grants', 'revoke', 'token', 'project_add'] as const;
+export const ACTING_CALLS = ['approve', 'deny', 'grants', 'revoke', 'token', 'project_add', 'project_remove'] as const;
 export type ActingCall = typeof ACTING_CALLS[number];
 
 /** Calls registered in step 1 but answered 501 until the build step named here implements them
