@@ -35,6 +35,8 @@ export interface DelegateInput {
   jobDir: string;
   prompt: string;                    // the type's system_prompt_file text
   skills: Record<string, string>;    // skill name → its markdown text (may hold more than the type declares)
+  /** D-P10: a Gradle project's offline build environment (gradle.ts gradleSpec); PATH is ESA's, so it is dropped. */
+  build?: { env: Record<string, string>; ro: string[]; rw: string[] };
 }
 
 /** <esaState>/jobs/<task>-<attemptN> (§3 1b; X5; safe beside ESA's own j-<hex> job ids; G93 rejected:
@@ -87,6 +89,12 @@ export function buildDelegate(i: DelegateInput): DelegateSpec {
     rw_binds: [artifactDir],
     spill_dir: artifactDir,
   };
+  if (i.build !== undefined) {
+    const { PATH: _path, ...env } = i.build.env;
+    d.env = env;
+    d.ro_binds = [...d.ro_binds!, ...i.build.ro];
+    d.rw_binds = [...d.rw_binds!, ...i.build.rw];
+  }
   if (home_binds) d.home_binds = home_binds;
   if (t.max_questions !== undefined) d.max_questions = t.max_questions;
   if (spec.handoff !== undefined) d.handoff = spec.handoff;

@@ -228,6 +228,8 @@ export function gradleRun(o: { cache: string; worktree: string; merge: MergeConf
     env: {
       JAVA_HOME: javaHome, ANDROID_HOME: sdk, ANDROID_USER_HOME: androidUser, GRADLE_USER_HOME: home,
       GRADLE_RO_DEP_CACHE: gradleCache(o.cache).ro, GRADLE_OPTS: '-Dorg.gradle.daemon=false',
+      // ESA jobs cannot set PATH (ESA refuses it), so the binary is named here too: `"$FLEET_GRADLE" --offline …`.
+      FLEET_GRADLE: bin,
       PATH: [path.dirname(bin), path.dirname(java), DEFAULT_PATH].join(':'),
     },
     ro: [o.cache],
@@ -236,13 +238,14 @@ export function gradleRun(o: { cache: string; worktree: string; merge: MergeConf
 }
 
 /**
- * gradleRun for a script run of `key`'s project when its merge.json lists gradle, else nothing: the cache is the
- * bootstrap's (<paths.pkg>/<key>/gradle), the scratch <paths.tasks>/<task>/gradle-scratch. `done` removes the scratch.
+ * gradleRun for a script run or ESA job of `key`'s project when its merge.json lists gradle, else nothing: the
+ * cache is the bootstrap's (<paths.pkg>/<key>/gradle), the scratch `scratch` (default
+ * <paths.tasks>/<task>/gradle-scratch). `done` removes the scratch.
  */
-export function gradleSpec(o: { paths: Pick<Paths, 'pkg' | 'tasks' | 'configDir'>; key: string; merge: MergeConfig; worktree: string; tools: Tools; task: number }):
+export function gradleSpec(o: { paths: Pick<Paths, 'pkg' | 'tasks' | 'configDir'>; key: string; merge: MergeConfig; worktree: string; tools: Tools; task: number; scratch?: string }):
   { env: Record<string, string>; ro: string[]; rw: string[]; done: () => void } | undefined {
   if (!o.merge.ecosystems.includes('gradle')) return undefined;
-  const scratch = path.join(o.paths.tasks, String(o.task), 'gradle-scratch');
+  const scratch = o.scratch ?? path.join(o.paths.tasks, String(o.task), 'gradle-scratch');
   fs.rmSync(scratch, { recursive: true, force: true });
   const run = gradleRun({
     cache: path.join(o.paths.pkg, ...o.key.split('/'), 'gradle'), worktree: o.worktree, merge: o.merge, tools: o.tools,

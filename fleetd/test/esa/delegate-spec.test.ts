@@ -173,3 +173,12 @@ test('jobDirFor: <esaState>/jobs/<task>-<attemptN>, absolute', () => {
   assert.equal(jobDirFor('/s/esa', 7, 3), '/s/esa/jobs/7-3');
   assert.ok(path.isAbsolute(jobDirFor('/s/esa', 7, 3)));
 });
+
+test('D-P10: a Gradle build environment adds its env without PATH, its cache read-only and its scratch writable', () => {
+  const bare = buildDelegate(input());
+  assert.equal(bare.env, undefined, 'no env without a build');
+  const d = buildDelegate(input({ build: { env: { JAVA_HOME: '/j', FLEET_GRADLE: '/c/dist/g/bin/gradle', PATH: '/c/dist/g/bin:/usr/bin' }, ro: ['/pkg/gradle'], rw: ['/jobs/42-1/gradle-scratch'] } }));
+  assert.deepEqual(d.env, { JAVA_HOME: '/j', FLEET_GRADLE: '/c/dist/g/bin/gradle' }, 'ESA refuses PATH');
+  assert.deepEqual(d.ro_binds, [...bare.ro_binds!, '/pkg/gradle']);
+  assert.deepEqual(d.rw_binds, [...bare.rw_binds!, '/jobs/42-1/gradle-scratch']);
+});

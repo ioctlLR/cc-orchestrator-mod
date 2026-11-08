@@ -2,7 +2,7 @@
 
 ## For humans
 
-What changed: 2026-11-08 08:10 -06:00. Built (not deployed): the Gradle bootstrap, the offline build environment for land and the pre-judge, the fleet-wide keystore, land building PR projects before the push (R4, your default) and keeping `outputs` as artifacts, and APK downloads. R5 (the dependency report) is not built yet; only the check that refuses repositories outside the package hosts is. A live run through fleetd's own sandbox and egress proxy built Rounds' APK. Still open: QA's Gradle runs (wait on ESA's per-job env), the deploy, and each app's merge.json (drafts below). 2026-11-08 07:00 -06:00. R1, R2 and R3 ruled (defaults; R3 fleet-wide "for now"). The Rounds offline spike passed: debug APK built offline in bwrap in 40 s, NDK and CMake included. R4 and R5 still open. 2026-11-06 23:30 -06:00. First version, after the offline-Gradle spike. Nothing is built yet: it waits on your rulings below.
+What changed: 2026-11-08 08:45 -06:00. QA's local workers now get the Gradle environment too (ESA at 9bbacde). ESA won't let a job set PATH, so commands name the Gradle binary as `"$FLEET_GRADLE"`; the merge.json drafts below use it everywhere. 2026-11-08 08:10 -06:00. Built (not deployed): the Gradle bootstrap, the offline build environment for land and the pre-judge, the fleet-wide keystore, land building PR projects before the push (R4, your default) and keeping `outputs` as artifacts, and APK downloads. R5 (the dependency report) is not built yet; only the check that refuses repositories outside the package hosts is. A live run through fleetd's own sandbox and egress proxy built Rounds' APK. Still open: QA's Gradle runs (wait on ESA's per-job env), the deploy, and each app's merge.json (drafts below). 2026-11-08 07:00 -06:00. R1, R2 and R3 ruled (defaults; R3 fleet-wide "for now"). The Rounds offline spike passed: debug APK built offline in bwrap in 40 s, NDK and CMake included. R4 and R5 still open. 2026-11-06 23:30 -06:00. First version, after the offline-Gradle spike. Nothing is built yet: it waits on your rulings below.
 Human section checked: 2026-11-08 08:10 -06:00
 
 **Read this first**
@@ -34,8 +34,8 @@ Human section checked: 2026-11-08 08:10 -06:00
 
 1. `fleetd/bin/fleet deploy`, then the fleetd restart. No store migration. fleetd makes the keystore on the first Gradle build (`~fleet/.config/fleet/android/debug.keystore`; back it up).
 2. Each app's merge.json gets the lines below (merged into what it has), copied into fleet's config dir with `sudo -u fleet`.
-   - Rounds: `"ecosystems": ["gradle"]`, `"unit_test": "gradle --offline testDebugUnitTest"`, `"build": "gradle --offline assembleDebug"`, `"outputs": ["app/build/outputs/apk/debug/*.apk"]`, `"gradle": { "tasks": ["assembleDebug", "testDebugUnitTest"] }`.
-   - RoadToHighcrest: `"ecosystems": ["npm", "gradle"]`, `"gradle": { "root": "android" }`, `"build": "npm run build && npx cap sync android && cd android && gradle --offline assembleDebug"`, `"outputs": ["android/app/build/outputs/apk/debug/*.apk"]`. Unchecked: whether `cap sync` works with no network.
+   - Rounds: `"ecosystems": ["gradle"]`, `"unit_test": "\"$FLEET_GRADLE\" --offline testDebugUnitTest"`, `"build": "\"$FLEET_GRADLE\" --offline assembleDebug"`, `"outputs": ["app/build/outputs/apk/debug/*.apk"]`, `"gradle": { "tasks": ["assembleDebug", "testDebugUnitTest"] }`.
+   - RoadToHighcrest: `"ecosystems": ["npm", "gradle"]`, `"gradle": { "root": "android" }`, `"build": "npm run build && npx cap sync android && cd android && \"$FLEET_GRADLE\" --offline assembleDebug"`, `"outputs": ["android/app/build/outputs/apk/debug/*.apk"]`. Unchecked: whether `cap sync` works with no network.
 3. The first task on each app is the real test as `fleet`.
 4. Until bootstrap asks are wired (G423), a card that changes a Gradle build file fails its bootstrap instead of asking you (R1's ask is a refusal for now).
 
@@ -99,7 +99,8 @@ Human section checked: 2026-11-08 08:10 -06:00
 - Worker `files.ts`: `contentType()`, `.apk` → `application/vnd.android.package-archive`.
 - Tests: `gradle.test.ts` 12, `land.test.ts` +4, Worker +1; fleetd 6104/0 (5 skipped), Worker 34/0.
 - Live, 2026-11-08 08:00 (owner's user, `~/.cache/fleet/spike/rounds-2026-11-08/live-src/live.mts`): Rounds' fetch steps through `EgressProxy` + `netLine`, then the offline build through `scriptLine` with `gradleRun`'s env. fetch-dist 2 s, warm 98 s, snapshot, offline `clean assembleDebug` 41 s, APK 52 MB, no egress refusals.
-- Not built: the R5 dependency report (`group:name:version` added or removed between snapshots); ESA job env and `buildDelegate` (step 1, 3's second half: QA's Gradle runs), the fact-gatherer prompt line, the emulator runner.
+- 08:45: ESA's per-job `env` landed (ESA 9bbacde: `delegate({ env })`, refusing `ESA_*`, `PI_*`, `PATH`, `HOME`); root `package.json` `config.esa_commit` bumped and re-vendored. `buildDelegate` takes `build` (gradleSpec's env without PATH, the cache in `ro_binds`, the scratch in `rw_binds`); `EsaBackend.launch` makes it for a Gradle project, the scratch at `<jobDir>/gradle-scratch`, removed in `#recEnd` (every end path) and with the job dir by cleanup. `gradleRun` adds `FLEET_GRADLE` (the binary) since ESA keeps PATH. fleetd 6105/0.
+- Not built: the R5 dependency report (`group:name:version` added or removed between snapshots), the fact-gatherer prompt line (cite Gradle commands as `"$FLEET_GRADLE" --offline <task>`), the emulator runner. Not run live: an ESA job with the Gradle env (needs a local model on the shared GPU).
 
 ### Order and tests
 

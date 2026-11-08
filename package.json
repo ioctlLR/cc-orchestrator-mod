@@ -3,7 +3,7 @@
   "private": true,
   "workspaces": ["fleetd"],
   "config": {
-    "esa_commit": "78a8056418aad6d8d772a9ca81d38a929153c2b2",
+    "esa_commit": "9bbacdef10b7f64d983309896062f4ec241d9247",
     "pi_version": "1.5.0"
   },
   "scripts": {

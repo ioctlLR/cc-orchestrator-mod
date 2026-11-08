@@ -114,6 +114,7 @@ import { log } from '../util/log.ts';
 import { activeBudgetMs } from '../watch/active-time.ts';
 import { LoopDetector, type FeedObs, type LoopTrigger, type TreeHashFn } from '../watch/loops.ts';
 import { buildDelegate, jobDirFor } from './delegate-spec.ts';
+import { gradleSpec } from '../runners/bootstrap/gradle.ts';
 import { EventRecorder, type LeaseFact, endingToEvent } from './events.ts';
 import { esaJobDir } from './handoff-file.ts';
 import type { LeasePool } from './leases.ts';
@@ -188,6 +189,8 @@ interface Pinned { tool: string; groups: CitationGroup[] }
 /** One launch: its spec, its job once known, and what its events and calls have told the backend. */
 interface Attempt {
   spec: LaunchSpec;
+  /** D-P10: removes the Gradle scratch when the attempt ends. */
+  cleanup?: () => void;
   job: string | undefined;
   /** call_id → whether that call was denied (the gate's verdict, or the backend's for a bad ask_parent). */
   denied: Map<string, boolean>;
@@ -297,11 +300,21 @@ export class EsaBackend implements AgentBackend {
         if (t !== undefined) throw new Error(`agent type ${type.name}: writable home bind ${b.path} resolves to ${r}, which overlaps the toolchain bind ${t}`);
       }
     }
+    // D-P10: a Gradle project's job gets the offline build environment; its scratch is in the job dir, removed
+    // when the attempt ends (and with the job dir by cleanup). A refusal is this attempt's failure.
+    const jobDir = jobDirFor(this.#d.paths.esaState, spec.task.id, spec.attemptN);
+    const key = this.#d.store.tasks.get(spec.task.root)?.project ?? null;
+    const merge = key === null ? undefined : cfg.projects.get(key)?.merge;
+    const build = merge === undefined || key === null ? undefined : gradleSpec({
+      paths: this.#d.paths, key, merge, worktree: spec.worktree, tools: fleetTools(this.#home), task: spec.task.id,
+      scratch: path.join(jobDir, 'gradle-scratch'),
+    });
     const a = this.#attempt(spec);
+    if (build !== undefined) a.cleanup = build.done;
     const delegate = buildDelegate({
       spec, profile, profiles: cfg.esaProfiles, lease: this.#d.leases.for(prof.model),
       onToolCall: (job, call, o) => this.#onToolCall(a, job, call, o.signal),
-      jobDir: jobDirFor(this.#d.paths.esaState, spec.task.id, spec.attemptN), prompt, skills,
+      jobDir, prompt, skills, ...(build !== undefined ? { build } : {}),
     });
 
     // The tree at launch: seen, not progress (queued, so the first call waits for it).
@@ -1059,6 +1072,7 @@ export class EsaBackend implements AgentBackend {
 
   /** The launch is over: the recorder ends the attempt, or only this launch's job while another launch of it lives. */
   #recEnd(a: Attempt): void {
+    try { a.cleanup?.(); } catch (e) { log('warn', 'esa: the Gradle scratch could not be removed', { task: a.spec.task.id, error: String(e) }); }
     if (!this.#recording.delete(a)) return;
     const now = this.#d.clock.now();
     for (const x of this.#recording) {
