@@ -37,6 +37,7 @@ Human section checked: 2026-11-08 08:10 -06:00
    - Rounds: `"ecosystems": ["gradle"]`, `"unit_test": "gradle --offline testDebugUnitTest"`, `"build": "gradle --offline assembleDebug"`, `"outputs": ["app/build/outputs/apk/debug/*.apk"]`, `"gradle": { "tasks": ["assembleDebug", "testDebugUnitTest"] }`.
    - RoadToHighcrest: `"ecosystems": ["npm", "gradle"]`, `"gradle": { "root": "android" }`, `"build": "npm run build && npx cap sync android && cd android && gradle --offline assembleDebug"`, `"outputs": ["android/app/build/outputs/apk/debug/*.apk"]`. Unchecked: whether `cap sync` works with no network.
 3. The first task on each app is the real test as `fleet`.
+4. Until bootstrap asks are wired (G423), a card that changes a Gradle build file fails its bootstrap instead of asking you (R1's ask is a refusal for now).
 
 <!-- agents: read the whole file. Humans can stop here. -->
 
@@ -91,7 +92,7 @@ Human section checked: 2026-11-08 08:10 -06:00
 - `src/runners/bootstrap/gradle.ts`: the driver, `gradleRun`/`gradleSpec` (the build environment), `ensureKeystore`. Departures from the plan above:
   - The distribution is fetched by a fleet-owned step, `fetch-dist` (curl, sha256 check when the properties carry one, unzip, `<cache>/dist/<name>`), not as a `Download`, because `downloads()` runs after the fetch. Only official `services.gradle.org` URLs are accepted. The download redirects to `github.com` and `release-assets.githubusercontent.com` (checked 2026-11-08). Those hosts are that step's own `Step.hosts`; `index.ts`'s net steps now add `s.hosts`. The step that runs the build scripts never gets them, and the repo's wrapper jar never runs.
   - Java ignores `HTTPS_PROXY`, so the warm step sets `JAVA_TOOL_OPTIONS` proxy properties from it.
-  - R1's ask is `preflight`: `git diff --name-only refs/heads/<target> -- <root>` in the worktree. Each changed build file is a `config` finding: `*.gradle*`, `libs.versions.toml`, wrapper properties and jar, `gradlew`, `gradle.properties`. A failed comparison is one finding too, never a pass.
+  - R1's ask is `preflight`: `git diff --name-only refs/heads/<target> -- <root>` in the worktree. Each changed build file is a `config` finding: `*.gradle*`, `libs.versions.toml`, wrapper properties and jar, `gradlew`, `gradle.properties`. A failed comparison is one finding too, never a pass. Until bootstrap asks are wired (G423, `wire.ts` answers every one `denied`), such an ask fails the card's bootstrap instead of asking you.
   - The keystore is copied into a writable per-run Android home under `<tasks>/<task>/gradle-scratch` (removed after), not bound: AGP 9 locks beside it, and the config dir is masked.
 - Tools: `java` (`/usr/lib/jvm/java-21-openjdk-amd64/bin/java`) and `androidSdk` (`/opt/android-sdk`) found at fixed places in `daemon/tools.ts`.
 - `land.ts`: `#runBuild` (Gradle env when merge.json lists gradle) for both modes; pr builds first when `build` is set; `#outputs` copies `outputs` glob matches (regular files inside the worktree, ≤ `FILE_MAX_BYTES`) to `<tasks>/<task>/outputs/` as `output` artifacts. `test-run.ts` gets the same env for the pre-judge.
