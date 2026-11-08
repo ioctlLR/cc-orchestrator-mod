@@ -37,7 +37,7 @@ Human section checked: 2026-11-06 08:05 -06:00
 7. After the Dismiss deploy: an item with nothing waiting on you has a Dismiss button. It resolves the item and returns to the inbox, where it shows "resolved" and drops out after 7 days.
 8. Held until after the 13:00 session (owner, 2026-11-06): the Ask test, an implementer task on `local/afward/fleet-s5` running `npm publish --dry-run` (grey, so it asks; the sandbox has no network). It needs `esa-profiles.json` first.
 
-**Results (owner, 2026-11-06):** 1, 2 and 3 pass; 6 looks right; 8 passed on 2026-11-06 (pipeline 8). 5 still needs a test task. 7: Dismiss resolves the item, but a resolved item stays in the list with a "resolved" badge for 7 days (`INBOX_RESOLVED_DAYS`), which reads as "did something"; how to show resolved items is the owner's call. The reboot test passed, and the Worker was redeployed with Dismiss. New owner todo: tasks should show which project they belong to (which surfaces: owner to say).
+**Results (owner, 2026-11-06):** 1, 2 and 3 pass; 6 looks right; 8 passed on 2026-11-06 (pipeline 8). 5 still needs a test task. 7: Dismiss resolves the item, but a resolved item stays in the list with a "resolved" badge for 7 days (`INBOX_RESOLVED_DAYS`), which reads as "did something"; how to show resolved items is the owner's call. Ruled 2026-11-08: hidden behind "Show resolved (n)"; built in the Worker (d696f29) and deployed 2026-11-08. The reboot test passed, and the Worker was redeployed with Dismiss. New owner todo: tasks should show which project they belong to (which surfaces: owner to say).
 
 ### Deploying Dismiss
 
