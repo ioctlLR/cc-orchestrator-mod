@@ -639,6 +639,8 @@ describe('rule ids (10a; DESIGN §6 Prose and guards)', () => {
     'gate.out-artifact', 'claude.write-in-flight',
     // 3k: a spec-revision verdict only on an escalation rung, with { kind, text } notes.
     'gate.revision-rung', 'gate.revision-notes',
+    // 2026-11-08: a send-back verdict names a node it can go to.
+    'gate.send-back-target',
   ];
   const whyOf = (command: string): string => {
     const r = splitBash(command);

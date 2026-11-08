@@ -1151,6 +1151,28 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
         'a clarification without revised');
     });
 
+    it('gate.send-back-target: a send-back must name a node it can go to (2026-11-08: Fable named "task 13")', async () => {
+      const verdict = (target?: string) => call('fleet_verdict', { decision: 'send-back', notes: 'n', citations: [], ...(target === undefined ? {} : { target }) });
+      const gate = seedAttempt(h, { type: judge, node: 'judge-card', fn: 'check' });
+      const allowed = (h.cfg.templates.get('software-like')!.nodes.find((n) => n.id === 'judge-card')!.send_back ?? []);
+      const reason = `target must be a node id of the template, one of: ${allowed.join(', ')} (not a task id)`;
+      assert.deepEqual(await check(gate, verdict('task 13')), { allow: false, rule: 'gate.send-back-target', reason });
+      assert.deepEqual([lastRow(gate).verdict, lastRow(gate).rule], ['deny', 'gate.send-back-target']);
+      assert.equal((await check(gate, verdict(allowed[0]))).allow, true);
+      if (allowed.length === 1) assert.equal((await check(gate, verdict())).allow, true, 'one target: it may be left out');
+
+      // An escalation rung: any node of the escalated task's template, and it must be named.
+      const failed = seedAttempt(h, { node: 'implement', root: rootOf(gate) });
+      const esc = h.store.escalations.create({ task: failed.task, trigger: { kind: 'attempts' }, rung: 'fable' });
+      const rung = seedAttempt(h, { type: judge, node: '@escalation', fn: 'check', root: rootOf(gate) });
+      h.store.db.prepare('UPDATE tasks SET trigger = ? WHERE id = ?').run(JSON.stringify({ escalation: esc }), rung.task);
+      const nodes = h.cfg.templates.get('software-like')!.nodes.map((n) => n.id);
+      assert.deepEqual(await check(rung, verdict('task 13')), { allow: false, rule: 'gate.send-back-target',
+        reason: `target must be a node id of the template, one of: ${nodes.join(', ')} (not a task id)` });
+      assert.equal((await check(rung, verdict())).allow, false, 'a rung names its target');
+      assert.equal((await check(rung, verdict('implement'))).allow, true);
+    });
+
     it('gate.citations: the validator\'s reason verbatim', async () => {
       const ref = seedAttempt(h);
       const groups = cite(LONG_HEADER);
@@ -1293,8 +1315,8 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
     const rules = h.store.attempts.toolCalls(ref.attempt).map((r) => r.rule);
     assert.deepEqual(rules, ['gate.check-only', 'gate.citations', 'gate.aborted', 'gate.internal', 'tool.not-among', null]);
     // gate.out-artifact (3c) fires in test/policy/gate-out-artifact.test.ts, which needs an artifact-dir fixture;
-    // gate.revision-rung and gate.revision-notes (3k) fire in "the gate's own denies" above, on check nodes.
-    const elsewhere = ['gate.out-artifact', 'gate.revision-rung', 'gate.revision-notes'];
+    // gate.revision-rung and gate.revision-notes (3k), and gate.send-back-target, fire in "the gate's own denies" above, on check nodes.
+    const elsewhere = ['gate.out-artifact', 'gate.revision-rung', 'gate.revision-notes', 'gate.send-back-target'];
     assert.deepEqual(ruleIds().filter((id) => id.startsWith('gate.') && !elsewhere.includes(id) && !rules.includes(id)), []);
   });
 

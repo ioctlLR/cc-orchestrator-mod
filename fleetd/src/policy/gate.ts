@@ -307,6 +307,20 @@ export class PolicyGate {
     }
   }
 
+  /** The node ids a send-back from this task may name: an escalation rung's, the escalated task's template nodes; a check's, its send_back. */
+  #sendBackTargets(task: TaskRow): string[] | undefined {
+    const { store } = this.#deps;
+    const nodesOf = (root: TaskId) => (store.pipelines.get(root)?.template_def as { nodes?: { id: string; send_back?: string[] }[] } | undefined)?.nodes;
+    if (task.node === ESCALATION_NODE) {
+      const id = (task.trigger as { escalation?: unknown } | null)?.escalation;
+      const esc = typeof id === 'number' ? store.escalations.get(id) : undefined;
+      const e = esc === undefined ? undefined : store.tasks.get(esc.task);
+      return e === undefined ? undefined : nodesOf(e.root)?.map((n) => n.id);
+    }
+    const node = nodesOf(task.root)?.find((n) => n.id === task.node);
+    return node === undefined ? undefined : node.send_back ?? [];
+  }
+
   /** Type grants (read per call, so a revoke is at once) and this task's and attempt's approvals; ref is the one source of ids. */
   #approvals(ref: AttemptRef): Approvals {
     const { store } = this.#deps;
@@ -337,6 +351,18 @@ export class PolicyGate {
       }
       const why = revisedError(call.input.revised, n.kind, ref.ctx.task.artifactDir);
       if (why !== undefined) return { allow: false, rule: 'gate.citations', reason: why };
+    }
+    // The engine throws on a send-back target that is not a node it can send back to, after the call was allowed, and the
+    // verdict is lost (2026-11-08: Fable named "task 13"); so deny it in-turn, naming the node ids that are valid.
+    if (call.tool === 'fleet_verdict' && call.input.decision === 'send-back') {
+      const allowed = this.#sendBackTargets(task);
+      const target = call.input.target;
+      const omitted = target === undefined && task.node !== ESCALATION_NODE && allowed?.length === 1;
+      if (allowed !== undefined && !omitted && (typeof target !== 'string' || !allowed.includes(target))) {
+        return { allow: false, rule: 'gate.send-back-target', reason: allowed.length === 0
+          ? 'this node has no send-back target; accept or escalate instead'
+          : `target must be a node id of the template, one of: ${allowed.join(', ')} (not a task id)` };
+      }
     }
     const groups = (call.input.citations ?? []) as CitationGroup[];
     const revised = call.tool === 'fleet_verdict' && Array.isArray(call.input.revised) ? call.input.revised as CitationGroup[] : [];

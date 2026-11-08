@@ -301,10 +301,11 @@ export class EsaBackend implements AgentBackend {
       }
     }
     // D-P10: a Gradle project's job gets the offline build environment; its scratch is in the job dir, removed
-    // when the attempt ends (and with the job dir by cleanup). A refusal is this attempt's failure.
+    // when the attempt ends (and with the job dir by cleanup). A refusal is this attempt's failure. Only a type with
+    // bash can run Gradle; one without (scout-local) never needs it, so an unwarmed cache cannot fail it (2026-11-08).
     const jobDir = jobDirFor(this.#d.paths.esaState, spec.task.id, spec.attemptN);
     const key = this.#d.store.tasks.get(spec.task.root)?.project ?? null;
-    const merge = key === null ? undefined : cfg.projects.get(key)?.merge;
+    const merge = key === null || !type.tools.includes('bash') ? undefined : cfg.projects.get(key)?.merge;
     const build = merge === undefined || key === null ? undefined : gradleSpec({
       paths: this.#d.paths, key, merge, worktree: spec.worktree, tools: fleetTools(this.#home), task: spec.task.id,
       scratch: path.join(jobDir, 'gradle-scratch'),

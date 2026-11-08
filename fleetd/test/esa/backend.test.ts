@@ -658,3 +658,17 @@ describe('home_binds resolved at launch (7g, G566)', () => {
     assert.deepEqual(l.delegated.spec.home_binds, [{ path: '.cache/uv', rw: true }]);
   });
 });
+
+describe('D-P10: the Gradle environment only for a type that can run commands (2026-11-08, scout-local)', () => {
+  it('a Gradle project with nothing warmed: a type without bash launches with no build env (it failed at launch before)', async () => {
+    const r = rig();
+    const { spec } = await testsSpec(r);
+    const key = r.h.store.tasks.get(spec.task.root)!.project!;
+    const project = r.h.cfg.projects.get(key as never)!;
+    (project as { merge?: unknown }).merge = { ...project.merge!, ecosystems: ['gradle'], gradle: { root: '.', tasks: ['assembleDebug'] } };
+    const readOnly = { ...spec.type, tools: spec.type.tools.filter((t) => t !== 'bash') };
+    const l = await launchTests(r, { type: readOnly, attemptId: spec.attemptId });
+    assert.equal(l.delegated.spec.env?.FLEET_GRADLE, undefined);
+    assert.equal(fs.existsSync(path.join(BASIC_CONFIG, 'android')), false, 'no keystore was made in the fixture tree');
+  });
+});
