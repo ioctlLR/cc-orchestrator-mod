@@ -139,7 +139,7 @@ describe('U1–U4 the dispatcher', () => {
   it('U8: the inbox lists, opens and marks seen per issue; reading unseen marks nothing', async () => {
     const { h, send } = await world();
     const rootA = pipeline(h.store, 'owner');
-    const rootB = pipeline(h.store, 'owner');
+    const rootB = pipeline(h.store, 'owner', null);
     const a = h.store.issues.raise({ account: 'owner', kind: 'ask', root: rootA, title: 'A', text: 'first' });
     h.clock.advance(10);
     const b = h.store.issues.raise({ account: 'owner', kind: 'completion', root: rootB, title: 'B', text: 'done' });
@@ -152,6 +152,8 @@ describe('U1–U4 the dispatcher', () => {
 
     const list = await send(frame('issues', {}, 'web'));
     assert.deepEqual(list.data.items.map((i: any) => [i.id, i.unseen, i.pending]), [[b, true, 0], [a, true, 3]]);
+    assert.deepEqual(list.data.items.map((i: any) => i.project), [null, 'local/afward/scratch'],
+      "each item carries its pipeline's project");
 
     const before = new SeenRepo(h.store).peek('owner').items.length;
     await send(frame('unseen', {}));
@@ -159,6 +161,7 @@ describe('U1–U4 the dispatcher', () => {
 
     const open = await send(frame('issue_open', { id: a }, 'web'));
     assert.equal(open.ok, true, JSON.stringify(open));
+    assert.equal(open.data.project, 'local/afward/scratch');
     assert.deepEqual(open.data.pending.map((p: any) => [p.kind, p.id ?? p.task]).sort(),
       [['ask', askA], ['check', check], ['question', q]].sort());
     const after = await send(frame('issues', {}, 'web'));

@@ -45,7 +45,7 @@ export const TOOLS: readonly Tool[] = [
     },
   },
   { name: 'fleet_status', call: 'status', inputSchema: none,
-    description: "Shows the fleet for this person's account: tasks running and queued, questions waiting for an answer, the counts by state and the local endpoint's health." },
+    description: "Shows the fleet for this person's account: tasks running and queued, the open pipelines with their project, questions waiting for an answer, the counts by state and the local endpoint's health." },
   { name: 'fleet_result', call: 'result',
     description: "Shows what a task produced: its state and outcome, its summary and handoff, its history, its latest tool calls and the artifacts it wrote. Takes the task id (a root id from fleet_assign, or a node's id from fleet_unseen); "
       + "for a pipeline's root it also lists the nodes. `artifact`, optional, names one of the task's artifacts to read (its first 64 KiB).",

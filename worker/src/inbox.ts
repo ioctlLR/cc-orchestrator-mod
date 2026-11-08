@@ -40,7 +40,7 @@ export function inboxBody(email: string, items: unknown[], showResolved = false)
     const pend = typeof i.pending === 'number' && i.pending > 0 ? `<span class="badge">${i.pending} waiting on you</span>` : '';
     const res = i.state === 'resolved' ? '<span class="badge">resolved</span>' : '';
     return `<li><a class="${i.unseen ? 'new' : ''}" href="/app/item/${Number(i.id)}">${s(i.title)}</a>${pend}${res}
-<div class="mute">${when(i.updated_at)} · ${s(i.last)}</div></li>`;
+<div class="mute">${when(i.updated_at)}${typeof i.project === 'string' ? ` · ${s(i.project)}` : ''} · ${s(i.last)}</div></li>`;
   });
   return `<h1>Fleet</h1><p class="mute">Signed in as ${esc(email)}. <a href="/app/notifications">Notifications</a></p>
 ${rows.length ? `<ul class="items">${rows.join('')}</ul>` : '<p>Nothing here yet.</p>'}
@@ -111,7 +111,7 @@ export function itemBody(data: unknown, report: unknown, link: string | null): s
   const events = Array.isArray(data.events) ? data.events.filter(isPlainObject) : [];
   const pending = Array.isArray(data.pending) ? data.pending.filter(isPlainObject) : [];
   return `<p><a href="/app">← Inbox</a></p><h1>${s(i.title)}</h1>
-<p class="mute">Issue ${Number(i.id)} · ${s(i.kind)} · ${s(i.state)}${i.root ? ` · pipeline ${Number(i.root)}` : ''}</p>
+<p class="mute">Issue ${Number(i.id)} · ${s(i.kind)} · ${s(i.state)}${i.root ? ` · pipeline ${Number(i.root)}` : ''}${typeof data.project === 'string' ? ` · ${s(data.project)}` : ''}</p>
 ${link ? `<p><a href="${esc(link)}" target="_blank" rel="noopener">Talk to Claude about this</a></p>` : ''}
 ${pending.map(pendingBox).join('')}
 ${!pending.length && i.state === 'open' ? `<div class="box">Nothing waits on you here. ${button('Dismiss', { call: 'dismiss', id: Number(i.id) })}<div class="out mute" role="status"></div></div>` : ''}

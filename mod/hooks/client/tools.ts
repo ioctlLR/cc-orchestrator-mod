@@ -56,7 +56,7 @@ const DESCRIPTIONS: Record<FleetTool, string> = {
     '`input` carries the goal and what done looks like (text or an object). `project` defaults to this chat\'s project; `deps`, `priority`, `judge`, `max_attempts`, `rounds` and `active_ms` are optional. ' +
     'Returns the root task id, which fleet_status, fleet_result, fleet_cancel and fleet_retry take.',
   fleet_status:
-    'Shows the fleet for this person\'s account: tasks running and queued, permission asks waiting for approval (in the fleet web app), the counts by state and the local endpoint\'s health.',
+    'Shows the fleet for this person\'s account: tasks running and queued, the open pipelines with their project, permission asks waiting for approval (in the fleet web app), the counts by state and the local endpoint\'s health.',
   fleet_result:
     'Shows what a task produced: its state and outcome, its summary and handoff, its history, its latest tool calls and the artifacts it wrote. Takes the task id (a root id from fleet_assign, or a node\'s id from a digest); ' +
     'for a pipeline\'s root it also lists the nodes. `artifact`, optional, names one of the task\'s artifacts to read (its first 64 KiB).',
@@ -185,6 +185,15 @@ async function status($: EngineInterface, options: FleetOptions): Promise<Answer
 
   const byState = Object.entries(counts).filter(([, n]) => isCount(n) && n > 0).map(([s, n]) => `${s} ${n as number}`)
   if (byState.length > 0) lines.push(`Tasks by state (open pipelines, and the last day's finished): ${byState.join(', ')}.`)
+  // Open pipelines with their project (owner, 2026-11-08); strings are fleetd's (keys, template and node ids), folded to one line.
+  const one = (v: unknown): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ') : '?')
+  const pipelines = Array.isArray(d.pipelines) ? d.pipelines.filter((p): p is Record<string, unknown> => isObject(p) && isId(p.root)) : []
+  if (pipelines.length > 0) lines.push('Open pipelines:')
+  for (const p of pipelines) {
+    const active = Array.isArray(p.active) ? p.active.filter(isObject).map((t) => `${one(t.node)} ${one(t.state)} (task ${isId(t.task) ? t.task : '?'})`) : []
+    const parent = isId(p.parent_task) ? `, spawned by task ${p.parent_task}` : ''
+    lines.push(`- ${String(p.root)}: ${one(p.template)} in ${p.project === null ? 'no project' : one(p.project)}${parent}; ${active.length > 0 ? active.join(', ') : 'nothing running'}`)
+  }
   const endpoint = isObject(d.endpoint) && typeof d.endpoint.state === 'string' ? d.endpoint.state : undefined
   if (endpoint !== undefined) lines.push(`Local endpoint: ${endpoint}.`)
   if (d.dev === true) lines.push('This is a dev fleetd.')

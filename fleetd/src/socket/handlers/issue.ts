@@ -36,6 +36,8 @@ export type Pending =
 
 export interface IssueRes {
   issue: IssueRow; events: IssueEvent[]; pending: Pending[];
+  /** The issue's pipeline's project (owner, 2026-11-08); null for a standalone issue or a pipeline with none. */
+  project: string | null;
   /** Only when the call carried a nonce: whether it is this issue's chat-link nonce. */
   link?: 'verified' | 'not-verified';
 }
@@ -76,8 +78,11 @@ export function pendingOf(store: Store, cfg: FleetConfig, issue: IssueRow): Pend
   return out;
 }
 
+const projectOf = (store: Store, issue: IssueRow): string | null =>
+  issue.root === null ? null : store.tasks.get(issue.root)?.project ?? null;
+
 const detail = (d: IssueDeps, issue: IssueRow): IssueRes =>
-  ({ issue, events: d.store.issues.events(issue.id), pending: pendingOf(d.store, d.config(), issue) });
+  ({ issue, events: d.store.issues.events(issue.id), pending: pendingOf(d.store, d.config(), issue), project: projectOf(d.store, issue) });
 
 const nonceOf = (store: Store, id: number): string | null =>
   (row(store.db, 'SELECT nonce FROM issues WHERE id = ?', id)?.nonce as string | null | undefined) ?? null;
@@ -112,6 +117,7 @@ export function issueOpenCall(deps: IssueDeps): CallSpec<{ id: number }, IssueRe
 
 export interface InboxItem {
   id: number; kind: string; title: string; state: IssueRow['state']; updated_at: number;
+  project: string | null;
   /** Has events this person has not seen (past both the account's cursor and the issue's own seen mark). */
   unseen: boolean;
   pending: number;
@@ -137,7 +143,7 @@ export function issuesCall(deps: IssueDeps): CallSpec<Record<string, never>, { i
         const top = Number(s?.top ?? 0);
         const last = deps.store.issues.events(id).at(-1)?.text ?? '';
         return {
-          id, kind: issue.kind, title: issue.title, state: issue.state, updated_at: issue.updated_at,
+          id, kind: issue.kind, title: issue.title, state: issue.state, updated_at: issue.updated_at, project: projectOf(deps.store, issue),
           unseen: top > Math.max(cur, Number(s?.seen ?? 0)), pending: pendingOf(deps.store, deps.config(), issue).length,
           last: last.length > 200 ? `${last.slice(0, 199)}…` : last,
         };

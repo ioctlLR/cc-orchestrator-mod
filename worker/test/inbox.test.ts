@@ -41,6 +41,14 @@ describe('the inbox pages', () => {
     expect(inboxBody('a@b', [items[0]])).not.toContain('resolved');
   });
 
+  it("shows each item's project, escaped, and nothing for an item without one", () => {
+    const list = inboxBody('a@b', [{ id: 1, title: 't', state: 'open', project: 'local/afward/<RoadToHighcrest>' }, { id: 2, title: 'u', state: 'open', project: null }]);
+    expect(list).toContain(' · local/afward/&#60;RoadToHighcrest&#62; · ');
+    expect(list).not.toContain('null');
+    expect(itemBody({ issue: { id: 1, title: 't', kind: 'ask', state: 'open', root: 5 }, events: [], pending: [], project: 'GitHub/ioctlLR/Rounds' }, undefined, null))
+      .toContain('pipeline 5 · GitHub/ioctlLR/Rounds');
+  });
+
   it('lists items on the web channel, escaped, and says so when the fleet is offline', async () => {
     const offline = await (await get('/app')).text();
     expect(offline).toContain('The fleet is offline');

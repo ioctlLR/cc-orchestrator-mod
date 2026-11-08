@@ -6,12 +6,13 @@
 // asks; endpoint is the llama-router health exactly as `endpoints` gives this peer; dev is
 // deps.dev; config_errors is the current config's errors (G3), shown only to an allowlisted peer
 // (ctx.actingAccount set), like the router key status (G10): a fleet-uid peer's answer has no such
-// key. Rules: describe('status (status.ts)') in test/socket/handlers.test.ts and test/daemon/e2e.test.ts.
+// key. pipelines (owner, 2026-11-08): the account's open pipelines, child pipelines included, by root, each with
+// its project and its node tasks not yet finished. Rules: describe('status (status.ts)') in test/socket/handlers.test.ts and test/daemon/e2e.test.ts.
 
 import { z } from 'zod';
 
 import type { ConfigError } from '../../config/types.ts';
-import { TASK_STATES, type AccountName, type TaskState } from '../../domain.ts';
+import { TASK_STATES, TERMINAL, type AccountName, type TaskId, type TaskState } from '../../domain.ts';
 import type { CallSpec } from '../protocol.ts';
 import { attachmentAccount, strict, visibleHealth, type VisibleHealth } from './common.ts';
 import type { HandlerDeps } from './index.ts';
@@ -30,6 +31,9 @@ export interface StatusRes {
   running: number;
   queued: number;
   asks_pending: number;
+  /** Open pipelines by root; `parent_task` only on a spawned one; `active` its unfinished node tasks in pipeline order. */
+  pipelines: { root: TaskId; template: string; project: string | null; parent_task?: TaskId;
+    active: { task: TaskId; node: string; state: TaskState }[] }[];
   endpoint: VisibleHealth;
   /** Allowlisted peers only. */
   config_errors?: ConfigError[];
@@ -59,6 +63,12 @@ export function statusCall(deps: HandlerDeps): CallSpec<Req, StatusRes> {
         running: counts.running,
         queued: counts.queued,
         asks_pending: deps.store.asks.pending(account).length,
+        pipelines: deps.store.pipelines.open(account).map((p) => ({
+          root: p.root, template: p.template, project: deps.store.tasks.get(p.root)?.project ?? null,
+          ...(p.parent_task == null ? {} : { parent_task: p.parent_task }),
+          active: deps.store.tasks.byRoot(p.root).filter((t) => t.node !== '@root' && !TERMINAL.has(t.state))
+            .map((t) => ({ task: t.id, node: t.node, state: t.state })),
+        })),
         endpoint: visibleHealth(view.health, allowlisted),
         ...(deps.anthropicState === undefined ? {} : { anthropic: [...deps.config().accounts].filter(([, a]) => a.anthropic != null)
           .map(([name]) => name).sort().map((a) => {

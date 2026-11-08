@@ -91,7 +91,7 @@
 // - grants { type? } → { grants: GrantRow[] }: the active (unrevoked) grants, every agent type's
 //   or one type's, ordered by id; household-wide (no account filter).
 // - revoke { grant } → store.grants.revoke(grant, actingAccount). Unknown → 404; already revoked → 409.
-// - status {} → { account, dev, counts, running, queued, asks_pending, endpoint } for the
+// - status {} → { account, dev, counts, running, queued, asks_pending, pipelines, endpoint } for the
 //   attachment's account: counts has every TASK_STATES key, counting the node tasks of that
 //   account's OPEN pipelines (child pipelines included, as they carry the account) plus the
 //   tasks finished in the last 24 h (so done and cancelled do not grow without bound), and never a
@@ -1037,6 +1037,27 @@ describe('status (status.ts)', () => {
     assert.deepEqual(data.counts, want);
     assert.equal(data.running, 3, 'the two open roots (running containers) are not counted');
     assert.equal(data.queued, 2);
+  });
+
+  it("lists the account's open pipelines with their project and unfinished node tasks; closed ones and other accounts' never", async () => {
+    const h = await start();
+    const s = h.store;
+    const p1 = pipeline(s);
+    const a = node(s, p1, { state: 'running', node: 'implement' });
+    node(s, p1, { state: 'done' });
+    const p2 = pipeline(s, 'owner', SCRATCH_TWO);
+    const spawn = node(s, p2, { state: 'done', fn: 'act', performer: null });
+    const c = pipeline(s, 'owner', SCRATCH_TWO);
+    s.db.prepare('UPDATE pipelines SET parent_task = ? WHERE root = ?').run(spawn, c);
+    const cq = node(s, c, { state: 'queued', node: 'facts' });
+    finish(s, (() => { const p3 = pipeline(s); node(s, p3, { state: 'done' }); return p3; })());
+    node(s, pipeline(s, 'second', NESTED), { state: 'running' });
+    const data = ok(await h.callAs(await h.attach(), 'status', {}));
+    assert.deepEqual(data.pipelines, [
+      { root: p1, template: 'linear', project: 'local/afward/scratch', active: [{ task: a, node: 'implement', state: 'running' }] },
+      { root: p2, template: 'linear', project: SCRATCH_TWO, active: [] },
+      { root: c, template: 'linear', project: SCRATCH_TWO, parent_task: spawn, active: [{ task: cq, node: 'facts', state: 'queued' }] },
+    ]);
   });
 
   it('tasks of a closed pipeline age out 24 h after they finished; open pipelines keep theirs', async () => {
