@@ -19,6 +19,9 @@
 //   stops the push. A Gradle project's build gets gradle.ts's offline environment. After a green build in either
 //   mode, the files merge.json's `outputs` globs match become the land task's artifacts (kind `output`), each a
 //   regular file inside the worktree and at most FILE_MAX_BYTES.
+// - script:build (owner, 2026-11-08; the `build` template): buildOnly runs merge.json's `build` the same way on the
+//   root's worktree (the target's head), whatever the land mode: no push, no PR, no qa-runs[]. Green → `build-ref`
+//   and the outputs as artifacts; a project with no build command is refused with an issue.
 
 import type { FleetConfig, MergeConfig } from '../config/types.ts';
 import type { Paths } from '../daemon/paths.ts';
@@ -73,6 +76,25 @@ export class Land {
     const where = this.#where(task);
     if (typeof where === 'string') return this.#refuse(task, 'land-config', where);
     return where.merge.land === 'build' ? this.#build(task, where) : this.#pr(task, where);
+  }
+
+  /** script:build: the project's build on the root's worktree, its outputs kept; never a push or a PR. */
+  async buildOnly(task: TaskRow): Promise<ScriptEvent> {
+    const w = this.#where(task);
+    if (typeof w === 'string') return this.#refuse(task, 'land-config', w);
+    const cmd = w.merge.build;
+    if (cmd === undefined || cmd.trim() === '') {
+      return this.#refuse(task, 'land-config', `project ${w.key} has no build command in its merge.json, so there is nothing to build`);
+    }
+    const rec = await this.#d.worktrees.ensureSpec(w.root);
+    const head = await headOf(this.#d.paths, w.key, rec.branch);
+    if (head === undefined) throw new Error(`build: the branch ${rec.branch} is not in the clone of ${w.key}`);
+    const r = await this.#runBuild(task, w, cmd, rec.worktree);
+    if (typeof r === 'string') return this.#refuse(task, 'land-config', r);
+    if (!r.ok) return { kind: 'script', task: task.id, ok: false, report: r.report };
+    this.#outputs(task, w, rec.worktree);
+    this.#d.artifacts.writeArtifact(task, 'build-ref', { head, report: r.report });
+    return { kind: 'script', task: task.id, ok: true, report: r.report };
   }
 
   /** The root's project, account and merge.json, or why the land cannot start. */

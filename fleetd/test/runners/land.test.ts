@@ -373,3 +373,42 @@ describe('land, D-P10: a pr project builds before the push (R4) and keeps its ou
     assert.equal(fx.store.artifacts.get(sp.land.id, 'a.apk'), undefined);
   });
 });
+
+describe('script:build (the build template; owner, 2026-11-08): build only, whatever the land mode', { skip: SKIP, timeout: 120_000 }, () => {
+  it('a pr project: the build runs on the root worktree, outputs and build-ref kept; no push, no gh, no qa-runs[]', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    forgeFor(fx, PR_KEY);
+    const sp = await seedSpec(fx, PR_KEY);
+    const r = rig(fx, { config: withMerge(fx, PR_KEY, { build: BUILD_CMD, outputs: ['out/*.apk'] }) });
+    r.onRun = (spec) => { fs.mkdirSync(path.join(spec.cwd, 'out'), { recursive: true }); fs.writeFileSync(path.join(spec.cwd, 'out', 'app-debug.apk'), 'APK'); };
+    const ev = await r.land.buildOnly(sp.land);
+    assert.deepEqual({ ok: ev.ok, report: ev.report }, { ok: true, report: r.reports[0] });
+    assert.equal(r.runs.length, 1);
+    assert.equal(r.runs[0]!.line, 'script', 'no network');
+    assert.equal(fs.realpathSync(r.runs[0]!.cwd), fs.realpathSync(sp.rec.worktree));
+    assert.equal(fx.store.artifacts.get(sp.land.id, 'app-debug.apk')?.kind, 'output');
+    assert.equal((read(fx, sp.land.id, 'build-ref') as { head: string }).head, sp.head);
+    assert.equal(read(fx, sp.land.id, 'qa-runs[]'), undefined);
+    assert.equal(pushes(fx).length, 0);
+    assert.equal(ghCalls(s).length, 0);
+  });
+
+  it('red: ok false with the report, no outputs; no build command: refused with an owner issue, nothing run', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    const sp = await seedSpec(fx, BUILD_KEY);
+    const r = rig(fx, { config: withMerge(fx, BUILD_KEY, { outputs: ['out/*'] }) });
+    r.onRun = (spec) => { fs.mkdirSync(path.join(spec.cwd, 'out'), { recursive: true }); fs.writeFileSync(path.join(spec.cwd, 'out', 'a.apk'), 'x'); };
+    r.result = { ok: false, code: 1, reason: 'exit 1' };
+    const red = await r.land.buildOnly(sp.land);
+    assert.deepEqual({ ok: red.ok, report: red.report }, { ok: false, report: r.reports[0] });
+    assert.equal(fx.store.artifacts.get(sp.land.id, 'a.apk'), undefined);
+
+    const fx2 = fixture(s, { keys: KEYS });
+    forgeFor(fx2, PR_KEY);
+    const sp2 = await seedSpec(fx2, PR_KEY);
+    const r2 = rig(fx2);
+    assert.equal((await r2.land.buildOnly(sp2.land)).ok, false);
+    assert.equal(r2.runs.length, 0);
+    assert.ok(ownerIssues(fx2).some((i) => /no build command/.test(i.text)), JSON.stringify(fx2.raised));
+  });
+});

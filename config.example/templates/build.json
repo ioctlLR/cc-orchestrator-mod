@@ -1,0 +1,8 @@
+{
+  "name": "build",
+  "input": "request",
+  "workspace": "git",
+  "nodes": [
+    { "id": "build", "function": "act", "by": "script:build", "in": ["request"], "out": ["build-ref"] }
+  ]
+}

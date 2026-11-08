@@ -39,27 +39,28 @@ function agentTypes(): Set<string> {
 const node = (t: TemplateDef, id: string) => t.nodes.find((n) => n.id === id);
 
 describe('the stack config: shape', () => {
-  it('every template parses; the set is spec, software, qa', () => {
-    assert.deepEqual(jsonFiles(join(STACK, 'templates')), ['qa.json', 'software.json', 'spec.json']);
-    assert.deepEqual([...stackTemplates().keys()].sort(), ['qa', 'software', 'spec']);
+  it('every template parses; the set is spec, software, qa, build', () => {
+    assert.deepEqual(jsonFiles(join(STACK, 'templates')), ['build.json', 'qa.json', 'software.json', 'spec.json']);
+    assert.deepEqual([...stackTemplates().keys()].sort(), ['build', 'qa', 'software', 'spec']);
   });
 
-  it('every agent type parses, and its prompt file exists', () => {
+  it('every agent type parses, and the prompt file it names exists (scout-local shares scout.md)', () => {
     for (const f of jsonFiles(join(STACK, 'agents'))) {
       const r = parseFile('agents', readFileSync(join(STACK, 'agents', f), 'utf8'));
       assert.ok(r.ok, `agents/${f}: ${r.ok ? '' : r.message}`);
       const a = r.value as AgentType;
       assert.equal(a.name, stem(f), `agents/${f}: name must equal the file stem`);
-      assert.ok(mdFiles(join(STACK, 'prompts')).includes(`${stem(f)}.md`), `agents/${f}: no prompts/${stem(f)}.md`);
+      assert.ok(a.system_prompt_file.startsWith('prompts/') && mdFiles(join(STACK, 'prompts')).includes(a.system_prompt_file.slice('prompts/'.length)),
+        `agents/${f}: no ${a.system_prompt_file}`);
     }
   });
 });
 
 describe('the stack config: semantics (4a)', () => {
-  it('validateTemplates accepts all three templates with no errors', () => {
+  it('validateTemplates accepts all four templates with no errors', () => {
     const { accepted, errors } = validateTemplates(stackTemplates(), agentTypes());
     assert.deepEqual(errors, []);
-    assert.deepEqual(accepted.size, 3);
+    assert.deepEqual(accepted.size, 4);
   });
 
   it('every by names a local type, judge, user, script:<n> or external:<n>', () => {
@@ -75,12 +76,12 @@ describe('the stack config: semantics (4a)', () => {
 });
 
 describe('the stack config: loads through the loader and the registry', () => {
-  it('loadConfig reports no errors; the registry holds all three templates', () => {
+  it('loadConfig reports no errors; the registry holds all four templates', () => {
     const cfg = loadConfig(STACK, loadDeps({ validateTemplates }));
     assert.deepEqual(cfg.errors, []);
-    assert.deepEqual([...cfg.templates.keys()].sort(), ['qa', 'software', 'spec']);
+    assert.deepEqual([...cfg.templates.keys()].sort(), ['build', 'qa', 'software', 'spec']);
     const registry = new TemplateRegistry({ accepted: cfg.templates });
-    assert.deepEqual(registry.names(), ['qa', 'software', 'spec']);
+    assert.deepEqual(registry.names(), ['build', 'qa', 'software', 'spec']);
     assert.deepEqual(registry.errors, []);
     assert.deepEqual([...cfg.agents.keys()].sort(), [...agentTypes()].sort());
   });

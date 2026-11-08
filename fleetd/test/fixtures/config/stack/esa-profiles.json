@@ -29,6 +29,12 @@
     "thinking": "medium",
     "description": "First-pass review before the Opus judge. Bench 0.80: finds bugs the tests catch, misses silent ones."
   },
+  "scout": {
+    "model": "Qwen3.8-27B",
+    "kinds": ["code", "research"],
+    "thinking": "medium",
+    "description": "Answering questions about a project's code for planning (scout-local). Not benched yet; the same model as review and triage."
+  },
   "triage": {
     "model": "Qwen3.8-27B",
     "kinds": ["code", "research"],

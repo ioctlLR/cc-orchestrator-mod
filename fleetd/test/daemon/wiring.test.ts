@@ -176,11 +176,11 @@ describe('fleetd wiring (9b)', () => {
     assert.equal(store.tasks.get(facts.id)?.state, 'ready');
   });
 
-  it('W3: the script acts are test, integrate, land and merge; an unrouted pre-judge resolves null', async () => {
+  it('W3: the script acts are test, integrate, land, build and merge; an unrouted pre-judge resolves null', async () => {
     const w = await world();
     await w.d.start();
     const scripts = part(w, 'scripts');
-    assert.deepEqual(Object.keys(scripts).sort(), ['integrate', 'land', 'merge', 'test']);
+    assert.deepEqual(Object.keys(scripts).sort(), ['build', 'integrate', 'land', 'merge', 'test']);
     for (const f of Object.values(scripts)) assert.equal(typeof f, 'function');
     const store: Store = part(w, 'store');
     const before = store.issues.open('owner').length;
