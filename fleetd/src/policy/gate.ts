@@ -47,7 +47,8 @@ import { lstatSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
 import type { FleetConfig } from '../config/types.ts';
 import type { AccountName, AttemptFailure, CitationGroup, TaskId } from '../domain.ts';
-import type { AskRow, AskScope } from '../store/asks.ts';
+import type { AskRow, AskScope, NewAsk } from '../store/asks.ts';
+import { BOOTSTRAP_TOOL } from '../runners/bootstrap/policy.ts';
 import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
 import { ARTIFACT_NAME, readJsonFile } from '../ports/artifacts.ts';
@@ -175,6 +176,8 @@ export class PolicyGate {
 
   approve(askId: number, scope: AskScope, by: AccountName): void {
     const ask = this.#answerable(askId, by);
+    // G50: a bootstrap ask approves packages for this task, never for an agent type.
+    if (ask.tool === BOOTSTRAP_TOOL && scope === 'type') throw new GateError('conflict', `ask ${askId} is a bootstrap ask: approve it once or for the task`);
     const held = this.#held.get(askId);
     const { store } = this.#deps;
     const write = (): void => {
@@ -200,6 +203,18 @@ export class PolicyGate {
     const held = this.#held.get(askId);
     if (held === undefined) this.#deps.store.tx(write);
     else this.#release(askId, held, { allow: false, rule: held.rule, reason }, 'deny', write);
+  }
+
+  /** An ask no tool call waits on (G423: the bootstrap's), with its issue, in one transaction; approve and deny
+   * answer it as any ask whose call is not held. Returns its id. */
+  raiseAsk(a: NewAsk): number {
+    const { store } = this.#deps;
+    const task = this.#task(a.task);
+    return store.tx(() => {
+      const id = store.asks.create(a);
+      this.#raiseIssue(store.asks.get(id)!, task);
+      return id;
+    });
   }
 
   /**

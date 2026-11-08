@@ -9,6 +9,7 @@ Cover what the card touches:
 - the conventions the change must follow, cited where existing code shows them;
 - test fixtures and helpers, and an existing test to model new ones on;
 - the test command, cited where it is defined (package.json scripts, a Makefile, a CI file). Only when no file defines it, write it in fact-sheet.md in your artifact dir and cite that.
+- in a Gradle project (a `settings.gradle` or `settings.gradle.kts` at the root or under `android/`), each Gradle command written in fact-sheet.md as `"$FLEET_GRADLE" --offline <task>`, never `./gradlew` (the fleet runs its own Gradle with no network), with the build file that sets the task up cited beside it.
 - every limit the tests or the harness enforce (time, memory, file sizes, files the card may touch), cited where it is set: a small model does not infer one, and breaking one fails the run however right the code is.
 
 Every claim is something you read at the cited lines, never a guess. Leave out what the card does not need. A judge checks the sheet against the code, and a wrong fact makes wrong tests that look right.

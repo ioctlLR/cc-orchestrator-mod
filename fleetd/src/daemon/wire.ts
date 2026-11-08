@@ -77,6 +77,7 @@ import { Land } from '../runners/land.ts';
 import { Merge, mergeEvent } from '../runners/merge.ts';
 import { ScriptRunner } from '../runners/run.ts';
 import { TestRun, testRunEvent } from '../runners/test-run.ts';
+import { bootstrapAsks } from '../runners/bootstrap/asks.ts';
 import { Scheduler, type LaunchSpecInput, type ScriptAct } from '../scheduler/loop.ts';
 import { buildCalls } from '../socket/handlers/index.ts';
 import { gcCall } from '../socket/handlers/gc.ts';
@@ -477,8 +478,8 @@ export function wireFleetd(d: WireDeps): Fleetd {
       const tools = fleetTools(os.homedir());
       const bootstrap = new Bootstrapper({
         paths: p, store, config, clock, runner, tools, toolchains: fleetToolchains(tools, toolDirs(os.homedir())), home: os.homedir(), issues,
-        // G423: neither is built yet; a project with no ecosystems (step 2's exit) reaches neither.
-        asks: { decide: async () => ({ state: 'denied', ask: 0, reason: 'bootstrap asks are not wired yet (G423)' }) },
+        // G423: asks are the gate's (bootstrapAsks); fleetd's own downloads (uv's sdists) are not built yet.
+        asks: bootstrapAsks({ store, gate }),
         download: async (dl) => { throw new Error(`fleetd's own downloads are not wired yet (G423): ${dl.url}`); },
         failRoot: (f) => failRoot(f),
       });

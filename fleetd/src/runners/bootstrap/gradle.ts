@@ -10,7 +10,8 @@
 //   the step hands the net line's proxy to every JVM through JAVA_TOOL_OPTIONS. fetch-snapshot copies
 //   caches/modules-2 into <cache>/ro as Gradle documents for GRADLE_RO_DEP_CACHE.
 // - preflight (R1): a build file changed against merge.json's target is a `config` finding: an ask.
-// - policy (R5, v1): a maven repository URL a build file declares outside `allow` is an `index` finding.
+// - policy: a maven repository URL a build file declares outside `allow` is an `index` finding. R5 (v1): the
+//   snapshot step reports the coordinates added and removed; nothing is judged on them.
 // - build: nothing. The project's build is land's and the pre-judge's, offline, through gradleRun().
 
 import { spawnSync } from 'node:child_process';
@@ -123,9 +124,17 @@ export const gradle: Ecosystem = {
     // $1 the dist dir; the rest gradle's args. The proxy is 127.0.0.1:<port> from the net line's HTTPS_PROXY.
     const warm = 'p=${HTTPS_PROXY##*:}; JAVA_TOOL_OPTIONS="-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=$p -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=$p"; '
       + 'export JAVA_TOOL_OPTIONS; d=$1; shift; exec "$d"/*/bin/gradle "$@"';
-    const snapshot = 'set -eu; rm -rf "$2.new"; mkdir -p "$2.new"; cp -a "$1/caches/modules-2" "$2.new/"; '
-      + 'find "$2.new" -name "*.lock" -delete; rm -f "$2.new/modules-2/gc.properties"; chmod -R a-w "$2.new"; '
-      + 'if [ -d "$2" ]; then chmod -R u+w "$2"; rm -rf "$2"; fi; mv "$2.new" "$2"';
+    // R5 (owner, 2026-11-08: option 1, a report only): the coordinates added and removed since the last snapshot,
+    // `group:name:version` from modules-2's files-2.1/<group>/<name>/<version>, printed into this step's report.
+    const snapshot = 'set -eu; export LC_ALL=C; '
+      + 'list() { if [ -d "$1/modules-2/files-2.1" ]; then (cd "$1/modules-2/files-2.1" && find . -mindepth 3 -maxdepth 3 -type d | sed "s|^\\./||; s|/|:|g" | sort); fi; }; '
+      + 'rm -rf "$2.new"; mkdir -p "$2.new"; cp -a "$1/caches/modules-2" "$2.new/"; '
+      + 'find "$2.new" -name "*.lock" -delete; rm -f "$2.new/modules-2/gc.properties"; '
+      + 'had=0; if [ -d "$2" ]; then had=1; fi; list "$2" > "$2.before"; list "$2.new" > "$2.after"; chmod -R a-w "$2.new"; '
+      + 'if [ -d "$2" ]; then chmod -R u+w "$2"; rm -rf "$2"; fi; mv "$2.new" "$2"; '
+      + 'if [ $had = 0 ]; then echo "gradle dependencies: first snapshot, $(wc -l < "$2.after") coordinates"; '
+      + 'else echo "gradle dependencies added:"; comm -13 "$2.before" "$2.after" | sed "s/^/  + /"; '
+      + 'echo "gradle dependencies removed:"; comm -23 "$2.before" "$2.after" | sed "s/^/  - /"; fi; rm -f "$2.before" "$2.after"';
     return [
       { name: 'fetch-dist', argv: ['/bin/sh', '-c', getDist, 'sh', d.url, distDir, d.sha256], env: {}, hosts: [...DIST_HOSTS] },
       {

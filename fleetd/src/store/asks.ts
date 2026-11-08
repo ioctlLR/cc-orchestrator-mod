@@ -98,6 +98,12 @@ export class AskRepo {
     ).run(id);
   }
 
+  /** The newest ask of `task` for `tool` with this input_key (bootstrap asks reuse a pending or task-scoped one, G423). */
+  latest(task: TaskId, tool: string, inputKey: string): AskRow | undefined {
+    const r = row(this.store.db, 'SELECT * FROM asks WHERE task = ? AND tool = ? AND input_key = ? ORDER BY id DESC LIMIT 1', task, tool, inputKey);
+    return r ? toAsk(r) : undefined;
+  }
+
   /** Pending with issue_raised_at null (4b: only what a fleetd before 4b left); ordered by raised_at then id. */
   withoutIssue(): AskRow[] {
     return rows(this.store.db,

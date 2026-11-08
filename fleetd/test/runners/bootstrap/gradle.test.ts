@@ -98,16 +98,27 @@ describe('gradle: constants and steps', () => {
     const c = ctx();
     const snap = gradle.fetch(c)[2]!;
     const m2 = path.join(c.cache, 'home', 'caches', 'modules-2');
-    fs.mkdirSync(path.join(m2, 'files-2.1', 'g', 'a'), { recursive: true });
-    fs.writeFileSync(path.join(m2, 'files-2.1', 'g', 'a', 'a.jar'), 'jar');
+    fs.mkdirSync(path.join(m2, 'files-2.1', 'g', 'a', '1.0', 'h'), { recursive: true });
+    fs.writeFileSync(path.join(m2, 'files-2.1', 'g', 'a', '1.0', 'h', 'a.jar'), 'jar');
     fs.writeFileSync(path.join(m2, 'modules-2.lock'), '');
     fs.writeFileSync(path.join(m2, 'gc.properties'), '');
-    for (let i = 0; i < 2; i++) {
+    const runSnap = () => {
       const r = spawnSync(snap.argv[0]!, snap.argv.slice(1), { encoding: 'utf8' });
       assert.equal(r.status, 0, r.stderr);
-    }
+      return r.stdout;
+    };
+    assert.match(runSnap(), /first snapshot, 1 coordinates/);
+    // R5: a version bump and a new dependency show as added and removed coordinates.
+    fs.renameSync(path.join(m2, 'files-2.1', 'g', 'a'), path.join(m2, 'files-2.1', 'g', 'b'));
+    fs.mkdirSync(path.join(m2, 'files-2.1', 'org.x', 'lib', '2.0'), { recursive: true });
+    fs.mkdirSync(path.join(m2, 'files-2.1', 'g', 'a', '1.1'), { recursive: true });
+    fs.writeFileSync(path.join(m2, 'files-2.1', 'g', 'a', '1.1', 'a.jar'), 'jar');
+    const out = runSnap();
+    assert.match(out, /added:\n(  \+ .*\n)*  \+ g:a:1\.1\n/);
+    assert.match(out, /  \+ org\.x:lib:2\.0\n/);
+    assert.match(out, /removed:\n  - g:a:1\.0\n/);
     const ro = path.join(c.cache, 'ro', 'modules-2');
-    assert.equal(fs.readFileSync(path.join(ro, 'files-2.1', 'g', 'a', 'a.jar'), 'utf8'), 'jar');
+    assert.equal(fs.readFileSync(path.join(ro, 'files-2.1', 'g', 'a', '1.1', 'a.jar'), 'utf8'), 'jar');
     assert.ok(!fs.existsSync(path.join(ro, 'modules-2.lock')) && !fs.existsSync(path.join(ro, 'gc.properties')));
     assert.equal(fs.statSync(ro).mode & 0o222, 0, 'read-only');
     spawnSync('chmod', ['-R', 'u+w', path.join(c.cache, 'ro')]);   // let tmp cleanup remove it
