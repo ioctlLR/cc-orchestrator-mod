@@ -99,6 +99,8 @@ export interface SchedulerDeps {
   /** 4k (test/scheduler/loop-anthropic.test.ts): ClaudeBackend, for an account with a usable token. Its launch is
    *  read at each call (never bound here). */
   claude?: AgentBackend & { hasToken(account: AccountName): boolean };
+  /** G422: each launched attempt (6b's ResyncWatcher watches it); a throw is logged, never the launch's failure. */
+  onLaunched?: (spec: LaunchSpec, handle: AttemptHandle, kind: AgentBackend['kind']) => void;
   /** 4k: 4g's meter; canStart once per Claude launch, its refusal the task's state_reason (G438, G460). */
   meter?: { canStart(account: AccountName): { ok: true } | { ok: false; reason: string; until?: number } };
   /** 4k: G439's down reason for the account (AnthropicDowns.reason, and G442's version refusal first), undefined
@@ -727,10 +729,11 @@ export class Scheduler {
     }
     this.#startFailures.delete(id);
     let handle: AttemptHandle;
+    let spec: LaunchSpec;
     try {
       const row = store.tasks.get(id);
       if (row === undefined) throw new Error(`task ${id} is gone`);
-      const spec = await this.#d.launchSpec({
+      spec = await this.#d.launchSpec({
         task: row, type: l.type, account: l.pipeline.account, attemptId, attemptN: claim.attempt,
         replacement: claim.replacement, ...(handoff !== undefined ? { handoff } : {}),
       });
@@ -755,6 +758,11 @@ export class Scheduler {
         try { store.attempts.setError(attemptId, errText(err)); } catch (e) { log('warn', 'scheduler: recording a launch error failed', { attempt: attemptId, err: errText(e) }); }
       }
       return;
+    }
+    try {
+      this.#d.onLaunched?.(spec, handle, l.backend.kind);
+    } catch (err) {
+      log('error', 'scheduler: onLaunched threw', { task: id, attempt: attemptId, err: errText(err) });
     }
     const tr: Tracked = {
       handle, attempt: attemptId, task: id, local: l.local, since: this.#d.clock.now(), heldSeen: null,

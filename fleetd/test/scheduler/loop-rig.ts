@@ -32,7 +32,7 @@ import type { SwapRow } from '../../src/store/endpoints.ts';
 import type { Store } from '../../src/store/store.ts';
 import type { TaskRow } from '../../src/store/tasks.ts';
 import { TemplateEngine } from '../../src/templates/engine.ts';
-import { Scheduler, type LaunchSpecInput, type ScriptAct } from '../../src/scheduler/loop.ts';
+import { Scheduler, type LaunchSpecInput, type SchedulerDeps, type ScriptAct } from '../../src/scheduler/loop.ts';
 import { FakeClock } from '../helpers/clock.ts';
 import { BASIC_CONFIG, loadDeps } from '../helpers/config-tree.ts';
 import { FakePorts } from '../helpers/fake-ports.ts';
@@ -269,6 +269,8 @@ export interface SetupOpts {
    *  reasons (rig.downs, rig.reported, rig.refused) as `claude`, `meter`, `anthropicDown`, `reportDown` and
    *  `tokenRefused`. Absent: none of them (8b's tests). */
   claude?: { tokens: AccountName[] };
+  /** G422: the scheduler's onLaunched; default none. */
+  onLaunched?: SchedulerDeps['onLaunched'];
 }
 
 const rigs: Rig[] = [];
@@ -342,6 +344,7 @@ function build(b: Base, o: SetupOpts): Rig {
     store: b.store, engine: b.engine, monitor, leases, esa, ...(scripted ? { scripted } : {}), scripts, launchSpec,
     ...(claude ? { claude, meter, anthropicDown: (a: AccountName) => downs.get(a), reportDown, tokenRefused: (a: AccountName) => refused.get(a) } : {}),
     config: () => b.cfg, paths: b.paths, clock: b.clock, dev: o.dev ?? false, plan,
+    ...(o.onLaunched !== undefined ? { onLaunched: o.onLaunched } : {}),
   });
   let closed = false;
   const r: Rig = {

@@ -69,6 +69,7 @@ import { makeEngine } from '../router/esa-config.ts';
 import { RouterMonitor } from '../router/monitor.ts';
 import { readRouterKey } from '../router/router-key.ts';
 import { BootstrapPending, Bootstrapper } from '../runners/bootstrap/index.ts';
+import { ResyncWatcher } from '../runners/bootstrap/resync.ts';
 import { Cleanup } from '../runners/cleanup.ts';
 import { ExternalChecks } from '../runners/external.ts';
 import { startGithubTokenChecks } from '../runners/github-token.ts';
@@ -167,15 +168,6 @@ export interface Fleetd {
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-/** G422: worker events reach no ResyncWatcher yet, so a manifest edit by a worker is not synced; said at each load. */
-function warnUnsynced(cfg: FleetConfig): void {
-  const keys = [...cfg.projects.values()].filter((pr) => (pr.merge?.ecosystems.length ?? 0) > 0 || (pr.merge?.inputs.length ?? 0) > 0)
-    .map((pr) => pr.key);
-  if (keys.length > 0) {
-    log('warn', 'resync is not wired yet (G422): a worker\'s edit to a bootstrap input is not synced until the next bootstrap', { projects: keys });
-  }
-}
-
 /** `p`, or undefined once `ms` passed (the timer unref'd): shutdown never hangs on it. */
 async function bounded<T>(what: string, p: Promise<T>, ms: number): Promise<T | undefined> {
   let timer: NodeJS.Timeout | undefined;
@@ -228,6 +220,8 @@ export function wireFleetd(d: WireDeps): Fleetd {
   let gate!: PolicyGate;
   let egress!: EgressProxy;
   let esaBackend!: EsaBackend;
+  /** G422: made with the bootstrapper (the runners part); the backends' events reach it from then on. */
+  let resync: ResyncWatcher | undefined;
   let scripted: ScriptedBackend | undefined;
   let close!: ClosePort;
   let cleanup!: Cleanup;
@@ -272,8 +266,6 @@ export function wireFleetd(d: WireDeps): Fleetd {
       source = watchConfig(p.configDir, { users: getentResolver(), fleetUid, dev: args.dev, validateTemplates, clock });
       const errors = source.current().errors;
       if (errors.length > 0) log('warn', 'config errors', { count: errors.length, files: errors.map((e) => e.file) });
-      warnUnsynced(source.current());
-      source.on('change', (cfg) => warnUnsynced(cfg));
     },
     stop: () => { source.close(); },
   });
@@ -348,6 +340,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
   });
   /** G400: the gate's streak dropped, the attempt's end snapshotted (when its root has a worktree), a tick. */
   const attemptEnded = (attempt: number): void => {
+    resync?.unwatch(attempt);
     try {
       gate.attemptEnded(attempt);
     } catch (e) {
@@ -419,8 +412,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
       }
       esaBackend = new EsaBackend({
         esa, leases, gate, engine: events, store, monitor, config, paths: p, clock,
-        // 6b's ResyncWatcher reads worker events once it is wired (G422); nothing else consumes them yet.
-        emit: () => {},
+        emit: (e) => resync?.feed(e),   // G422: 6b's ResyncWatcher
         treeHash: (root) => snapshots.treeHash(root),   // G328
       });
       parts.esaBackend = esaBackend;
@@ -431,7 +423,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
       const spawn = d.claudeSpawn !== undefined ? { spawn: d.claudeSpawn } : {};
       claude = new ClaudeBackend({
         gate, engine: events, store, config, paths: p, clock, egress, meter,
-        emit: () => {},   // as EsaBackend's: nothing consumes worker events yet (G422)
+        emit: (e) => resync?.feed(e),   // G422, as EsaBackend's
         treeHash: (root) => snapshots.treeHash(root),
         claudeBin, modDir: args.modDir ?? MOD_DIR, down: reportDown, ...spawn,
         ...(args.dev && process.env.FLEET_DEV_CLAUDE_DEBUG === '1' ? { debugFiles: true } : {}),
@@ -483,6 +475,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
         download: async (dl) => { throw new Error(`fleetd's own downloads are not wired yet (G423): ${dl.url}`); },
         failRoot: (f) => failRoot(f),
       });
+      resync = new ResyncWatcher({ bootstrap, worktree: (root) => store.tasks.get(root)?.worktree ?? '' });
       const testRun = new TestRun({ paths: p, store, config, worktrees, runner, issues, artifacts, tools });
       const integrate = new Integrate({ paths: p, store, config, worktrees, runner, bootstrap, artifacts, issues });
       const land = new Land({ paths: p, store, config, worktrees, runner, artifacts, issues, tools });
@@ -711,6 +704,13 @@ export function wireFleetd(d: WireDeps): Fleetd {
         store, engine, monitor, leases, esa: esaBackend, ...(scripted !== undefined ? { scripted } : {}),
         claude, meter, anthropicDown, reportDown, tokenRefused,
         scripts: parts.scripts!, launchSpec: parts.launchSpec!, config, paths: p, clock, dev: args.dev,
+        // G422: an attempt in a worktree with bootstrap inputs is watched for edits to them until it ends.
+        onLaunched: (spec, handle, kind) => {
+          if (resync === undefined || kind === 'scripted') return;
+          const root = store.tasks.get(spec.task.root);
+          if (root?.worktree === null || root?.worktree === undefined) return;
+          resync.watch({ attemptId: spec.attemptId, root: root.id, task: spec.task.id, handle, backend: kind });
+        },
       });
       parts.scheduler = scheduler;
       await scheduler.start();

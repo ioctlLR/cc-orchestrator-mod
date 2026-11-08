@@ -37,6 +37,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { Engine, type Config, type JobEvent } from 'external-subagents/core';
 import { EsaBackend } from '../../src/esa/backend.ts';
+import { ResyncWatcher } from '../../src/runners/bootstrap/resync.ts';
 import type { LaunchSpec, WorkerEvent } from '../../src/backends/types.ts';
 import { LeasePool } from '../../src/esa/leases.ts';
 import { buildEsaConfig } from '../../src/router/esa-config.ts';
@@ -88,7 +89,7 @@ async function waitFor(what: string, ms: number, ok: () => boolean, why: () => s
   }
 }
 
-async function world(o: { parkAfterMs?: number; implementer?: boolean } = {}) {
+async function world(o: { parkAfterMs?: number; implementer?: boolean; onWorker?: (e: WorkerEvent) => void } = {}) {
   const front = new RouterFake();
   fronts.add(front);
   const key = crypto.randomBytes(16).toString('hex');
@@ -138,7 +139,7 @@ async function world(o: { parkAfterMs?: number; implementer?: boolean } = {}) {
   const worker: WorkerEvent[] = [];
   const backend = new EsaBackend({
     esa, leases: pool, gate, engine: h.engine, store: h.store, monitor: new FakeMonitor() as unknown as RouterMonitor,
-    config: () => h.cfg, paths: p, clock: h.clock, emit: (e: WorkerEvent) => { worker.push(e); }, ...treeHashStub(),
+    config: () => h.cfg, paths: p, clock: h.clock, emit: (e: WorkerEvent) => { worker.push(e); o.onWorker?.(e); }, ...treeHashStub(),
   });
   const base = h.cfg.agents.get(o.implementer ? 'implementer' : 'test-writer')!;
   const type = o.implementer ? { ...base, profile: 'flash' } : base;
@@ -147,7 +148,7 @@ async function world(o: { parkAfterMs?: number; implementer?: boolean } = {}) {
     artifactDir, exchangeDir, firstTurn: `Read ${FILE}, then hand off.`, replacement: false,
   };
   const why = () => `\nESA jobs: ${JSON.stringify(esa.list().map((j) => ({ id: j.id, state: j.state, error: j.error })))}`;
-  return { front, key, p, h, config, esa, events, wt, task, att, handled, gate, backend, spec, why, ledger: new LedgerRepo(h.store) };
+  return { front, key, p, h, config, esa, events, wt, task, att, handled, gate, backend, spec, why, worker, ledger: new LedgerRepo(h.store) };
 }
 
 const HANDOFF = {
@@ -227,6 +228,35 @@ describe('the recorder, R9, R12, R16 with real ESA', () => {
     assert.equal(parks[0]!.call_id, parked?.type === 'policy_parked' ? parked.call_id : 'none');
     assert.notEqual(parks[0]!.ended_at, null);
     assert.ok(parks[0]!.detail.outcome === 'withdrawn' || parks[0]!.detail.closed_by === 'end', JSON.stringify(parks[0]!.detail));
+  });
+
+  it('V5 (G422): a worker\'s write to a bootstrap input holds the job, resyncs, tells the worker, and releases it', { skip: SKIP, timeout: 180_000 }, async () => {
+    let watcher: ResyncWatcher | undefined;
+    const w = await world({ implementer: true, onWorker: (e) => watcher?.feed(e) });
+    const calls: { root: number; task: number }[] = [];
+    watcher = new ResyncWatcher({
+      bootstrap: {
+        inputs: () => ['package.json'],
+        resync: async (o) => { calls.push(o); return { ok: false, reason: 'an install script needs approval', ask: 7, pending: true, reports: [] }; },
+      },
+      worktree: () => w.wt.worktree,
+    });
+    const seen: string[] = [];
+    w.front.router.script = (req: unknown, n: number) => {
+      seen.push(JSON.stringify(req));
+      if (n === 0) return { tools: [{ name: 'write', arguments: { path: 'package.json', content: '{"name":"x"}\\n' } }] };
+      // Until the reply arrives, keep working (a hold lands at a tool boundary); then hand off.
+      if (!seen.at(-1)!.includes('fleetd re-synced') && n < 6) return { tools: [{ name: 'read', arguments: { path: FILE } }] };
+      return { tools: [{ name: 'fleet_handoff', arguments: HANDOFF }] };
+    };
+    const handle = await w.backend.launch(w.spec);
+    watcher.watch({ attemptId: w.att.id, root: w.task.root, task: w.task.id, handle, backend: 'esa' });
+    await waitFor('the handoff', 150_000, () => w.handled.some((e) => e.kind === 'handoff'), w.why);
+    await watcher.idle();
+    assert.deepEqual(calls, [{ root: w.task.root, task: w.task.id }], 'one resync, for the card root');
+    const told = seen.findIndex((s) => s.includes('fleetd re-synced') && s.includes('ask 7'));
+    assert.ok(told > 0, `the worker was told, ask included (requests: ${seen.length}; worker events: ${JSON.stringify(w.worker.map((e) => e.type))})`);
+    watcher.unwatch(w.att.id);
   });
 
   it('V4 (R16): a worktree\'s .esa/config.json is not read by fleetd\'s engine', { skip: SKIP, timeout: 180_000 }, async () => {

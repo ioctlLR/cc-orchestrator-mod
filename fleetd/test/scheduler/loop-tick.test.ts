@@ -413,6 +413,17 @@ describe('L: launches', () => {
     });
   }
 
+  it('G422 onLaunched sees each launched attempt with its handle and backend kind; a throw there is not the launch\'s', async () => {
+    const seen: [number, number, string][] = [];
+    const r = setup({ plan: launchReady, onLaunched: (spec, handle, kind) => { seen.push([spec.attemptId, handle.attemptId, kind]); throw new Error('watcher bug'); } });
+    await r.s.start();
+    const t = direct(r, 'implementer');
+    await tick(r);
+    const a = runningRow(r, t);
+    assert.deepEqual(seen, [[a.id, a.id, 'esa']]);
+    assert.equal(task(r, t).state, 'running', 'the launch stands');
+  });
+
   it('G423 a bootstrap ask defers the launch with no attempt used, and the root is skipped until it is answered', async () => {
     const r = setup({ plan: launchReady });
     await r.s.start();
