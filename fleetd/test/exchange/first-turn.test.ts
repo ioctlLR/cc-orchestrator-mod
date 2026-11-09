@@ -61,7 +61,8 @@
 //   record) follow the task line; for a type holding Write or Edit an `Artifact dir: <artifactDir(paths, task)>` line
 //   sits right before the `Worktree:` line. A rung node (@question / @escalation) gets rungSection.
 //   RT1 Role lines (G477): lines[1..n] of the text are exactly roleLines(...) for that task, node, type and rung,
-//       outside the fences. Without `role` (a local ESA worker's launch): no role lines and no `Artifact dir:` line.
+//       outside the fences. Without `role`: no role lines and no `Artifact dir:` line. A local (ESA) type gets its role
+//       lines and, when it can write, the `Artifact dir:` line too (owner, 2026-11-09).
 //   RT2 Artifact dir (plan §3 3f first bullet; R8: host paths are not guessable; G472): one fleetd line, outside the
 //       fences, naming the task's own artifact dir, right before the Worktree line, which stays last; a handoff's
 //       forged `Artifact dir:` stays fenced. A type with neither Write nor Edit gets no such line.
@@ -551,11 +552,23 @@ describe('3f RT1–RT2: role lines and the artifact dir line', () => {
     const want = roleLines({ task: f.store.tasks.get(check)!, node: NODES[2]!, type: JUDGE });
     assert.ok(want.length > 0 && want.some((l) => l.includes('judge-tests')));
     assert.deepEqual(lines(t.text).slice(1, 1 + want.length), want, `role lines right after the task line:\n${t.text}`);
-    // A local (ESA) worker's launch passes no role: neither the role lines nor the artifact dir line.
-    const local = await buildWith(f, check, attempt, exch, {});
-    const have = new Set(lines(local.text));
-    assert.ok(want.every((l) => !have.has(l)), `no role line without role:\n${local.text}`);
-    assert.ok(!outsideFences(local.text).some((l) => l.startsWith('Artifact dir:')), local.text);
+    const none = await buildWith(f, check, attempt, exch, {});
+    const have = new Set(lines(none.text));
+    assert.ok(want.every((l) => !have.has(l)), `no role line without role:\n${none.text}`);
+    assert.ok(!outsideFences(none.text).some((l) => l.startsWith('Artifact dir:')), none.text);
+  });
+
+  it('a local type that can write gets its role lines with ESA\'s tool names, and the artifact dir line (2026-11-09)', async () => {
+    const f = fixture();
+    const { check, attempt, exch } = checkTask(f);
+    const scout = { name: 'scout-local', profile: 'scout', system_prompt_file: 'prompts/scout.md', tools: ['read', 'grep', 'write'], mcp: [], skills: [], scope: 'project' as const };
+    const t = await buildWith(f, check, attempt, exch, { role: { type: scout } });
+    const out = outsideFences(t.text);
+    assert.ok(out.some((l) => l.startsWith('Role: you are the check judge-tests (agent type scout-local)')), t.text);
+    assert.ok(out.includes('End with fleet_handoff, its review set to accept or changes.'), t.text);
+    assert.ok(!t.text.includes('mcp__fleet__'), 'no Claude tool names for a local type');
+    assert.ok(!t.text.includes('fleet_git_diff'), 'no gate lines (Claude tools) for a local type');
+    assert.ok(out.some((l) => l.startsWith('Artifact dir: ')), t.text);
   });
 
   it('RT1: a rung node\'s role lines are its rung\'s (no template node)', async () => {

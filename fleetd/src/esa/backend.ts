@@ -88,7 +88,7 @@
 // repeats); a tree hash waits at most TREE_HASH_TIMEOUT_MS, then it is no observation (L6); a call waiting
 // for the queue is withdrawn when its signal aborts; the detector resolves a relative path against the worktree.
 
-import { deliverResult } from '../backends/ending.ts';
+import { deliverResult, keepOutputs } from '../backends/ending.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -630,6 +630,7 @@ export class EsaBackend implements AgentBackend {
 
   #toEngine(a: Attempt, ev: EngineEvent): void {
     // A refused result fails the attempt (harness) rather than leaving it running (backends/ending.ts).
+    if (ev.kind === 'handoff' && ev.outcome === 'done') keepOutputs(this.#d.store.artifacts, a.spec.task.id, a.spec.artifactDir);
     deliverResult(this.#d.engine, ev, (stage, err) => log('error', stage === 'event' ? 'esa: engine event failed'
       : 'esa: failing the attempt after a refused result failed too', { ev, attempt: a.spec.attemptId, err }));
   }

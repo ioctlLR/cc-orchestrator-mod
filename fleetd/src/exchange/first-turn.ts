@@ -139,7 +139,7 @@ interface Section { intro: string[]; quoted?: string[]; groups: CitationGroup[];
 
 export async function buildFirstTurn(d: FirstTurnDeps, o: { task: TaskId; attempt: number; worktree: string;
   exchangeDir: string; handoff?: { summary: string; citations: CitationGroup[] }; deliveryBytes?: number;
-  /** An Anthropic launch's type (3f): role lines after the task line, and the artifact dir line for a writing type. */
+  /** The launch's type, Anthropic or local (3f; local since 2026-11-09): role lines after the task line, and the artifact dir line for a writing type. */
   role?: { type: AgentType } }): Promise<FirstTurn> {
   const task = d.store.tasks.get(o.task);
   if (task === undefined) throw new Error(`first turn: unknown task ${o.task}`);
@@ -214,7 +214,8 @@ export async function buildFirstTurn(d: FirstTurnDeps, o: { task: TaskId; attemp
   }
 
   const node = rung === undefined ? templateNode(d.store, task) : undefined;
-  const gate = o.role === undefined || d.gate === undefined ? undefined
+  // A gate check's diff lines name fleet_git_diff, a Claude agent's tool; a gate check is the judge's (Anthropic only).
+  const gate = o.role === undefined || o.role.type.model === undefined || d.gate === undefined ? undefined
     : await gateInputs({ store: d.store, ...d.gate }, task, { node, factSheet });
   if (gate !== undefined) sections.unshift({ intro: gate.lines, groups: gate.groups, undelivered: [] });
 
@@ -245,7 +246,7 @@ export async function buildFirstTurn(d: FirstTurnDeps, o: { task: TaskId; attemp
     if (quoted.length > 0) out.push(...fence(quoted));
   }
   out.push('');
-  if (o.role !== undefined && o.role.type.tools.some((t) => t === 'Write' || t === 'Edit')) out.push(`Artifact dir: ${artifactDir(d.paths, task.id)}`);
+  if (o.role !== undefined && o.role.type.tools.some((t) => ['Write', 'Edit', 'write', 'edit'].includes(t))) out.push(`Artifact dir: ${artifactDir(d.paths, task.id)}`);
   out.push(`Worktree: ${o.worktree}`);
 
   const manifest = new ManifestRepo(d.store).record({ task: task.id, attempt: o.attempt, groups });

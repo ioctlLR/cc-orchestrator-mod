@@ -566,7 +566,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
     }, {
       task: t.id, attempt: i.attemptId, worktree: rec.worktree, exchangeDir: exch,
       ...(i.handoff !== undefined ? { handoff: { summary: i.handoff, citations: [] } } : {}),
-      ...(i.type.model !== undefined ? { role: { type: i.type } } : {}),   // 3f: Claude types only
+      role: { type: i.type },   // 3f; local types too since 2026-11-09 (the same task, the same first turn)
     });
     return {
       task: t, attemptId: i.attemptId, attemptN: i.attemptN, type: i.type, account: i.account,

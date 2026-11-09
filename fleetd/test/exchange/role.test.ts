@@ -103,6 +103,21 @@ describe('RL2: a producer', () => {
   });
 });
 
+describe('RL5: a local (ESA) type (2026-11-09: the same task, the same first turn)', () => {
+  const local = { name: 'scout-local', profile: 'scout', system_prompt_file: 'prompts/scout.md', tools: ['read', 'write'], mcp: [], skills: [], scope: 'project' as const };
+  it('a producer: its outputs and fleet_handoff by ESA\'s name, never the mod\'s', () => {
+    const t = roleLines({ task: row('decompose', 'produce'), node: decompose, type: local }).join('\n');
+    assert.match(t, /cards\.json in your artifact dir and cited whole by your fleet_handoff/);
+    assert.match(t, /End with fleet_handoff\.$/m);
+    assert.ok(!t.includes('mcp__fleet__'), t);
+  });
+  it('a check: fleet_handoff with its review, no verdict', () => {
+    const t = roleLines({ task: row('judge-tests', 'check'), node: judgeTests, type: local }).join('\n');
+    assert.match(t, /End with fleet_handoff, its review set to accept or changes\./);
+    assert.ok(!t.includes('fleet_verdict'), t);
+  });
+});
+
 describe('RL3: a rung', () => {
   it('a question at the judge rung: fleet_answer or fleet_escalate', () => {
     const ls = roleLines({ task: row('@question', 'check'), type: judge, rung: 'judge' });
