@@ -121,6 +121,7 @@ fs.writeFileSync('android/capacitor-cordova-android-plugins/cordova.variables.gr
       assert.deepEqual(steps.map((s) => s.name), ['fetch-capacitor', 'fetch-dist', 'fetch', 'fetch-snapshot']);
       const cap = steps[0]!;
       assert.equal(cap.hosts, undefined);
+      assert.equal(cap.offline, true, 'downloaded code: the script line, never the net line (D-P4)');
       const r = spawnSync(cap.argv[0]!, cap.argv.slice(1), { cwd: c.worktree, encoding: 'utf8' });
       assert.equal(r.status, 0, r.stderr);
       assert.ok(fs.existsSync(path.join(c.worktree, 'android/capacitor-cordova-android-plugins/cordova.variables.gradle')));
@@ -140,6 +141,15 @@ fs.writeFileSync('android/capacitor-cordova-android-plugins/cordova.variables.gr
       const r = spawnSync(cap.argv[0]!, cap.argv.slice(1), { cwd: c.worktree });
       assert.equal(r.status, 4);
       assert.ok(!fs.existsSync(path.join(c.worktree, 'dist')), 'the placeholder is removed on failure too');
+    });
+
+    it('a web dir without index.html (a partial build) keeps its files; only the placeholder file goes', () => {
+      const c = capacitor();
+      fs.mkdirSync(path.join(c.worktree, 'dist'));
+      fs.writeFileSync(path.join(c.worktree, 'dist/app.js'), 'partial');
+      const cap = gradle.fetch(c)[0]!;
+      assert.equal(spawnSync(cap.argv[0]!, cap.argv.slice(1), { cwd: c.worktree }).status, 0);
+      assert.deepEqual(fs.readdirSync(path.join(c.worktree, 'dist')), ['app.js']);
     });
 
     it('no CLI (npm not bootstrapped first) fails with the remedy; a webDir outside the project fails', () => {

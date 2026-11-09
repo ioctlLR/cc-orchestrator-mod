@@ -82,10 +82,14 @@ function capacitorStep(c: EcoCtx, root: string): Step | undefined {
   if (!fs.existsSync(cli)) throw new Error('a Capacitor project: list npm before gradle in merge.json\'s ecosystems (no node_modules/@capacitor/cli)');
   if (c.tools.node === undefined) throw new Error('gradle: the fleet has no node for the Capacitor CLI');
   // $1 node, $2 the CLI, $3 the web dir, $4 the Gradle root.
-  const script = 'set -eu; ph=0; if [ ! -e "$3/index.html" ]; then mkdir -p "$3"; : > "$3/index.html"; ph=1; fi; '
+  // ph=dir: the web dir was made here, removed whole; ph=file: only its index.html was (a partial build is kept).
+  const script = 'set -eu; ph=0; if [ ! -e "$3" ]; then mkdir -p "$3"; : > "$3/index.html"; ph=dir; '
+    + 'elif [ ! -e "$3/index.html" ]; then : > "$3/index.html"; ph=file; fi; '
     + 'mkdir -p "$4/app/src/main/assets"; rc=0; "$1" "$2" sync android || rc=$?; '
-    + 'if [ $ph = 1 ]; then rm -rf "$3" "$4/app/src/main/assets/public"; fi; exit $rc';
-  return { name: 'fetch-capacitor', argv: ['/bin/sh', '-c', script, 'sh', c.tools.node, cli, webDir, root], env: {} };
+    + 'if [ $ph = dir ]; then rm -rf "$3"; elif [ $ph = file ]; then rm -f "$3/index.html"; fi; '
+    + 'if [ $ph != 0 ]; then rm -rf "$4/app/src/main/assets/public"; fi; exit $rc';
+  // Offline (the script line): the CLI is downloaded code (D-P4).
+  return { name: 'fetch-capacitor', argv: ['/bin/sh', '-c', script, 'sh', c.tools.node, cli, webDir, root], env: {}, offline: true };
 }
 
 function need(t: Tools): { java: string; javaHome: string; sdk: string } {

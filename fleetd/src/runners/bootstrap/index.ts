@@ -278,7 +278,7 @@ export class Bootstrapper {
     await this.#judge(job, e, cfg, merge, account, await this.#findings(e, 'policy', () => e.policy(ctx)), approved);
 
     for (const s of steps('fetch', () => e.fetch(ctx))) {
-      const r = await this.#run(job, e, s, env, net(s, { lockfile: false }));
+      const r = await this.#run(job, e, s, env, s.offline === true ? { line: 'script' } : net(s, { lockfile: false }));
       if (!r.ok) fail(s.name, r);
     }
 

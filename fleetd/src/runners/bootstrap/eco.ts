@@ -66,6 +66,8 @@ export interface Step {
   /** A merge.json network_exceptions package's build, or a fetch step of fleet's own (gradle's fetch-dist): it runs
    * on the net line with these hosts added. */
   hosts?: string[];
+  /** A fetch step that needs no network (gradle's fetch-capacitor): it runs on the script line, never the net line. */
+  offline?: true;
 }
 
 /**
