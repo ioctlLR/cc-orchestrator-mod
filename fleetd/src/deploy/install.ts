@@ -234,12 +234,21 @@ export async function deployRelease(o: DeployOpts): Promise<{ version: string; o
     ...(o.toolDirs !== undefined ? { toolDirs: o.toolDirs } : {}),
     ...(o.node !== undefined ? { node: o.node } : {}),
   });
+  const user = o.user ?? 'fleet';
+  let installed: RunResult;
   try {
     // G582: sudo by absolute path; -H so the install's os.homedir() is the user's.
-    const r = await run('/usr/bin/sudo', ['-H', '-u', o.user ?? 'fleet', '--', path.join(dir, 'bin/fleet'), 'deploy', 'install', dir], { cwd: '/', env: { ...SYS } });
-    if (r.status !== 0) throw new Error(`the install as ${o.user ?? 'fleet'} failed (exit ${r.status}): ${tail(r)}`);
-    return { version: manifest.version, output: r.stdout };
+    installed = await run('/usr/bin/sudo', ['-H', '-u', user, '--', path.join(dir, 'bin/fleet'), 'deploy', 'install', dir], { cwd: '/', env: { ...SYS } });
+    if (installed.status !== 0) throw new Error(`the install as ${user} failed (exit ${installed.status}): ${tail(installed)}`);
   } finally {
     removeTree(dir);
   }
+  // Owner, 2026-11-09: the deploy restarts fleetd itself (a skipped restart left pipeline 16 on the old release).
+  // The install's own restart hint is for `user`, not for the owner who runs this, so it is dropped.
+  const restart = ['--user', '-M', `${user}@`, 'restart', 'fleetd.service'];
+  const shown = `sudo systemctl ${restart.join(' ')}`;
+  const r = await run('/usr/bin/sudo', ['--', '/usr/bin/systemctl', ...restart], { cwd: '/', env: { ...SYS } });
+  if (r.status !== 0) throw new Error(`${manifest.version} is installed and current, but the restart failed (exit ${r.status}): ${tail(r)}; run: ${shown}`);
+  const lines = installed.stdout.split('\n').filter((l) => !l.startsWith('restart to run it:'));
+  return { version: manifest.version, output: `${lines.join('\n').trimEnd()}\nrestarted fleetd (${shown})\n` };
 }

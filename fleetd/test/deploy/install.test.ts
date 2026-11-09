@@ -818,7 +818,7 @@ describe('fleet deploy install (7d)', { skip: SKIP }, () => {
 
 describe('fleet deploy (7d): stage, then sudo -H -u fleet … install, then cleanup', { skip: SKIP }, () => {
   interface Hop { cmd: string; args: string[]; env: Record<string, string>; releaseThere: boolean }
-  function world(o: { sudoStatus?: number; stageFails?: boolean; outTaken?: boolean } = {}) {
+  function world(o: { sudoStatus?: number; restartStatus?: number; stageFails?: boolean; outTaken?: boolean } = {}) {
     const stageRoot = path.join(ROOT, `root${++n}`);
     fs.mkdirSync(stageRoot);
     fs.mkdirSync(path.join(stageRoot, 'fleet-stage-someone-else'));
@@ -847,7 +847,8 @@ describe('fleet deploy (7d): stage, then sudo -H -u fleet … install, then clea
     const run: Runner = async (cmd, args, ro) => {
       const stageDir = args.at(-1) ?? '';
       hops.push({ cmd, args: [...args], env: { ...ro.env }, releaseThere: fs.existsSync(path.join(stageDir, 'RELEASE.json')) });
-      return { status: o.sudoStatus ?? 0, stdout: `installed ${version}\n`, stderr: o.sudoStatus ? 'install: probe: claude --version\n' : '' };
+      if (args[1] === '/usr/bin/systemctl') return { status: o.restartStatus ?? 0, stdout: '', stderr: o.restartStatus ? 'Failed to connect to bus\n' : '' };
+      return { status: o.sudoStatus ?? 0, stdout: `installed ${version}\nrestart to run it: systemctl --user restart fleetd.service\n`, stderr: o.sudoStatus ? 'install: probe: claude --version\n' : '' };
     };
     const opts = {
       repo: path.join(ROOT, 'some-checkout'), claudeFrom: path.join(ROOT, 'claude'), piFrom: path.join(ROOT, 'pi'),
@@ -861,7 +862,7 @@ describe('fleet deploy (7d): stage, then sudo -H -u fleet … install, then clea
     const res = await poisoned(() => deployRelease(w.opts));
     assert.equal(res.version, w.version);
     assert.equal(w.stages.length, 1);
-    assert.equal(w.hops.length, 1);
+    assert.equal(w.hops.length, 2, 'the install, then the restart');
     const stageDir = path.resolve(w.stages[0]!.o.out);
     const hop = w.hops[0]!;
     assert.equal(hop.cmd, '/usr/bin/sudo');
@@ -870,6 +871,23 @@ describe('fleet deploy (7d): stage, then sudo -H -u fleet … install, then clea
     assert.ok(!(SENTINEL in hop.env), 'process.env was spread into sudo\'s env');
     for (const v of Object.values(hop.env)) assert.ok(!v.includes(TOKEN_A) && !v.includes(TOKEN_G), 'a token in sudo\'s env');
     assert.deepEqual(ls(w.stageRoot), w.before, 'the staging dir was left, or something else in the root was touched');
+  });
+
+  it('restarts fleetd as the fleet user\'s unit after the install (owner, 2026-11-09), and drops the install\'s own hint', async () => {
+    const w = world();
+    const res = await poisoned(() => deployRelease(w.opts));
+    const hop = w.hops[1]!;
+    assert.equal(hop.cmd, '/usr/bin/sudo');
+    assert.deepEqual(hop.args, ['--', '/usr/bin/systemctl', '--user', '-M', 'fleet@', 'restart', 'fleetd.service']);
+    assert.ok(!(SENTINEL in hop.env));
+    assert.equal(res.output, `installed ${w.version}\nrestarted fleetd (sudo systemctl --user -M fleet@ restart fleetd.service)\n`);
+  });
+
+  it('a failed restart rejects, naming the installed version and the command to run', async () => {
+    const w = world({ restartStatus: 1 });
+    await assert.rejects(poisoned(() => deployRelease(w.opts)), (e: unknown) => e instanceof Error
+      && e.message.includes(`${w.version} is installed and current, but the restart failed`) && e.message.includes('run: sudo systemctl --user -M fleet@ restart fleetd.service'));
+    assert.deepEqual(ls(w.stageRoot), w.before);
   });
 
   it('the stage got group fleet, the pins and allowDirty as given, and a new out under stageRoot that fleet can reach', async () => {
