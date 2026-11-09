@@ -68,7 +68,7 @@ import { StoreIssues } from '../ports/issues.ts';
 import { makeEngine } from '../router/esa-config.ts';
 import { RouterMonitor } from '../router/monitor.ts';
 import { readRouterKey } from '../router/router-key.ts';
-import { BootstrapPending, Bootstrapper } from '../runners/bootstrap/index.ts';
+import { BootstrapPending, Bootstrapper, needsBootstrap } from '../runners/bootstrap/index.ts';
 import { ResyncWatcher } from '../runners/bootstrap/resync.ts';
 import { Cleanup } from '../runners/cleanup.ts';
 import { ExternalChecks } from '../runners/external.ts';
@@ -539,20 +539,22 @@ export function wireFleetd(d: WireDeps): Fleetd {
     if (t.project === null) throw new Error(`launch: task ${t.id} has no project, so no worktree to run in`);
     const card = (pl.template_def as TemplateDef).parent !== undefined;
     const rec = card ? await worktrees.ensureCard(t.root) : await worktrees.ensureSpec(t.root);
-    // DESIGN §4 Bootstrap: once per worktree, before the first attempt in it; a card's failure fails its root.
-    if (card) {
-      const spec = pl.parent_task === null ? undefined : store.tasks.get(pl.parent_task)?.root;
-      if (spec !== undefined && bootstrap.status(spec) === undefined) await bootstrap.bootstrap({ root: spec, kind: 'spec' });
+    // DESIGN §4 Bootstrap: once per worktree, before the first attempt that depends on it (D-P14(3): a type that runs
+    // code; a read-only type launches on the bare worktree). A card's failure fails its root.
+    if (needsBootstrap(i.type)) {
+      if (card) {
+        const spec = pl.parent_task === null ? undefined : store.tasks.get(pl.parent_task)?.root;
+        if (spec !== undefined && bootstrap.status(spec) === undefined) await bootstrap.bootstrap({ root: spec, kind: 'spec' });
+      }
+      // A root whose last bootstrap failed or waited is bootstrapped again (a retry, or the ask now answered; G423).
+      let st = bootstrap.status(t.root);
+      if (st === undefined || !st.ok) st = await bootstrap.bootstrap({ root: t.root, kind: card ? 'card' : 'spec' });
+      // G423: an ask waits on a person: defer the launch (no attempt used); the scheduler skips the root until it is answered.
+      if (!st.ok && st.pending === true && st.ask !== undefined) throw new BootstrapPending(t.root, st.ask);
+      // A card's failRoot has escalated the task: this launch delivers nothing (the loop's attempt-failed is then refused).
+      // Any other root's launch fails as a harness failure, which goes to the user (ladder.ts isHarness).
+      if (!st.ok) throw new Error(`the bootstrap of ${card ? 'card' : 'root'} ${t.root}'s worktree failed: ${st.reason ?? 'no reason given'}`);
     }
-    // A root whose last bootstrap failed or waited is bootstrapped again (a retry, or the ask now answered; G423).
-    let st = bootstrap.status(t.root);
-    if (st === undefined || !st.ok) st = await bootstrap.bootstrap({ root: t.root, kind: card ? 'card' : 'spec' });
-    // G423: an ask waits on a person: defer the launch (no attempt used); the scheduler skips the root until it is answered.
-    // Any root, not only a card's (owner, 2026-11-08: scout-local ran past a pending ask): nothing runs past its bootstrap.
-    if (!st.ok && st.pending === true && st.ask !== undefined) throw new BootstrapPending(t.root, st.ask);
-    // A card's failRoot has escalated the task: this launch delivers nothing (the loop's attempt-failed is then refused).
-    // Any other root's launch fails as a harness failure, which goes to the user (ladder.ts isHarness).
-    if (!st.ok) throw new Error(`the bootstrap of ${card ? 'card' : 'root'} ${t.root}'s worktree failed: ${st.reason ?? 'no reason given'}`);
     const art = artifactDir(p, t.id);
     fs.mkdirSync(art, { recursive: true, mode: ARTIFACT_DIR_MODE });
     const session = i.replacement ? store.attempts.sessions(i.attemptId).length + 1 : 1;

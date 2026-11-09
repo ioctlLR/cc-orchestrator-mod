@@ -59,6 +59,35 @@ export function wrapperDist(worktree: string, merge: MergeConfig): { url: string
   return { url, name: m[1]!, sha256 };
 }
 
+/** A Capacitor project's web dir: capacitor.config's webDir, default `www`. The CLI copies it before it writes
+ * the Gradle files a fresh worktree lacks, so the fetch needs one (a placeholder when it is not built). */
+export function capacitorWebDir(worktree: string): string | undefined {
+  const names = ['capacitor.config.json', 'capacitor.config.ts', 'capacitor.config.js'];
+  const name = names.find((n) => fs.existsSync(path.join(worktree, n)));
+  if (name === undefined) return undefined;
+  // shortcut: a webDir string literal in a .ts/.js config, not the evaluated config; a computed one gets `www`.
+  const m = /["']?webDir["']?\s*:\s*["']([^"']+)["']/.exec(readText(path.join(worktree, name)) ?? '');
+  const dir = path.posix.normalize(m?.[1] ?? 'www');
+  if (path.posix.isAbsolute(dir) || dir === '.' || dir.startsWith('..')) throw new Error(`${name}'s webDir ${JSON.stringify(dir)} is not inside the project`);
+  return dir;
+}
+
+/** The step that generates Capacitor's gitignored Gradle files (capacitor-cordova-android-plugins/,
+ * cordova.variables.gradle) with the npm bootstrap's own CLI, before the fetch configures the project. A web dir it
+ * had to make is a placeholder, removed afterwards with what the CLI copied of it. No package script runs. */
+function capacitorStep(c: EcoCtx, root: string): Step | undefined {
+  const webDir = capacitorWebDir(c.worktree);
+  if (webDir === undefined || !fs.existsSync(path.join(c.worktree, root, 'capacitor.settings.gradle'))) return undefined;
+  const cli = path.join(c.worktree, 'node_modules/@capacitor/cli/bin/capacitor');
+  if (!fs.existsSync(cli)) throw new Error('a Capacitor project: list npm before gradle in merge.json\'s ecosystems (no node_modules/@capacitor/cli)');
+  if (c.tools.node === undefined) throw new Error('gradle: the fleet has no node for the Capacitor CLI');
+  // $1 node, $2 the CLI, $3 the web dir, $4 the Gradle root.
+  const script = 'set -eu; ph=0; if [ ! -e "$3/index.html" ]; then mkdir -p "$3"; : > "$3/index.html"; ph=1; fi; '
+    + 'mkdir -p "$4/app/src/main/assets"; rc=0; "$1" "$2" sync android || rc=$?; '
+    + 'if [ $ph = 1 ]; then rm -rf "$3" "$4/app/src/main/assets/public"; fi; exit $rc';
+  return { name: 'fetch-capacitor', argv: ['/bin/sh', '-c', script, 'sh', c.tools.node, cli, webDir, root], env: {} };
+}
+
 function need(t: Tools): { java: string; javaHome: string; sdk: string } {
   if (t.java === undefined) throw new Error('gradle: the fleet has no Java 21');
   if (t.androidSdk === undefined) throw new Error('gradle: the fleet has no Android SDK');
@@ -101,7 +130,7 @@ export const gradle: Ecosystem = {
     'gradle/libs.versions.toml', WRAPPER_PROPS, 'android/settings.gradle', 'android/build.gradle', 'android/app/build.gradle',
     'android/variables.gradle', `android/${WRAPPER_PROPS}`],
   lockfiles: [],
-  tools: ['java', 'androidSdk'],
+  tools: ['java', 'androidSdk', 'node'],   // node: Capacitor's CLI (fetch-capacitor); always the fleet's own
 
   detect: (wt) => ['settings.gradle', 'settings.gradle.kts', 'android/settings.gradle', 'android/settings.gradle.kts'].some((f) => fs.existsSync(path.join(wt, f))),
 
@@ -135,7 +164,9 @@ export const gradle: Ecosystem = {
       + 'if [ $had = 0 ]; then echo "gradle dependencies: first snapshot, $(wc -l < "$2.after") coordinates"; '
       + 'else echo "gradle dependencies added:"; comm -13 "$2.before" "$2.after" | sed "s/^/  + /"; '
       + 'echo "gradle dependencies removed:"; comm -23 "$2.before" "$2.after" | sed "s/^/  - /"; fi; rm -f "$2.before" "$2.after"';
+    const cap = capacitorStep(c, root);
     return [
+      ...(cap === undefined ? [] : [cap]),
       { name: 'fetch-dist', argv: ['/bin/sh', '-c', getDist, 'sh', d.url, distDir, d.sha256], env: {}, hosts: [...DIST_HOSTS] },
       {
         name: 'fetch', argv: ['/bin/sh', '-c', warm, 'sh', distDir, '--no-daemon', '-p', dir, '-g', l.home, ...tasks],

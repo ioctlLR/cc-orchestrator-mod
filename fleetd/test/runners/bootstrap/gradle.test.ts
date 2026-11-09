@@ -23,7 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { MergeConfig } from '../../../src/config/types.ts';
 import type { EcoCtx } from '../../../src/runners/bootstrap/eco.ts';
-import { DIST_HOSTS, GRADLE_ALLOW, declaredRepos, ensureKeystore, gradle, gradleRun, isBuildFile } from '../../../src/runners/bootstrap/gradle.ts';
+import { DIST_HOSTS, capacitorWebDir, GRADLE_ALLOW, declaredRepos, ensureKeystore, gradle, gradleRun, isBuildFile } from '../../../src/runners/bootstrap/gradle.ts';
 import { JAVA21 } from '../../../src/daemon/tools.ts';
 import { commit, scaf, sh } from '../../helpers/git-repo.ts';
 import { tmpDir } from '../../helpers/tmp.ts';
@@ -51,7 +51,7 @@ describe('gradle: constants and steps', () => {
   it('allows only the package hosts and needs Java and the SDK', () => {
     assert.ok(GRADLE_ALLOW.every((h) => h.endsWith(':443')));
     assert.ok(GRADLE_ALLOW.includes('maven.google.com:443') && GRADLE_ALLOW.includes('services.gradle.org:443'));
-    assert.deepEqual([...gradle.tools], ['java', 'androidSdk']);
+    assert.deepEqual([...gradle.tools], ['java', 'androidSdk', 'node']);
     const c = ctx();
     assert.deepEqual(gradle.resolve(c), []);
     assert.deepEqual(gradle.build(c), []);
@@ -92,6 +92,69 @@ describe('gradle: constants and steps', () => {
     const args = gradle.fetch(c)[1]!.argv.slice(4);
     assert.deepEqual(args.slice(-1), ['assembleDebug']);
     assert.equal(args[3], c.worktree);
+  });
+
+  describe('a Capacitor project (pipeline 26, 2026-11-09)', () => {
+    // A fresh worktree lacks the gitignored capacitor-cordova-android-plugins/ the Gradle build applies.
+    const capacitor = (o: { cli?: boolean; config?: string } = {}): EcoCtx => {
+      const c = ctx({ ecosystems: ['npm', 'gradle'], gradle: { root: 'android', tasks: ['assembleDebug'] } });
+      fs.writeFileSync(path.join(c.worktree, 'capacitor.config.json'), o.config ?? '{ "appId": "x", "webDir": "dist" }');
+      fs.writeFileSync(path.join(c.worktree, 'android', 'capacitor.settings.gradle'), '');
+      if (o.cli !== false) {
+        const cli = path.join(c.worktree, 'node_modules/@capacitor/cli/bin/capacitor');
+        fs.mkdirSync(path.dirname(cli), { recursive: true });
+        // The real CLI's needs: the web dir's index.html (its copy), then it writes the plugins dir (its update).
+        fs.writeFileSync(cli, `const fs = require('fs');
+if (process.argv.slice(2).join(' ') !== 'sync android') process.exit(3);
+if (!fs.existsSync('dist/index.html')) { console.error('Could not find the web assets directory: ./dist.'); process.exit(1); }
+fs.mkdirSync('android/app/src/main/assets/public', { recursive: true });
+fs.mkdirSync('android/capacitor-cordova-android-plugins', { recursive: true });
+fs.writeFileSync('android/capacitor-cordova-android-plugins/cordova.variables.gradle', '');`);
+      }
+      c.tools.node = process.execPath;
+      return c;
+    };
+
+    it('generates the plugins dir before the fetch, and removes the placeholder web dir', () => {
+      const c = capacitor();
+      const steps = gradle.fetch(c);
+      assert.deepEqual(steps.map((s) => s.name), ['fetch-capacitor', 'fetch-dist', 'fetch', 'fetch-snapshot']);
+      const cap = steps[0]!;
+      assert.equal(cap.hosts, undefined);
+      const r = spawnSync(cap.argv[0]!, cap.argv.slice(1), { cwd: c.worktree, encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+      assert.ok(fs.existsSync(path.join(c.worktree, 'android/capacitor-cordova-android-plugins/cordova.variables.gradle')));
+      assert.ok(!fs.existsSync(path.join(c.worktree, 'dist')), 'the placeholder is gone');
+      assert.ok(!fs.existsSync(path.join(c.worktree, 'android/app/src/main/assets/public')), 'and its copy');
+    });
+
+    it('a built web dir is kept, and a CLI failure fails the step', () => {
+      const c = capacitor();
+      fs.mkdirSync(path.join(c.worktree, 'dist'));
+      fs.writeFileSync(path.join(c.worktree, 'dist/index.html'), 'real');
+      const cap = gradle.fetch(c)[0]!;
+      assert.equal(spawnSync(cap.argv[0]!, cap.argv.slice(1), { cwd: c.worktree }).status, 0);
+      assert.equal(fs.readFileSync(path.join(c.worktree, 'dist/index.html'), 'utf8'), 'real');
+      fs.writeFileSync(path.join(c.worktree, 'node_modules/@capacitor/cli/bin/capacitor'), 'process.exit(4)');
+      fs.rmSync(path.join(c.worktree, 'dist'), { recursive: true });
+      const r = spawnSync(cap.argv[0]!, cap.argv.slice(1), { cwd: c.worktree });
+      assert.equal(r.status, 4);
+      assert.ok(!fs.existsSync(path.join(c.worktree, 'dist')), 'the placeholder is removed on failure too');
+    });
+
+    it('no CLI (npm not bootstrapped first) fails with the remedy; a webDir outside the project fails', () => {
+      assert.throws(() => gradle.fetch(capacitor({ cli: false })), /list npm before gradle/);
+      assert.throws(() => gradle.fetch(capacitor({ config: '{ "webDir": "../out" }' })), /not inside the project/);
+    });
+
+    it('webDir: a .ts literal, and www when absent', () => {
+      const c = capacitor();
+      fs.rmSync(path.join(c.worktree, 'capacitor.config.json'));
+      fs.writeFileSync(path.join(c.worktree, 'capacitor.config.ts'), "const config = { appId: 'x', webDir: 'build/web' };");
+      assert.equal(capacitorWebDir(c.worktree), 'build/web');
+      fs.writeFileSync(path.join(c.worktree, 'capacitor.config.ts'), "const config = { appId: 'x' };");
+      assert.equal(capacitorWebDir(c.worktree), 'www');
+    });
   });
 
   it('the snapshot leaves a read-only modules-2 without locks, and replaces an older one', () => {

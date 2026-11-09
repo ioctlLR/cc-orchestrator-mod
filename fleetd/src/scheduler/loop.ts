@@ -59,7 +59,7 @@ import type { Clock, TimerHandle } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import { plan as realPlan, type Decision, type ReadyItem, type RunningItem, type SchedInput, type Turn, type WaitMessage } from './plan.ts';
 import { p95RequestMs, waitIssue } from './wait-messages.ts';
-import { BootstrapPending } from '../runners/bootstrap/index.ts';
+import { BootstrapPending, needsBootstrap } from '../runners/bootstrap/index.ts';
 import { BOOTSTRAP_TOOL } from '../runners/bootstrap/policy.ts';
 
 /** The timer's floor tick: work that no event announces (a timer-only change) waits at most this long. */
@@ -404,7 +404,8 @@ export class Scheduler {
     const out: Work = { local: [], anthropic: [], acts: [] };
     for (const t of store.tasks.ready()) {
       const p = t.performer;
-      // G423, owner 2026-11-08: nothing in a root runs past its bootstrap ask, a script act (script:build) included.
+      // G423, D-P14(3): nothing runs past its unmet dependencies. A script act (script:build) and a type that runs
+      // code depend on the root's bootstrap, so wait out its ask; a read-only type does not (needsBootstrap).
       const waiting = store.asks.pendingFor(t.root, BOOTSTRAP_TOOL);
       if (p?.kind === 'script') {
         if (waiting !== undefined) this.#reason(t, `waits for approval of bootstrap ask ${waiting.id}`);
@@ -412,13 +413,13 @@ export class Scheduler {
         continue;
       }
       if (p?.kind !== 'agent' && p?.kind !== 'judge') continue;
-      if (waiting !== undefined) {
+      const name = p.kind === 'agent' ? p.type : 'judge';   // a judge runs as config's type `judge` (G395)
+      const type = cfg.agents.get(name);
+      if (waiting !== undefined && (type === undefined || needsBootstrap(type))) {
         this.#reason(t, `waits for approval of bootstrap ask ${waiting.id}`);
         continue;
       }
       this.#startFailed(t.id, t);
-      const name = p.kind === 'agent' ? p.type : 'judge';   // a judge runs as config's type `judge` (G395)
-      const type = cfg.agents.get(name);
       if (type === undefined) {
         this.#reason(t, `no agent type ${name} in the config`);
         continue;

@@ -105,7 +105,7 @@ import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { EsaLaunchError } from '../../src/esa/backend.ts';
-import { BootstrapPending } from '../../src/runners/bootstrap/index.ts';
+import { BootstrapPending, needsBootstrap } from '../../src/runners/bootstrap/index.ts';
 import { BOOTSTRAP_TOOL } from '../../src/runners/bootstrap/policy.ts';
 import { LedgerRepo } from '../../src/store/ledger.ts';
 import { SCHEDULER_TICK_MS } from '../../src/scheduler/loop.ts';
@@ -445,6 +445,27 @@ describe('L: launches', () => {
     r.engine.promote();
     await tick(r);
     assert.equal(r.specInputs.length, launched + 1, 'launched once answered');
+  });
+
+  it('D-P14(3) a read-only type does not wait on its root\'s bootstrap ask; a type with bash does', async () => {
+    const r = setup({ dev: true, scripted: true });
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    const impl = direct(r, 'implementer');
+    for (const t of [fg, impl]) {
+      r.store.asks.create({ task: task(r, t).root, tool: BOOTSTRAP_TOOL, input: {}, input_key: `k${t}`, scope_key: 'npm: x', reason: 'r', routed_to: 'owner' });
+    }
+    await tick(r);
+    assert.deepEqual(r.scripted!.specs.map((s) => s.task.id), [fg], 'the read-only type launched');
+    assert.equal(r.esa.specs.length, 0, 'the bash type did not');
+    assert.match(task(r, impl).state_reason ?? '', /bootstrap ask/);
+  });
+
+  it('D-P14(3) needsBootstrap: bash (either backend\'s spelling) is the dependency', () => {
+    assert.equal(needsBootstrap({ tools: ['read', 'grep', 'find', 'ls', 'write'] }), false);
+    assert.equal(needsBootstrap({ tools: ['Read', 'Grep', 'Glob', 'Write'] }), false);
+    assert.equal(needsBootstrap({ tools: ['read', 'bash'] }), true);
+    assert.equal(needsBootstrap({ tools: ['Bash'] }), true);
   });
 
   it('L2 any other rejection, the spec builder included, is attempt-failed harness', async () => {

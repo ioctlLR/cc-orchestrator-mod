@@ -17,7 +17,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import type { FleetConfig, MergeConfig } from '../../config/types.ts';
+import type { AgentType, FleetConfig, MergeConfig } from '../../config/types.ts';
 import type { Paths } from '../../daemon/paths.ts';
 import { toolBinds } from '../../daemon/tools.ts';
 import type { AccountName, TaskId } from '../../domain.ts';
@@ -75,6 +75,10 @@ export interface BootstrapDeps {
 
 /** pending: an ask waits on a person (G423); not a failure of the root, so no failRoot: the caller defers. */
 export interface BootstrapResult { ok: boolean; reason?: string; report?: string; reports: string[]; ask?: number; pending?: true }
+
+/** D-P14(3): the bootstrap is a dependency only of a type that runs the project's code (bash); a read-only type
+ * (scout, scout-local, triage, the judges) launches on the bare worktree and never waits on a bootstrap ask. */
+export const needsBootstrap = (type: Pick<AgentType, 'tools'>): boolean => type.tools.includes('bash') || type.tools.includes('Bash');
 
 /** A launch deferred until a bootstrap ask is answered (G423): no attempt used; the scheduler skips the root meanwhile. */
 export class BootstrapPending extends Error {
