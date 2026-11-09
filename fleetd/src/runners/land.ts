@@ -21,7 +21,9 @@
 //   regular file inside the worktree and at most FILE_MAX_BYTES.
 // - script:build (owner, 2026-11-08; the `build` template): buildOnly runs merge.json's `build` the same way on the
 //   root's worktree (the target's head), whatever the land mode: no push, no PR, no qa-runs[]. Green → `build-ref`
-//   and the outputs as artifacts; a project with no build command is refused with an issue.
+//   and the outputs as artifacts; a project with no build command is refused with an issue. The root's bootstrap
+//   runs first (a script node gets none from a launch); while its ask waits, the task goes back to queued (an
+//   outage, no attempt used) and the scheduler holds it, as it holds agents (owner, 2026-11-08).
 
 import type { FleetConfig, MergeConfig } from '../config/types.ts';
 import type { Paths } from '../daemon/paths.ts';
@@ -82,7 +84,7 @@ export class Land {
   }
 
   /** script:build: the project's build on the root's worktree, its outputs kept; never a push or a PR. */
-  async buildOnly(task: TaskRow): Promise<ScriptEvent> {
+  async buildOnly(task: TaskRow): Promise<ScriptEvent | { kind: 'outage'; task: TaskId }> {
     const w = this.#where(task);
     if (typeof w === 'string') return this.#refuse(task, 'land-config', w);
     const cmd = w.merge.build;
@@ -96,10 +98,11 @@ export class Land {
     const b = this.#d.bootstrap;
     if (b !== undefined) {
       const st = b.status(w.root)?.ok === true ? b.status(w.root)! : await b.bootstrap({ root: w.root, kind: 'spec' });
+      // A pending ask (its own issue is raised) puts the task back, no attempt used; the scheduler holds it until answered.
+      if (!st.ok && st.pending === true) return { kind: 'outage', task: task.id };
       if (!st.ok) {
-        return this.#refuse(task, 'bootstrap', st.pending === true && st.ask !== undefined
-          ? `the build of ${w.key} needs its dependencies first, and their bootstrap waits for your approval of ask ${st.ask}; approve it, then retry task ${task.id}`
-          : `the bootstrap of ${w.key} for the build failed: ${st.reason ?? 'no reason given'}${st.report !== undefined ? ` (report ${st.report})` : ''}`);
+        return this.#refuse(task, 'bootstrap',
+          `the bootstrap of ${w.key} for the build failed: ${st.reason ?? 'no reason given'}${st.report !== undefined ? ` (report ${st.report})` : ''}`);
       }
     }
     const r = await this.#runBuild(task, w, cmd, rec.worktree);

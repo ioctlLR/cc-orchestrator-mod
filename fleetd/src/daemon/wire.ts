@@ -544,13 +544,15 @@ export function wireFleetd(d: WireDeps): Fleetd {
       const spec = pl.parent_task === null ? undefined : store.tasks.get(pl.parent_task)?.root;
       if (spec !== undefined && bootstrap.status(spec) === undefined) await bootstrap.bootstrap({ root: spec, kind: 'spec' });
     }
-    // A card whose last bootstrap failed is bootstrapped again (a retry after its escalation, G423).
+    // A root whose last bootstrap failed or waited is bootstrapped again (a retry, or the ask now answered; G423).
     let st = bootstrap.status(t.root);
-    if (st === undefined || (card && !st.ok)) st = await bootstrap.bootstrap({ root: t.root, kind: card ? 'card' : 'spec' });
+    if (st === undefined || !st.ok) st = await bootstrap.bootstrap({ root: t.root, kind: card ? 'card' : 'spec' });
     // G423: an ask waits on a person: defer the launch (no attempt used); the scheduler skips the root until it is answered.
-    if (!st.ok && card && st.pending === true && st.ask !== undefined) throw new BootstrapPending(t.root, st.ask);
-    // failRoot has escalated the task: this launch delivers nothing (the loop's attempt-failed is then refused).
-    if (!st.ok && card) throw new Error(`the bootstrap of card ${t.root}'s worktree failed: ${st.reason ?? 'no reason given'}`);
+    // Any root, not only a card's (owner, 2026-11-08: scout-local ran past a pending ask): nothing runs past its bootstrap.
+    if (!st.ok && st.pending === true && st.ask !== undefined) throw new BootstrapPending(t.root, st.ask);
+    // A card's failRoot has escalated the task: this launch delivers nothing (the loop's attempt-failed is then refused).
+    // Any other root's launch fails as a harness failure, which goes to the user (ladder.ts isHarness).
+    if (!st.ok) throw new Error(`the bootstrap of ${card ? 'card' : 'root'} ${t.root}'s worktree failed: ${st.reason ?? 'no reason given'}`);
     const art = artifactDir(p, t.id);
     fs.mkdirSync(art, { recursive: true, mode: ARTIFACT_DIR_MODE });
     const session = i.replacement ? store.attempts.sessions(i.attemptId).length + 1 : 1;

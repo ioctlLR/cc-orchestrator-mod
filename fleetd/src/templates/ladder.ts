@@ -53,10 +53,19 @@ export function userRungAccount(cfg: FleetConfig, account: AccountName): Account
  * Where an escalation lands after fleetd's rules (§4 Escalation; G35): they act on the trigger
  * only and settle none of step 1's triggers but dep-failed on a cancelled dep (routing.ts settles
  * that before escalating), so every other trigger (an external check's failure included, G22 as
- * ruled for 4d) climbs to the judge in the same transaction.
+ * ruled for 4d) climbs to the judge in the same transaction; a harness failure goes to the user (isHarness).
  */
-export function fleetdRung(_trigger: unknown): Rung {
-  return nextRung('fleetd');
+export function fleetdRung(trigger: unknown): Rung {
+  return isHarness(trigger) ? 'user' : nextRung('fleetd');
+}
+
+/**
+ * A harness failure (the fleet's own launch or config, not the task's work) goes to the user before any model rung
+ * (owner, 2026-11-08): a judge or Fable cannot fix fleet config, and pipeline 12 spent $1.39 learning that.
+ */
+export function isHarness(trigger: unknown): boolean {
+  const t = trigger as { kind?: unknown; failure?: unknown } | null;
+  return t !== null && typeof t === 'object' && t.kind === 'attempts' && t.failure === 'harness';
 }
 
 /** The rung an escalation entering at `entry` lands on (fleetd's rules applied). */

@@ -256,7 +256,8 @@ function planRungSpent(v: View, t: TaskRow, failure: AttemptFailure, handoff: un
     { op: 'set', task: t.id, fields: { failed_attempts: t.failed_attempts + 1 } },
     { op: 'state', task: t.id, to: 'failed', reason: `the ${row?.rung ?? '?'} rung's attempts are spent: ${failure}` }];
   if (row === undefined || row.state !== 'open' || row.rung === 'user') return ops;
-  return [...ops, { op: 'climb', record: rec, to: nextRung(row.rung) }];
+  // A rung's own harness failure skips the model rungs above it, as an escalation's does (ladder.ts isHarness).
+  return [...ops, { op: 'climb', record: rec, to: failure === 'harness' ? 'user' : nextRung(row.rung) }];
 }
 
 /** Under max_attempts: failed → queued with the handoff kept (a new start, steered); at max: escalated. */

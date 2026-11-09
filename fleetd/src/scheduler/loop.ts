@@ -404,12 +404,14 @@ export class Scheduler {
     const out: Work = { local: [], anthropic: [], acts: [] };
     for (const t of store.tasks.ready()) {
       const p = t.performer;
+      // G423, owner 2026-11-08: nothing in a root runs past its bootstrap ask, a script act (script:build) included.
+      const waiting = store.asks.pendingFor(t.root, BOOTSTRAP_TOOL);
       if (p?.kind === 'script') {
-        out.acts.push(t);
+        if (waiting !== undefined) this.#reason(t, `waits for approval of bootstrap ask ${waiting.id}`);
+        else out.acts.push(t);
         continue;
       }
       if (p?.kind !== 'agent' && p?.kind !== 'judge') continue;
-      const waiting = store.asks.pendingFor(t.root, BOOTSTRAP_TOOL);
       if (waiting !== undefined) {
         this.#reason(t, `waits for approval of bootstrap ask ${waiting.id}`);
         continue;

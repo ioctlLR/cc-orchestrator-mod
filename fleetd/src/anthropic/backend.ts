@@ -16,6 +16,7 @@
 // - `log` added (every line redacted with the account's token forms), `home` added (passed to buildLine);
 // - `spawn` is typed by its signature (spawnSandboxed's without the `bwrap` option).
 
+import { deliverResult } from '../backends/ending.ts';
 import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1093,11 +1094,9 @@ export class ClaudeBackend implements AgentBackend {
   }
 
   #toEngine(run: Run, ev: EngineEvent): void {
-    try {
-      this.#d.engine.handle(ev).catch((e: unknown) => run.log('error', 'claude: engine event failed', { kind: ev.kind, attempt: run.spec.attemptId, error: errText(e) }));
-    } catch (e) {
-      run.log('error', 'claude: engine event failed', { kind: ev.kind, attempt: run.spec.attemptId, error: errText(e) });
-    }
+    // A refused result fails the attempt (harness) rather than leaving it running (backends/ending.ts).
+    deliverResult(this.#d.engine, ev, (stage, e) => run.log('error', stage === 'event' ? 'claude: engine event failed'
+      : 'claude: failing the attempt after a refused result failed too', { kind: ev.kind, attempt: run.spec.attemptId, error: errText(e) }));
   }
 
   #base(run: Run): { attemptId: number; session: number; at: number } {

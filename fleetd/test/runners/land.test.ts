@@ -375,6 +375,13 @@ describe('land, D-P10: a pr project builds before the push (R4) and keeps its ou
   });
 });
 
+/** buildOnly's result, asserted to be a script event (the outage case is asserted on its own). */
+async function build(r: Rig, t: Parameters<Land['buildOnly']>[0]): Promise<ScriptEvent> {
+  const ev = await r.land.buildOnly(t);
+  assert.equal(ev.kind, 'script', JSON.stringify(ev));
+  return ev as ScriptEvent;
+}
+
 describe('script:build (the build template; owner, 2026-11-08): build only, whatever the land mode', { skip: SKIP, timeout: 120_000 }, () => {
   it('a pr project: the build runs on the root worktree, outputs and build-ref kept; no push, no gh, no qa-runs[]', async () => {
     const fx = fixture(s, { keys: KEYS });
@@ -382,7 +389,7 @@ describe('script:build (the build template; owner, 2026-11-08): build only, what
     const sp = await seedSpec(fx, PR_KEY);
     const r = rig(fx, { config: withMerge(fx, PR_KEY, { build: BUILD_CMD, outputs: ['out/*.apk'] }) });
     r.onRun = (spec) => { fs.mkdirSync(path.join(spec.cwd, 'out'), { recursive: true }); fs.writeFileSync(path.join(spec.cwd, 'out', 'app-debug.apk'), 'APK'); };
-    const ev = await r.land.buildOnly(sp.land);
+    const ev = await build(r, sp.land);
     assert.deepEqual({ ok: ev.ok, report: ev.report }, { ok: true, report: r.reports[0] });
     assert.equal(r.runs.length, 1);
     assert.equal(r.runs[0]!.line, 'script', 'no network');
@@ -400,7 +407,7 @@ describe('script:build (the build template; owner, 2026-11-08): build only, what
     const r = rig(fx, { config: withMerge(fx, BUILD_KEY, { outputs: ['out/*'] }) });
     r.onRun = (spec) => { fs.mkdirSync(path.join(spec.cwd, 'out'), { recursive: true }); fs.writeFileSync(path.join(spec.cwd, 'out', 'a.apk'), 'x'); };
     r.result = { ok: false, code: 1, reason: 'exit 1' };
-    const red = await r.land.buildOnly(sp.land);
+    const red = await build(r, sp.land);
     assert.deepEqual({ ok: red.ok, report: red.report }, { ok: false, report: r.reports[0] });
     assert.equal(fx.store.artifacts.get(sp.land.id, 'a.apk'), undefined);
 
@@ -408,7 +415,7 @@ describe('script:build (the build template; owner, 2026-11-08): build only, what
     forgeFor(fx2, PR_KEY);
     const sp2 = await seedSpec(fx2, PR_KEY);
     const r2 = rig(fx2);
-    assert.equal((await r2.land.buildOnly(sp2.land)).ok, false);
+    assert.equal((await build(r2, sp2.land)).ok, false);
     assert.equal(r2.runs.length, 0);
     assert.ok(ownerIssues(fx2).some((i) => /no build command/.test(i.text)), JSON.stringify(fx2.raised));
   });
@@ -424,15 +431,14 @@ describe('script:build bootstraps the root first (a script node gets no launch b
     } };
   };
 
-  it('pending: refused with an issue naming the ask and the task to retry, nothing run; then ok runs, and a later build does not bootstrap again', async () => {
+  it('pending: the task goes back as an outage (no attempt used), nothing run; then ok runs, and a later build does not bootstrap again', async () => {
     const fx = fixture(s, { keys: KEYS });
     const sp = await seedSpec(fx, BUILD_KEY);
     const f = fake([{ ok: false, pending: true, ask: 7 }, { ok: true }]);
     const r = rig(fx, { bootstrap: f.b });
-    assert.equal((await r.land.buildOnly(sp.land)).ok, false);
+    assert.deepEqual(await r.land.buildOnly(sp.land), { kind: 'outage', task: sp.land.id });
     assert.equal(r.runs.length, 0);
-    assert.ok(ownerIssues(fx).some((i) => /approval of ask 7/.test(i.text) && new RegExp(`retry task ${sp.land.id}`).test(i.text)), JSON.stringify(fx.raised));
-    assert.equal((await r.land.buildOnly(sp.land)).ok, true);
+    assert.equal((await build(r, sp.land)).ok, true);
     assert.equal(r.runs.length, 1);
     await r.land.buildOnly(sp.land);
     assert.deepEqual(f.calls, [sp.root, sp.root], 'bootstrapped once ok, never again');
@@ -442,7 +448,7 @@ describe('script:build bootstraps the root first (a script node gets no launch b
     const fx = fixture(s, { keys: KEYS });
     const sp = await seedSpec(fx, BUILD_KEY);
     const r = rig(fx, { bootstrap: fake([{ ok: false, reason: 'npm ci exited 1' }]).b });
-    assert.equal((await r.land.buildOnly(sp.land)).ok, false);
+    assert.equal((await build(r, sp.land)).ok, false);
     assert.equal(r.runs.length, 0);
     assert.ok(ownerIssues(fx).some((i) => /npm ci exited 1/.test(i.text)), JSON.stringify(fx.raised));
   });

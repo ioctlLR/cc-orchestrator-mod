@@ -47,6 +47,7 @@ import assert from 'node:assert/strict';
 import type { EngineEvent } from '../../src/templates/engine.ts';
 import type { TaskRow } from '../../src/store/tasks.ts';
 import { JUDGE_NOT_ANTHROPIC, SCHEDULER_TICK_MS, type ScriptAct } from '../../src/scheduler/loop.ts';
+import { BOOTSTRAP_TOOL } from '../../src/runners/bootstrap/policy.ts';
 import {
   FIX, IMPLEMENT, ACT_ONLY, ACT_OTHER, JUDGE_ONLY, canned, closeRigs, direct, launchReady, model, pipelineOf, runningRow, setup,
   switchable, task, tick, typeOf, type Rig,
@@ -277,6 +278,20 @@ describe('X: script acts (G380)', () => {
     assert.equal(noop.seen[0]!.state, 'running');
     assert.equal(task(r, t).state, 'done', 'the script event was delivered');
     assert.equal(r.store.attempts.byTask(t).length, 0);
+    await tick(r);
+    assert.equal(noop.seen.length, 1);
+  });
+
+  it('a pending bootstrap ask on the root holds a script act too (owner, 2026-11-08); it runs once answered', async () => {
+    const noop = act();
+    const r = setup({ scripts: { noop: noop.fn } });
+    await r.s.start();
+    const t = pipelineOf(r, ACT_ONLY.name);
+    const ask = r.store.asks.create({ task: task(r, t).root, tool: BOOTSTRAP_TOOL, input: {}, input_key: 'k', scope_key: 'npm: x', reason: 'r', routed_to: 'owner' });
+    await tick(r);
+    assert.equal(noop.seen.length, 0, 'held while the ask waits');
+    assert.match(task(r, t).state_reason ?? '', new RegExp(`bootstrap ask ${ask}`));
+    r.store.asks.answer(ask, { state: 'approved', scope: 'once', by: 'owner' });
     await tick(r);
     assert.equal(noop.seen.length, 1);
   });
