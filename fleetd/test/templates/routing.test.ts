@@ -346,6 +346,17 @@ describe('outage (G29, §5 Endpoint outage)', () => {
     await h.engine.handle(handoff(a.id, 'done'));
     assert.equal(state(h.store, a.id), 'done');
   });
+
+  it('the requeue names its reason: an endpoint outage by default, the given one otherwise (a bootstrap ask)', async () => {
+    const { a } = await runningA();
+    const reasons = (): unknown[] => (h.store.db.prepare("SELECT reason FROM task_events WHERE task = ? AND to_state = 'queued' ORDER BY id")
+      .all(a.id) as { reason: string }[]).map((r) => r.reason).slice(-1);
+    await h.engine.handle({ kind: 'outage', task: a.id });
+    assert.deepEqual(reasons(), ['endpoint outage: no attempt used']);
+    await run(h, a.id);
+    await h.engine.handle({ kind: 'outage', task: a.id, reason: 'waiting for a person to answer bootstrap ask 3 (in the inbox)' });
+    assert.deepEqual(reasons(), ['waiting for a person to answer bootstrap ask 3 (in the inbox): no attempt used']);
+  });
 });
 
 describe('retry (/fleet retry; ruled: a retry at max_attempts allows one more attempt)', () => {

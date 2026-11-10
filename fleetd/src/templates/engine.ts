@@ -64,7 +64,7 @@ export type EngineEvent =
   | { kind: 'answer'; question: number; answer: unknown; by: Rung }
   | { kind: 'parked'; task: TaskId; ask: number } | { kind: 'unparked'; task: TaskId; ask: number }
   | { kind: 'attempt-failed'; task: TaskId; failure: AttemptFailure; handoff?: unknown }
-  | { kind: 'outage'; task: TaskId }                                                     // no attempt used (§4 Escalation)
+  | { kind: 'outage'; task: TaskId; reason?: string }                                    // no attempt used (§4 Escalation); reason defaults to an endpoint outage
   | { kind: 'script'; task: TaskId; ok: boolean; report?: string; conflict?: { groups: CitationGroup[] } }
   | { kind: 'user-check'; task: TaskId; decision: 'accept' | 'send-back'; notes?: string; by: AccountName }
   | { kind: 'external'; task: TaskId; status: 'success' | 'failure' }
@@ -341,7 +341,7 @@ export class TemplateEngine {
       case 'question': return planQuestion(this.#ctx(ev.task), ev);
       case 'answer': return planAnswer(v, ev);
       case 'attempt-failed': return planAttemptFailed(v, this.#task(ev.task), ev.failure, ev.handoff);
-      case 'outage': return planOutage(v, this.#task(ev.task));
+      case 'outage': return planOutage(v, this.#task(ev.task), ev.reason);
       case 'parked': case 'unparked': return planParked(this.#task(ev.task), ev);
       case 'delta': return planDelta(v, ev);
       case 'cancel': return this.#planCancel(ev.task);

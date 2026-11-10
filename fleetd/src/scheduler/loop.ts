@@ -59,7 +59,7 @@ import type { Clock, TimerHandle } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import { plan as realPlan, type Decision, type ReadyItem, type RunningItem, type SchedInput, type Turn, type WaitMessage } from './plan.ts';
 import { p95RequestMs, waitIssue } from './wait-messages.ts';
-import { BootstrapPending, needsBootstrap } from '../runners/bootstrap/index.ts';
+import { BootstrapPending, needsBootstrap, waitingOnAsk } from '../runners/bootstrap/index.ts';
 import { BOOTSTRAP_TOOL } from '../runners/bootstrap/policy.ts';
 
 /** The timer's floor tick: work that no event announces (a timer-only change) waits at most this long. */
@@ -756,7 +756,8 @@ export class Scheduler {
       }
       log(outage ? 'warn' : 'error', outage ? 'scheduler: the launch met an outage; no attempt used' : 'scheduler: the launch failed; the attempt fails (harness)',
         { task: id, attempt: attemptId, err: errText(err) });
-      await this.#deliver(outage ? { kind: 'outage', task: id } : { kind: 'attempt-failed', task: id, failure: 'harness' }, 'ending a failed launch');
+      const why = err instanceof BootstrapPending ? { reason: waitingOnAsk(err.ask) } : tokenRefused ? { reason: `account ${(err as ClaudeLaunchError).account} has no usable token` } : {};
+      await this.#deliver(outage ? { kind: 'outage', task: id, ...why } : { kind: 'attempt-failed', task: id, failure: 'harness' }, 'ending a failed launch');
       if (!outage) {
         try { store.attempts.setError(attemptId, errText(err)); } catch (e) { log('warn', 'scheduler: recording a launch error failed', { attempt: attemptId, err: errText(e) }); }
       }

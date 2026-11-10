@@ -32,7 +32,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AccountName, ProjectKey, TaskId } from '../domain.ts';
 import { git } from '../git/run.ts';
-import type { Bootstrapper } from './bootstrap/index.ts';
+import { waitingOnAsk, type Bootstrapper } from './bootstrap/index.ts';
 import type { Worktrees } from '../git/worktrees.ts';
 import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
@@ -84,7 +84,7 @@ export class Land {
   }
 
   /** script:build: the project's build on the root's worktree, its outputs kept; never a push or a PR. */
-  async buildOnly(task: TaskRow): Promise<ScriptEvent | { kind: 'outage'; task: TaskId }> {
+  async buildOnly(task: TaskRow): Promise<ScriptEvent | { kind: 'outage'; task: TaskId; reason: string }> {
     const w = this.#where(task);
     if (typeof w === 'string') return this.#refuse(task, 'land-config', w);
     const cmd = w.merge.build;
@@ -99,7 +99,7 @@ export class Land {
     if (b !== undefined) {
       const st = b.status(w.root)?.ok === true ? b.status(w.root)! : await b.bootstrap({ root: w.root, kind: 'spec' });
       // A pending ask (its own issue is raised) puts the task back, no attempt used; the scheduler holds it until answered.
-      if (!st.ok && st.pending === true) return { kind: 'outage', task: task.id };
+      if (!st.ok && st.pending === true) return { kind: 'outage', task: task.id, reason: waitingOnAsk(st.ask) };
       if (!st.ok) {
         return this.#refuse(task, 'bootstrap',
           `the bootstrap of ${w.key} for the build failed: ${st.reason ?? 'no reason given'}${st.report !== undefined ? ` (report ${st.report})` : ''}`);

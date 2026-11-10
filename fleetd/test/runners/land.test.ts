@@ -436,7 +436,8 @@ describe('script:build bootstraps the root first (a script node gets no launch b
     const sp = await seedSpec(fx, BUILD_KEY);
     const f = fake([{ ok: false, pending: true, ask: 7 }, { ok: true }]);
     const r = rig(fx, { bootstrap: f.b });
-    assert.deepEqual(await r.land.buildOnly(sp.land), { kind: 'outage', task: sp.land.id });
+    assert.deepEqual(await r.land.buildOnly(sp.land),
+      { kind: 'outage', task: sp.land.id, reason: 'waiting for a person to answer bootstrap ask 7 (in the inbox)' });
     assert.equal(r.runs.length, 0);
     assert.equal((await build(r, sp.land)).ok, true);
     assert.equal(r.runs.length, 1);

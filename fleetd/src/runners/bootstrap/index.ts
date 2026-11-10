@@ -81,6 +81,10 @@ export interface BootstrapResult { ok: boolean; reason?: string; report?: string
 export const needsBootstrap = (type: Pick<AgentType, 'tools'>): boolean => type.tools.includes('bash') || type.tools.includes('Bash');
 
 /** A launch deferred until a bootstrap ask is answered (G423): no attempt used; the scheduler skips the root meanwhile. */
+/** The requeue reason while a bootstrap ask waits on a person (not an endpoint outage, though it requeues like one). */
+export const waitingOnAsk = (ask?: number): string =>
+  `waiting for a person to answer bootstrap ask${ask !== undefined ? ` ${ask}` : ''} (in the inbox)`;
+
 export class BootstrapPending extends Error {
   readonly ask: number;
   constructor(root: TaskId, ask: number) {

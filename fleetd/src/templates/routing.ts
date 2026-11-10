@@ -274,10 +274,10 @@ export function planAttemptFailure(t: TaskRow, failure: AttemptFailure, handoff:
 }
 
 /** G29: an endpoint outage requeues with no attempt used; the attempts row stays running (a park is withdrawn first). */
-export function planOutage(v: View, t: TaskRow): Plan {
+export function planOutage(v: View, t: TaskRow, reason = 'endpoint outage'): Plan {
   const u = unpark(v, t);
   if (u.task.state !== 'running' && u.task.state !== 'assigned') throw new Error(`outage for task ${t.id}, which is ${t.state}`);
-  return [...u.ops, { op: 'state', task: t.id, to: 'queued', reason: 'endpoint outage: no attempt used' }];
+  return [...u.ops, { op: 'state', task: t.id, to: 'queued', reason: `${reason}: no attempt used` }];
 }
 
 /** fleet_escalate from a worker (a reviewer's included: a reviewer is never a rung, §4 Escalation). */
