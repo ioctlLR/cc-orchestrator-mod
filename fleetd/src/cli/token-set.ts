@@ -1,5 +1,6 @@
 // fleet token set <account> [--config-dir <dir>] (DESIGN §8, §2b "Service", §12 accounts/); also
-// fleet github-token set <account> [--owner <github user or org>] [--config-dir <dir>] (7f; --owner: owner's ruling 2026-11-05).
+// fleet github-token set <account> [--owner <github user or org>] [--config-dir <dir>] (7f; --owner: owner's ruling 2026-11-05);
+// fleet cloudflare-token set <account> [--config-dir <dir>] (D-P15: the token a merge.json `deploy` gets).
 //
 // Stores an account's Anthropic token, the one-year OAuth token `claude setup-token` prints, at
 // <config>/accounts/<account>.token, mode 0600 whatever the umask, by atomic rename (a replaced file gets a
@@ -64,7 +65,7 @@ function knownAccounts(accountsDir: string): string[] {
 }
 
 /** What tokenSet stores: the Anthropic token (the default) or, for `fleet github-token set`, the GitHub token. */
-export interface TokenKind { suffix: '.token' | '.github'; what: string; command: string; owners?: boolean }
+export interface TokenKind { suffix: '.token' | '.github' | '.cloudflare'; what: string; command: string; owners?: boolean }
 const ANTHROPIC: TokenKind = { suffix: '.token', what: 'Anthropic token', command: 'token set' };
 
 export async function tokenSet(args: string[], kind: TokenKind = ANTHROPIC): Promise<void> {

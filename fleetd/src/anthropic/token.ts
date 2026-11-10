@@ -62,7 +62,7 @@ const TOKEN = /^[\x21-\x7e]+$/;
  * readGithubToken). The file rules are the same; the file, the issue and the remedy differ. */
 export interface TokenFileKind {
   /** accounts/<account><suffix> */
-  suffix: '.token' | '.github';
+  suffix: '.token' | '.github' | '.cloudflare';
   /** The issue is `<issue>:<account>`. */
   issue: string;
   /** How a message names the file: `<what> for account <a>`. */

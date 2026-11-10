@@ -24,6 +24,10 @@
 //   and the outputs as artifacts; a project with no build command is refused with an issue. The root's bootstrap
 //   runs first (a script node gets none from a launch); while its ask waits, the task goes back to queued (an
 //   outage, no attempt used) and the scheduler holds it, as it holds agents (owner, 2026-11-08).
+// - script:deploy (D-P15; the `deploy` template, after a person's approval): deployOnly needs merge.json's `deploy`
+//   and the project's account's accounts/<a>.cloudflare (else refused with an issue, nothing run), then runs buildOnly
+//   (offline, as above), then `deploy.command` on the net line in the same worktree with only `deploy.hosts`
+//   reachable and `deploy.env` plus CLOUDFLARE_API_TOKEN set. The token reaches only that run's env.
 
 import type { FleetConfig, MergeConfig } from '../config/types.ts';
 import type { Paths } from '../daemon/paths.ts';
@@ -33,6 +37,7 @@ import path from 'node:path';
 import type { AccountName, ProjectKey, TaskId } from '../domain.ts';
 import { git } from '../git/run.ts';
 import { waitingOnAsk, type Bootstrapper } from './bootstrap/index.ts';
+import { readTokenFile, type TokenFileKind } from '../anthropic/token.ts';
 import type { Worktrees } from '../git/worktrees.ts';
 import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
@@ -60,6 +65,8 @@ export interface LandDeps {
   /** script:build's bootstrap of the root's worktree (a script node gets none from a launch, wire.ts launchSpec). */
   bootstrap?: Pick<Bootstrapper, 'status' | 'bootstrap'>;
 }
+
+const CLOUDFLARE: TokenFileKind = { suffix: '.cloudflare', issue: 'cloudflare-file', what: 'the Cloudflare token file', command: 'cloudflare-token set', trim: true };
 
 interface Where { root: TaskId; key: ProjectKey; account: AccountName; merge: MergeConfig; forge?: string }
 
@@ -111,6 +118,34 @@ export class Land {
     this.#outputs(task, w, rec.worktree);
     this.#d.artifacts.writeArtifact(task, 'build-ref', { head, report: r.report });
     return { kind: 'script', task: task.id, ok: true, report: r.report };
+  }
+
+  /** script:deploy (D-P15): the offline build, then merge.json's deploy on the net line with only its hosts. */
+  async deployOnly(task: TaskRow): Promise<ScriptEvent | { kind: 'outage'; task: TaskId; reason: string }> {
+    const w = this.#where(task);
+    if (typeof w === 'string') return this.#refuse(task, 'land-config', w);
+    const dep = w.merge.deploy;
+    if (dep === undefined) return this.#refuse(task, 'land-config', `project ${w.key} has no deploy in its merge.json, so there is nothing to deploy`);
+    const file = `accounts/${w.account}.cloudflare`;
+    let token: string | undefined;
+    try {
+      token = readTokenFile(this.#d.paths, w.account, {}, CLOUDFLARE);
+    } catch (e) {
+      return this.#refuse(task, 'cloudflare-token', `project ${w.key} deploys with ${file}, which is refused: ${errText(e)}`);
+    }
+    if (token === undefined) {
+      return this.#refuse(task, 'cloudflare-token', `project ${w.key} deploys with ${file}, which is missing or empty (fleet cloudflare-token set ${w.account})`);
+    }
+    const built = await this.buildOnly(task);
+    if (built.kind !== 'script' || !built.ok) return built;
+    const rec = await this.#d.worktrees.ensureSpec(w.root);
+    const r = await this.#d.runner.run({
+      task, root: w.root, name: 'deploy', line: 'net', allow: [...dep.hosts], cwd: rec.worktree,
+      command: ['/bin/sh', '-c', dep.command], env: { ...dep.env, CLOUDFLARE_API_TOKEN: token },
+    });
+    // The hosts the command was refused name what deploy.hosts lacks (or what it should not reach).
+    if (r.refused !== undefined && r.refused.length > 0) log('warn', 'deploy: egress refused', { task: task.id, refused: r.refused });
+    return { kind: 'script', task: task.id, ok: r.ok, report: r.report };
   }
 
   /** The root's project, account and merge.json, or why the land cannot start. */

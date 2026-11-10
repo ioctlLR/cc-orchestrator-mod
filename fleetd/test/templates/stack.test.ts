@@ -39,9 +39,9 @@ function agentTypes(): Set<string> {
 const node = (t: TemplateDef, id: string) => t.nodes.find((n) => n.id === id);
 
 describe('the stack config: shape', () => {
-  it('every template parses; the set is spec, software, qa, build', () => {
-    assert.deepEqual(jsonFiles(join(STACK, 'templates')), ['build.json', 'qa.json', 'software.json', 'spec.json']);
-    assert.deepEqual([...stackTemplates().keys()].sort(), ['build', 'qa', 'software', 'spec']);
+  it('every template parses; the set is spec, software, qa, build, deploy', () => {
+    assert.deepEqual(jsonFiles(join(STACK, 'templates')), ['build.json', 'deploy.json', 'qa.json', 'software.json', 'spec.json']);
+    assert.deepEqual([...stackTemplates().keys()].sort(), ['build', 'deploy', 'qa', 'software', 'spec']);
   });
 
   it('every agent type parses, and the prompt file it names exists (scout-local shares scout.md)', () => {
@@ -57,10 +57,10 @@ describe('the stack config: shape', () => {
 });
 
 describe('the stack config: semantics (4a)', () => {
-  it('validateTemplates accepts all four templates with no errors', () => {
+  it('validateTemplates accepts all five templates with no errors', () => {
     const { accepted, errors } = validateTemplates(stackTemplates(), agentTypes());
     assert.deepEqual(errors, []);
-    assert.deepEqual(accepted.size, 4);
+    assert.deepEqual(accepted.size, 5);
   });
 
   it('every by names a local type, judge, user, script:<n> or external:<n>', () => {
@@ -79,9 +79,9 @@ describe('the stack config: loads through the loader and the registry', () => {
   it('loadConfig reports no errors; the registry holds all four templates', () => {
     const cfg = loadConfig(STACK, loadDeps({ validateTemplates }));
     assert.deepEqual(cfg.errors, []);
-    assert.deepEqual([...cfg.templates.keys()].sort(), ['build', 'qa', 'software', 'spec']);
+    assert.deepEqual([...cfg.templates.keys()].sort(), ['build', 'deploy', 'qa', 'software', 'spec']);
     const registry = new TemplateRegistry({ accepted: cfg.templates });
-    assert.deepEqual(registry.names(), ['build', 'qa', 'software', 'spec']);
+    assert.deepEqual(registry.names(), ['build', 'deploy', 'qa', 'software', 'spec']);
     assert.deepEqual(registry.errors, []);
     assert.deepEqual([...cfg.agents.keys()].sort(), [...agentTypes()].sort());
   });

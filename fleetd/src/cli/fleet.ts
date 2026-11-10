@@ -5,6 +5,7 @@
 //   fleet router-key set [--config-dir <dir>]
 //   fleet token set <account> [--config-dir <dir>]
 //   fleet github-token set <account> [--owner <github user or org>] [--config-dir <dir>]
+//   fleet cloudflare-token set <account> [--config-dir <dir>]   (D-P15: accounts/<account>.cloudflare)
 //   fleet project add <checkout> --account <a> [--source local|GitHub --org <o>] [--socket <path>]
 //   fleet project remove <key> [--purge] [--socket <path>]
 //
@@ -44,6 +45,7 @@ const USAGE = [
   'usage: fleet router-key set [--config-dir <dir>]',
   '       fleet token set <account> [--config-dir <dir>]',
   '       fleet github-token set <account> [--owner <github user or org>] [--config-dir <dir>]',
+  '       fleet cloudflare-token set <account> [--config-dir <dir>]',
   `       ${DEPLOY_USAGE}`,
   `       ${DEPLOY_STAGE_USAGE}`,
   `       ${DEPLOY_INSTALL_USAGE}`,
@@ -262,6 +264,10 @@ async function main(argv: string[]): Promise<number> {
     }
     if (cmd === 'github-token' && sub === 'set') {
       await tokenSet(rest, { suffix: '.github', what: 'GitHub token', command: 'github-token set', owners: true });
+      return 0;
+    }
+    if (cmd === 'cloudflare-token' && sub === 'set') {
+      await tokenSet(rest, { suffix: '.cloudflare', what: 'Cloudflare API token', command: 'cloudflare-token set' });
       return 0;
     }
     if (cmd === 'deploy' && sub === 'stage') {

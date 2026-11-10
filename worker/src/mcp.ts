@@ -40,6 +40,7 @@ export const TOOLS: readonly Tool[] = [
       + 'To ask about a project\'s code while planning with the person, use `task: "scout"` with the questions as `input` (batch related ones, and pass on earlier answers it should build on); it reads the code and answers with citations, changing nothing. Once it is done, fleet_result on the root lists its scout node, and fleet_result on that node shows the answers. '
       + '`task: "scout-local"` does the same on a local model when the person asks for one: no Anthropic usage, but slower and with less context. '
       + 'To build a project as it stands (for example a debug APK to install), use `template: "build"` with a short note of what is wanted as `input`; it runs the project\'s build command on its target branch and changes nothing. Once it is done, fleet_result on the root lists its build node, fleet_result on that node lists the files it kept as artifacts, and fleet_download_link with that node\'s id and the artifact name gives the person a download link. '
+      + 'To publish a project that has a deploy configured (a website), use `template: "deploy"`: it waits for its person\'s approval in the inbox, then builds the target branch and runs the deploy. '
       + '`deps`, `priority`, `judge`, `max_attempts`, `rounds` and `active_ms` are optional. Returns the root task id, which fleet_status, fleet_result, fleet_cancel and fleet_retry take.',
     inputSchema: {
       type: 'object',

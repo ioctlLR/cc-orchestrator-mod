@@ -1,0 +1,9 @@
+{
+  "name": "deploy",
+  "input": "request",
+  "workspace": "git",
+  "nodes": [
+    { "id": "approve", "function": "check", "by": "user", "in": ["request"] },
+    { "id": "deploy", "function": "act", "by": "script:deploy", "in": ["request"], "out": ["build-ref"] }
+  ]
+}

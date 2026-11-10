@@ -212,6 +212,9 @@ export const MergeSchema = z.strictObject({
 	gradle: z.strictObject({ root: nonEmpty.refine((r) => !r.startsWith('/') && !r.split('/').includes('..'), 'gradle.root must be inside the repo').prefault('.'), tasks: z.array(nonEmpty).min(1).prefault(['assembleDebug']) }).optional(),
 	// D-P10: repo-relative files (globs) a green land build copies into the land task's artifacts.
 	outputs: z.array(nonEmpty).optional(),
+	// D-P15: script:deploy runs `build` offline, then `command` on the net line with only `hosts` reachable, `env`
+	// and CLOUDFLARE_API_TOKEN (the project's account's accounts/<a>.cloudflare) set.
+	deploy: z.strictObject({ command: nonEmpty, hosts: z.array(nonEmpty).min(1), env: z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/), z.string()).optional() }).optional(),
 }).superRefine((m, ctx) => {
 	if (m.land === 'build' && m.build === undefined)
 		ctx.addIssue({ code: 'custom', path: ['build'], message: 'build is required when land is build' });

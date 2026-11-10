@@ -118,6 +118,7 @@ export interface MergeConfig {
 	approval: 'standing' | 'report';
 	gradle?: { root: string; tasks: string[] };
 	outputs?: string[];
+	deploy?: { command: string; hosts: string[]; env?: Record<string, string> };
 }
 
 /** ESA's thinking levels (its profile validation accepts exactly these). */

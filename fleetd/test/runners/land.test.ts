@@ -421,6 +421,56 @@ describe('script:build (the build template; owner, 2026-11-08): build only, what
   });
 });
 
+describe('script:deploy (D-P15): the offline build, then the deploy on the net line with only its hosts', { skip: SKIP, timeout: 120_000 }, () => {
+  const CF = 'cf-DEPLOY-canary-token';
+  const DEPLOY = { command: 'npx wrangler pages deploy dist', hosts: ['api.cloudflare.com'], env: { WRANGLER_SEND_METRICS: 'false' } };
+  const cfToken = (fx: Fx): void => {
+    const f = path.join(fx.p.configDir, 'accounts', 'owner.cloudflare');
+    fs.writeFileSync(f, `${CF}\n`, { mode: 0o600 });
+    fs.chmodSync(f, 0o600);
+  };
+
+  it('build offline, then the deploy command on the net line with the hosts, the env and the token; build-ref kept', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    cfToken(fx);
+    const sp = await seedSpec(fx, BUILD_KEY);
+    const r = rig(fx, { config: withMerge(fx, BUILD_KEY, { deploy: DEPLOY }) });
+    const ev = await r.land.deployOnly(sp.land);
+    assert.deepEqual(ev, { kind: 'script', task: sp.land.id, ok: true, report: r.reports[1] });
+    assert.deepEqual(r.runs.map((x) => [x.name, x.line]), [['build', 'script'], ['deploy', 'net']]);
+    const d = r.runs[1]!;
+    assert.deepEqual(d.allow, ['api.cloudflare.com']);
+    assert.equal(fs.realpathSync(d.cwd), fs.realpathSync(sp.rec.worktree));
+    assert.ok(d.command.join(' ').includes(DEPLOY.command));
+    assert.deepEqual(d.env, { WRANGLER_SEND_METRICS: 'false', CLOUDFLARE_API_TOKEN: CF });
+    assert.equal(r.runs[0]!.env?.CLOUDFLARE_API_TOKEN, undefined, 'the build never sees the token');
+    assert.equal((read(fx, sp.land.id, 'build-ref') as { head: string }).head, sp.head);
+    assert.ok(!JSON.stringify(fx.raised).includes(CF));
+  });
+
+  it('a red build stops before the deploy; no deploy config or no token: refused with an owner issue, nothing run', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    cfToken(fx);
+    const sp = await seedSpec(fx, BUILD_KEY);
+    const r = rig(fx, { config: withMerge(fx, BUILD_KEY, { deploy: DEPLOY }) });
+    r.result = { ok: false, code: 1, reason: 'exit 1' };
+    assert.equal((await r.land.deployOnly(sp.land) as ScriptEvent).ok, false);
+    assert.deepEqual(r.runs.map((x) => x.name), ['build']);
+
+    const none = rig(fx);
+    assert.equal((await none.land.deployOnly(sp.land) as ScriptEvent).ok, false);
+    assert.equal(none.runs.length, 0);
+    assert.ok(ownerIssues(fx).some((i) => /no deploy/.test(i.text)), JSON.stringify(fx.raised));
+
+    const fx2 = fixture(s, { keys: KEYS });
+    const sp2 = await seedSpec(fx2, BUILD_KEY);
+    const r2 = rig(fx2, { config: withMerge(fx2, BUILD_KEY, { deploy: DEPLOY }) });
+    assert.equal((await r2.land.deployOnly(sp2.land) as ScriptEvent).ok, false);
+    assert.equal(r2.runs.length, 0);
+    assert.ok(ownerIssues(fx2).some((i) => /owner\.cloudflare.*missing/.test(i.text)), JSON.stringify(fx2.raised));
+  });
+});
+
 describe('script:build bootstraps the root first (a script node gets no launch bootstrap)', { skip: SKIP, timeout: 120_000 }, () => {
   const fake = (results: { ok: boolean; pending?: true; ask?: number; reason?: string }[]) => {
     const calls: number[] = [];

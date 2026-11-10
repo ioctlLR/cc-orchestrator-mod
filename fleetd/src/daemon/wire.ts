@@ -503,6 +503,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
         integrate: async (t) => integrateEvent(t, await integrate.run(t)),
         land: (t) => land.run(t),
         build: (t) => land.buildOnly(t),
+        deploy: (t) => land.deployOnly(t),
         merge: async (t) => mergeEvent(t, await merge.run(t)),
       };
       parts.scripts = scripts;
