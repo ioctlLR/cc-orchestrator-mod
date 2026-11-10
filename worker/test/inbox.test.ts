@@ -73,16 +73,17 @@ describe('the inbox pages', () => {
             { kind: 'check', task: 42, node: 'approve' }, { kind: 'question', id: 3, task: 43, node: 'facts', question: 'which db?' }],
         } };
       }
-      if (call === 'result') return { ok: true, data: { root: 40, nodes: ['all green'] } };
+      if (call === 'result') return { ok: true, data: { task: { id: 42 }, data: { artifact: { name: 'report', text: JSON.stringify('== Cards (1) ==\n1. dates <b>: integrated') } } } };
       if (call === 'issue_link') return { ok: true, data: { nonce: 'N0nce-abc' } };
       return { ok: false, error: { code: 'bad_request', message: call } };
     });
     const r = await get('/app/item/5');
     const page = await r.text();
     expect(r.status).toBe(200);
-    expect(frames.map((f) => [f.call, f.body])).toEqual([['issue_open', { id: 5 }], ['result', { task: 40 }], ['issue_link', { id: 5 }]]);
+    expect(frames.map((f) => [f.call, f.body])).toEqual([['issue_open', { id: 5 }], ['result', { task: 42, artifact: 'report' }], ['issue_link', { id: 5 }]]);
     expect(page).not.toContain('<script>bad');
-    expect(page).toContain('all green');
+    expect(page).toContain('== Cards (1) ==\n1. dates &#60;b&#62;: integrated');
+    expect(page).not.toContain('&#34;artifact&#34;');
     expect(page).toContain('Approve once');
     expect(page).toContain('Send answer');
     expect(page).toContain(chatUrl(5, 'N0nce-abc').replace(/&/g, '&#38;').replace(/"/g, '&#34;'));

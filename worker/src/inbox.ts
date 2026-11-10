@@ -100,12 +100,24 @@ ${button('Accept', { call: 'approve', check: p.task })}${button('Send back', { c
   return '';
 }
 
-/** The merge report: fleetd's `result` for the pipeline root (nodes, states, the latest outcome). */
-function reportBox(report: unknown): string {
-  return `<details class="box" open><summary><b>Report</b></summary><pre>${s(report)}</pre></details>`;
+/** The check's report: the text of fleetd's `report` artifact on the check task (runners/check-report.ts). */
+export function reportText(data: unknown): string {
+  const bad = 'fleetd sent a report this page cannot read.';
+  const a = isPlainObject(data) && isPlainObject(data.data) && isPlainObject(data.data.artifact) ? data.data.artifact : undefined;
+  if (typeof a?.text !== 'string') return bad;
+  try {
+    const v: unknown = JSON.parse(a.text);
+    return typeof v === 'string' ? v : bad;
+  } catch {
+    return bad;
+  }
 }
 
-export function itemBody(data: unknown, report: unknown, link: string | null): string {
+function reportBox(report: string): string {
+  return `<details class="box" open><summary><b>Report</b></summary><pre>${esc(report)}</pre></details>`;
+}
+
+export function itemBody(data: unknown, report: string | undefined, link: string | null): string {
   if (!isPlainObject(data) || !isPlainObject(data.issue)) return '<p class="err">fleetd sent an item this page cannot read.</p>';
   const i = data.issue;
   const events = Array.isArray(data.events) ? data.events.filter(isPlainObject) : [];

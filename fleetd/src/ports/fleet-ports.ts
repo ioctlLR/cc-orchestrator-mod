@@ -27,6 +27,7 @@ export type IssuesPort = Pick<Ports, 'raiseIssue'>;
 export type ArtifactsPort = Pick<Ports, 'readArtifact' | 'writeArtifact' | 'copyRefusal'> & { deliverDelta?: Ports['deliverDelta'] };
 export type ChooserPort = Pick<Ports, 'chooseType'>;
 export type CleanupPort = Pick<Ports, 'cleanup'>;
+export type ReportsPort = Required<Pick<Ports, 'writeReport'>>;
 
 export interface SubPorts {
   git: GitPort;
@@ -36,6 +37,7 @@ export interface SubPorts {
   artifacts: ArtifactsPort;
   chooser: ChooserPort;
   cleanup: CleanupPort;
+  reports: ReportsPort;
 }
 
 const LATER = 'not available until step 2';
@@ -92,7 +94,14 @@ class FirstCandidate implements ChooserPort {
   }
 }
 
-const KEYS: readonly (keyof SubPorts)[] = ['git', 'workers', 'external', 'issues', 'artifacts', 'chooser', 'cleanup'];
+/** Until wire.ts sets check-report's: no report; logged only. */
+class NoReports implements ReportsPort {
+  writeReport(task: TaskRow): void {
+    log('info', 'ports: writeReport skipped', { task: task.id, why: 'no reports wired' });
+  }
+}
+
+const KEYS: readonly (keyof SubPorts)[] = ['git', 'workers', 'external', 'issues', 'artifacts', 'chooser', 'cleanup', 'reports'];
 
 export class FleetPorts implements Ports {
   readonly #sub: SubPorts;
@@ -106,6 +115,7 @@ export class FleetPorts implements Ports {
       artifacts: new DiskArtifacts({ store: d.store, paths: d.paths }),
       chooser: new FirstCandidate(),
       cleanup: new NoCleanup(),
+      reports: new NoReports(),
     };
     this.set(d);
   }
@@ -175,5 +185,9 @@ export class FleetPorts implements Ports {
 
   cleanup(...args: Parameters<Ports['cleanup']>): ReturnType<Ports['cleanup']> {
     return this.#sub.cleanup.cleanup(...args);
+  }
+
+  writeReport(...args: Parameters<ReportsPort['writeReport']>): void {
+    this.#sub.reports.writeReport(...args);
   }
 }

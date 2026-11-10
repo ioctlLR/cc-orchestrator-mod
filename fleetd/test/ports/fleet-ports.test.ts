@@ -19,6 +19,7 @@
 //   }
 // (Type aliases instead of interfaces are fine; only the shapes are pinned.)
 // src/ports/issues.ts: export class StoreIssues implements IssuesPort { constructor(d: { store: Store }) }
+// 2026-11-09: a `reports` sub-port (ReportsPort, Ports.writeReport; runners/check-report.ts) defaults to logging only.
 //
 // Pinned rules (the plan is silent; the simplest that fits):
 // - A sub-port can be set after construction (`set`): the TemplateEngine takes the ports in its

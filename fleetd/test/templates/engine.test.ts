@@ -76,6 +76,7 @@
 //   never in promote()'s return or left in tasks.ready():
 //     user check   → needs-approval, and ports.raiseIssue({ account: the pipeline's account,
 //                    root: the pipeline root, kind, title, text }) once, at entry (§4 States);
+//                    also ports.writeReport(task) at entry, as a user rung's does (2026-11-09, check-report.ts);
 //                    a `user-check` event accept → done and the walk moves on; send-back → done
 //                    and its first send_back target appended (a user check has no round here).
 //     merge approval (`approval: 'merge'`, G15): with merge.json `approval: 'standing'` for the

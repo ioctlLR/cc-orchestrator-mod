@@ -116,6 +116,7 @@ export function planRungEntry(v: View, c: NodeCtx): Plan {
     { op: 'state', task: id, to: 'assigned', reason: 'entered by fleetd' },
     { op: 'state', task: id, to: 'running', reason: 'entered by fleetd' },
     { op: 'state', task: id, to: 'needs-approval', reason: `the ${kind} reached the user` },
+    { op: 'write-report', task: id },
     { op: 'raise-issue', issue: {
       account: userRungAccount(v.cfg, c.pipeline.account), root: c.pipeline.root, kind,
       title: `${kind === 'question' ? 'Question' : 'Escalation'}: ${c.def.name}`,

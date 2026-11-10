@@ -87,6 +87,8 @@ export type Op =
   /** `from`: a spawn's list holder, whose artifact-dir files the value cites (3d: copied into task's dir). */
   | { op: 'write-artifact'; task: TaskId; name: string; value: unknown; from?: TaskId }
   | { op: 'deliver-answer'; task: TaskId; answer: unknown }
+  /** A user check's entry: ports.writeReport builds what the person reads (runners/check-report.ts); fire and forget. */
+  | { op: 'write-report'; task: TaskId }
   /** §4 Cleanup (G46, G240): a closed pipeline's worktree, branch, refs/fleet/<root>/ and job dirs; queued by `close`. */
   | { op: 'cleanup'; root: TaskId }
   /** Async: ports.commitGate(task); follow-up [set-last-gate on its root, ...then]. */
@@ -100,7 +102,7 @@ export type Op =
 export type Plan = Op[];
 
 export const EFFECT_OPS = ['raise-issue', 'poll-external', 'stop', 'write-artifact', 'deliver-answer', 'cleanup', 'commit-gate',
-  'snapshot-reset', 'deliver-delta'] as const;
+  'snapshot-reset', 'deliver-delta', 'write-report'] as const;
 export type EffectOp = Extract<Op, { op: typeof EFFECT_OPS[number] }>;
 /** Effects that resolve later and carry a follow-up plan: only handle() and execute() may issue them.
  *  Their failure escalates at fleetd (ruling 3). */

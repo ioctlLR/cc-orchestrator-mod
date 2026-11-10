@@ -26,6 +26,9 @@ export interface Ports {
   /** A query: whether a rollback_to ref belongs to the pipeline (4d). */
   ownsRef(root: TaskId, ref: string): boolean;
   raiseIssue(i: IssueSpec, key?: number): void;
+  /** An effect at a user check's entry (check-report.ts): the check's `report` artifact, built and written in the
+   *  background; never throws. Absent: no report. */
+  writeReport?(task: TaskRow, key?: number): void;
   /** A check by external:<name>; answered later with an 'external' event. */
   pollExternal(task: TaskRow, key?: number): void;
   /** A running worker's task was cancelled or superseded. */

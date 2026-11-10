@@ -76,6 +76,7 @@ import { startGithubTokenChecks } from '../runners/github-token.ts';
 import { Integrate, integrateEvent } from '../runners/integrate.ts';
 import { Land } from '../runners/land.ts';
 import { Merge, mergeEvent } from '../runners/merge.ts';
+import { CheckReports } from '../runners/check-report.ts';
 import { ScriptRunner } from '../runners/run.ts';
 import { TestRun, testRunEvent } from '../runners/test-run.ts';
 import { bootstrapAsks } from '../runners/bootstrap/asks.ts';
@@ -493,7 +494,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
       });
       parts.cleanup = cleanup;
       close = closePort({ store, issues, cleanup, worktrees, live, clock });
-      ports.set({ external, cleanup: close });
+      ports.set({ external, cleanup: close, reports: new CheckReports({ paths: p, store, config, artifacts }) });
       parts.subPorts = ports.subPorts();
       // W3: the script acts (G380). An outcome with no event (G241, G334, G370) leaves the task running and the
       // runner's issue standing.

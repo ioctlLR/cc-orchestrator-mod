@@ -553,6 +553,7 @@ export class TemplateEngine {
         else this.#ports.writeArtifact(this.#task(op.task), op.name, op.value, key, { from: op.from });
         return undefined;
       case 'deliver-answer': this.#ports.deliverAnswer(this.#task(op.task), op.answer, key); return undefined;
+      case 'write-report': this.#ports.writeReport?.(this.#task(op.task), key); return undefined;
       case 'cleanup': this.#ports.cleanup(op.root, key); return undefined;
       case 'commit-gate': {
         const t = this.#task(op.task);

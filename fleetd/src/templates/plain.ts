@@ -125,6 +125,7 @@ export function planEntry(ctx: NodeCtx, f: EntryFacts): Plan {
       if (f.preApproved !== null) return [...ops, ...complete(c, f.preApproved)];
       const merge = c.node.approval === 'merge';
       ops.push({ op: 'state', task: id, to: 'needs-approval', reason: 'waiting on the user' });
+      ops.push({ op: 'write-report', task: id });
       ops.push({ op: 'raise-issue', issue: {
         account: c.pipeline.account, root: c.pipeline.root, kind: merge ? 'merge-approval' : 'approval',
         title: merge ? `Merge approval: ${c.def.name}` : `Approval: ${c.def.name} ${c.node.id}`,

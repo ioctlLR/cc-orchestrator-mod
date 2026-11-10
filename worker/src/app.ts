@@ -3,7 +3,7 @@
 import { googleAuthUrl, googleIdentity, html, problem } from './auth.ts';
 import type { Env, Props } from './env.ts';
 import { parseSub, vapidPublicKey } from './push.ts';
-import { chatUrl, failText, inboxBody, itemBody, parseAct, shell, webCall } from './inbox.ts';
+import { chatUrl, failText, inboxBody, itemBody, parseAct, reportText, shell, webCall } from './inbox.ts';
 import { allowed, esc } from './util.ts';
 
 const SESSION = 'fleet_session';
@@ -115,11 +115,12 @@ export async function appFetch(req: Request, env: Env): Promise<Response | null>
     const id = Number(item[1]);
     const r = await webCall(env, who.google_sub, 'issue_open', { id });
     if (!r.ok) return shell('Fleet item', `<p><a href="/app">← Inbox</a></p><p class="err">${esc(failText(r))}</p>`, r.error.code === 'not_found' ? 404 : 200);
-    const d = r.data as { issue?: { root?: unknown; title?: unknown }; pending?: { kind?: unknown }[] };
-    let report: unknown;
-    if (typeof d.issue?.root === 'number' && d.pending?.some((p) => p.kind === 'check')) {
-      const rep = await webCall(env, who.google_sub, 'result', { task: d.issue.root });
-      report = rep.ok ? rep.data : failText(rep);
+    const d = r.data as { pending?: { kind?: unknown; task?: unknown }[] };
+    const check = d.pending?.find((p) => p.kind === 'check' && typeof p.task === 'number');
+    let report: string | undefined;
+    if (check) {
+      const rep = await webCall(env, who.google_sub, 'result', { task: check.task, artifact: 'report' });
+      report = rep.ok ? reportText(rep.data) : rep.error.code === 'not_found' ? 'No report for this check yet: reload if it just opened. A check opened before reports existed has none.' : failText(rep);
     }
     const l = await webCall(env, who.google_sub, 'issue_link', { id });
     const nonce = l.ok ? (l.data as { nonce?: unknown }).nonce : undefined;
