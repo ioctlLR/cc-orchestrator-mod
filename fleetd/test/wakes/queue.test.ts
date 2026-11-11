@@ -269,7 +269,33 @@ describe('fast-forward requests', () => {
 //  N3. The renderer gets { account, project } for a plain key and { account, project, creator } for a creator's.
 //  N4. A digest whose changes up to the render's `through` include a needs-approval line ends with APPROVE_NOTE,
 //      whatever renderer wrote it: a permission ask is approved in the fleet web app, never with fleet_answer.
+//  N5. (2026-11-11) A poll with `fresh` (poll_wakes: the poll that turns the chat's notices on) skips each key routed
+//      to it that had no route before the toggle: its held wakes are acked and its cursor moves past its pending
+//      changes, and none is delivered. A key routed somewhere before (its creator, another chat with notices) is
+//      delivered as usual. Without `fresh` (setNotices directly, or notices on at attach) N1 holds: nothing is lost.
 describe('4b: who gets digests', () => {
+  it('N5: the poll that turns notices on skips what no chat was receiving; later changes arrive', () => {
+    const old = running('owner', P);
+    const plain = attach('owner', P, { notices: false });
+    store.tasks.setState(old.task, 'done');
+    assert.deepEqual(q.poll(plain), { wakes: [] });
+    store.attachments.setNotices(plain.id, true);
+    assert.deepEqual(q.poll(store.attachments.get(plain.id)!, { fresh: true }), { wakes: [] }, 'the backlog is skipped');
+    const next = running('owner', P);
+    store.tasks.setState(next.task, 'failed', 'boom');
+    assert.deepEqual(q.poll(store.attachments.get(plain.id)!).wakes.map((w) => w.roots), [[next.root]]);
+  });
+
+  it('N5: a key another chat with notices was receiving is still delivered when the toggle routes it here', () => {
+    const p = running('owner', P);
+    const elsewhere = attach('owner', Q);   // notices on, another project: P's route until a P chat has notices
+    const plain = attach('owner', P, { notices: false });
+    store.tasks.setState(p.task, 'done');
+    store.attachments.setNotices(plain.id, true);
+    assert.deepEqual(q.poll(store.attachments.get(plain.id)!, { fresh: true }).wakes.map((w) => w.roots), [[p.root]]);
+    assert.deepEqual(q.poll(elsewhere).wakes, []);
+  });
+
   it('N1: a chat with notices off gets no digest; it waits for one with notices; setNotices switches it', () => {
     const { root, task } = running('owner', P);
     const plain = attach('owner', P, { notices: false });

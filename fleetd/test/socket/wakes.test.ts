@@ -153,7 +153,7 @@ describe('notices on attach and poll_wakes (4b)', () => {
     assert.equal(bad.status, 400, bad.text);
   });
 
-  it('a chat with notices off gets no digest until a poll turns them on; absent leaves the state as it was', async () => {
+  it('a chat with notices off gets no digest; the poll that turns them on skips the unrouted backlog (N5); absent leaves the state as it was', async () => {
     const h = await startTestServer();
     const root = seedPipeline(h.store, { account: 'owner', project: P });
     const task = seedTask(h.store, root, { node: 'implement', state: 'running' });
@@ -163,8 +163,11 @@ describe('notices on attach and poll_wakes (4b)', () => {
     assert.deepEqual((await poll(h, chat, {})).json.data.wakes, [], 'absent: still off');
     const r = await poll(h, chat, { notices: true });
     assert.equal(r.status, 200, r.text);
-    assert.deepEqual(r.json.data.wakes.map((w: { roots: number[] }) => w.roots), [[root]]);
+    assert.deepEqual(r.json.data.wakes, [], 'what no chat was receiving is skipped');
     assert.equal(h.store.attachments.get(chat)?.notices, true);
+    const later = seedTask(h.store, root, { node: 'review', state: 'running' });
+    h.store.tasks.setState(later, 'done');
+    assert.deepEqual((await poll(h, chat, { notices: true })).json.data.wakes.map((w: { roots: number[] }) => w.roots), [[root]]);
     assert.equal((await poll(h, chat, { notices: 'on' })).status, 400);
   });
 });

@@ -4,7 +4,8 @@
 // at each poll from the account's live attachments, so a wake follows its route (after /clear the
 // new attachment gets it). Fast-forward requests ride beside the wakes, not as wakes (G88).
 // 4b: only chats with notices on are routes, except that a pipeline a chat created digests under its own key
-// (account, project, creator) and goes to that chat first while it is live (N1–N4 in the test header).
+// (account, project, creator) and goes to that chat first while it is live (N1–N4 in the test header). A poll that
+// turns a chat's notices on skips what had no route till then (N5, 2026-11-11: /fleet on replayed hundreds of old notices).
 
 import type { Store } from '../store/store.ts';
 import type { AttachmentRow } from '../store/attachments.ts';
@@ -16,7 +17,8 @@ import { routeDigest, routeFf } from './route.ts';
 export interface DigestWake { id: number; kind: 'digest'; text: string; roots: TaskId[] }
 export interface FfRequest { id: number; project: ProjectKey; target: string; head: string; checkout: string }
 export interface FfDone { id: number; outcome: FfOutcome; head?: string | undefined }
-export interface PollInput { ack?: readonly number[] | undefined; ff_done?: readonly FfDone[] | undefined }
+/** `fresh` (N5): this poll turned the chat's notices on; backlog no chat was a route for is skipped, not delivered. */
+export interface PollInput { ack?: readonly number[] | undefined; ff_done?: readonly FfDone[] | undefined; fresh?: boolean | undefined }
 /** ff_requests is absent when there are none. */
 export interface PollReply { wakes: DigestWake[]; ff_requests?: FfRequest[] }
 /** A digest key: a project's, or (4b) a creating chat's pipelines in that project, `creator` its session id. */
@@ -64,9 +66,16 @@ export class WakeQueue {
       for (const w of this.repo.unacked(account)) (entry(w.project, w.creator).held ??= []).push(w);
       for (const c of this.repo.pendingChanges(account)) (entry(c.project, c.creator).changes ??= []).push(c);
 
+      // N5: the routes as they were before this poll turned the chat's notices on.
+      const before = input.fresh ? live.map((c) => (c.id === here ? { ...c, notices: false } : c)) : undefined;
       const out: DigestWake[] = [];
       for (const { project, creator, held, changes } of keys.values()) {
         if (routeDigest(live, project, creator) !== here) continue;   // routed elsewhere, or waiting for a chat
+        if (before !== undefined && routeDigest(before, project, creator) === undefined) {
+          if (held) this.repo.ack(account, held.map((w) => w.id));
+          if (changes) this.repo.advance(account, project, changes.at(-1)!.event, creator);
+          continue;
+        }
         if (held) { out.push(...held.map(toDigest)); continue; }   // held until acked
         const r = this.render(changes!, { account, project, ...(creator !== null ? { creator } : {}) });
         if (r === 'wait') continue;

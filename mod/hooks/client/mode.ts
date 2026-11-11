@@ -113,7 +113,7 @@ async function runNotify($: EngineInterface, arg: string): Promise<{ text: strin
   }
   notifyOn = arg === 'on'
   try { await $.state.set(NOTIFY, notifyOn) } catch { /* the switch stands for this module; a reload forgets it */ }
-  if (notifyOn) return { text: 'fleet: this chat now receives fleet notices (digests) until /fleet notify off or the session ends.' }
+  if (notifyOn) return { text: 'fleet: this chat now receives fleet notices (digests) until /fleet notify off or the session ends. Older fleet notices no chat was receiving are skipped (fleet_status and fleet_unseen show what is open).' }
   return {
     text: modeOn
       ? 'fleet: notify is off, but orchestrator mode is on here, so this chat still receives fleet notices (/fleet off to stop them).'
@@ -145,7 +145,7 @@ async function runFleet($: EngineInterface, options: FleetOptions, args: string)
   await setMode($, arg === 'on')
   return {
     text: arg === 'on'
-      ? `fleet: orchestrator mode is on for ${root}: this chat delegates with fleet_assign, here and in later sessions, until /fleet off.`
+      ? `fleet: orchestrator mode is on for ${root}: this chat delegates with fleet_assign, here and in later sessions, until /fleet off. Older fleet notices no chat was receiving are skipped (fleet_status and fleet_unseen show what is open).`
       : `fleet: orchestrator mode is off for ${root}: this chat works as an ordinary session.`,
   }
 }

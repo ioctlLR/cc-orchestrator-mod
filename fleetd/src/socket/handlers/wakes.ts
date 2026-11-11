@@ -35,9 +35,10 @@ export function pollWakesCall(deps: BuiltinDeps): BuiltinSpec<PollWakesReq, Poll
       const attachment = ctx.attachment!;
       deps.store.attachments.touch(attachment.id, deps.clock.now());
       // 4b: a toggle counts from this poll; the queue routes from the store's rows, so the new state is read there.
+      const fresh = req.notices === true && !attachment.notices;   // N5: what no chat was receiving is skipped
       if (req.notices !== undefined && req.notices !== attachment.notices) deps.store.attachments.setNotices(attachment.id, req.notices);
       queue ??= new WakeQueue(deps.store, deps.wakeRenderer);
-      return queue.poll(attachment, req);
+      return queue.poll(attachment, { ...req, fresh });
     },
   };
 }
