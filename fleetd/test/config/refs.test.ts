@@ -122,6 +122,26 @@ describe('refs: the ladder\'s types end their roles (D-P19(2))', () => {
   });
 });
 
+describe('refs: every agent- or judge-performed node can complete (D-P19(2))', () => {
+  const linear = (): any => basicJson('templates/linear.json');
+  it('`by: judge` on a produce node (a judge gets no verdict there, only escalate) drops the template with a ref error', () => {
+    const t = linear();
+    t.nodes[0].by = 'judge';
+    const cfg = loadWith({ templates: { linear: t } });
+    assertOneRef(cfg, 'templates/linear.json', 'only fleet_escalate');
+    assert.equal(cfg.templates.has('linear'), false);
+  });
+  it('a node by a type that lists no fleet_handoff drops the template', () => {
+    const a = agent('implementer');
+    const cfg = loadWith({ agents: { implementer: { ...a, tools: a.tools.filter((t: string) => t !== 'fleet_handoff') } } });
+    assertOneRef(cfg, 'templates/linear.json', 'implementer');
+    assert.equal(cfg.templates.has('linear'), false);
+  });
+  it('control: the basic tree\'s templates load', () => {
+    assert.ok(loadWith({}).templates.has('linear'));
+  });
+});
+
 describe('refs: local_equivalent', () => {
   it('naming a local type is accepted', () => {
     const cfg = loadWith({ agents: { 'fact-gatherer': { ...agent('fact-gatherer'), local_equivalent: 'test-writer' } } });

@@ -17,7 +17,7 @@ import { closeSync, constants, lstatSync, openSync, readdirSync, readFileSync, s
 import { join, resolve } from 'node:path';
 import { log } from '../util/log.ts';
 import { parseFile, type FileKind } from './schemas.ts';
-import { checkAccounts, checkAgents, checkProjects } from './refs.ts';
+import { checkAccounts, checkAgents, checkProjects, checkTemplatePerformers } from './refs.ts';
 import type {
 	AgentType, Backend, ConfigError, EndpointsConfig, EsaProfile, FleetConfig, LoopsConfig, MergeConfig,
 	PolicyConfig, ProjectConfig, ResolvedAccount, TemplateDef, UserResolver,
@@ -132,6 +132,7 @@ class Loader {
 		// templates: shape here, meaning in 4a's validator
 		const all = this.named<TemplateDef>('templates', 'templates', prev?.templates, true);
 		const templates = this.validateTemplates(all, new Set(agents.keys()));
+		checkTemplatePerformers(templates, agents, this.err);
 
 		const projects = this.loadProjects(accounts);
 		const skills = this.loadSkills();

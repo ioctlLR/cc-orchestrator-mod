@@ -30,6 +30,7 @@
 // answer and runs the same transaction again with it (the store is unchanged, so the run repeats).
 
 import type { FleetConfig, NodeDef, TemplateDef } from '../config/types.ts';
+import { noCompletion } from '../policy/classify.ts';
 import { TERMINAL, type AccountName, type AttemptFailure, type CitationGroup, type Decision, type Outcome,
   type ProjectKey, type RoundName, type Rung, type TaskId, type TaskState } from '../domain.ts';
 import type { PipelineRow, Rounds } from '../store/pipelines.ts';
@@ -1027,6 +1028,8 @@ export class TemplateEngine {
     const type = req.task as string;
     if (!cfg.agents.has(type)) throw new Error(`assign: unknown agent type ${type}`);
     if (type === 'haiku') throw new Error('assign: the haiku type runs only fleetd\'s Haiku calls, never a task');   // D-P19(2)
+    const why = noCompletion(cfg.agents.get(type)!, { node: TASK_NODE, fn: 'produce', performer: { kind: 'agent' } });
+    if (why !== undefined) throw new Error(`assign: ${why}`);
     return {
       name: TASK_TEMPLATE, input: TASK_INPUT, workspace: 'git',
       nodes: [{ id: TASK_NODE, function: 'produce', by: type, in: [TASK_INPUT] }],

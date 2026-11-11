@@ -254,6 +254,11 @@ describe('A: Anthropic-typed tasks (G54)', () => {
     assert.throws(() => direct(r, 'haiku'), /the haiku type runs only fleetd's Haiku calls/);
   });
 
+  it('D-P19(2): a direct task of a type offered no completing tool (the judge: no verdict on a produce task) is refused at assign', () => {
+    const r = setup({ dev: true, scripted: true });
+    assert.throws(() => direct(r, 'judge'), /offered no tool that completes a produce node/);
+  });
+
   it('they launch while the router is down, and not while stopped', async () => {
     const r = setup({ dev: true, scripted: true });
     await r.s.start();

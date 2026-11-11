@@ -84,6 +84,11 @@ export function roleRefusal(tool: string, r: FleetRole): string | undefined {
     case 'fleet_handoff':
       if (rung) return 'a rung ends with fleet_verdict, fleet_answer or fleet_escalate, never a handoff';
       return r.performer?.kind === 'agent' ? undefined : 'fleet_handoff is for a task an agent type performs; a judge ends with fleet_verdict or fleet_escalate';
+    case 'fleet_ask':
+    case 'ask_parent':
+      // ladder.ts: a rung ends with a verdict, an answer or an escalation; a question from a rung would open a question
+      // at the judge rung, nesting it under the rung's own record.
+      return rung ? 'a rung answers, gives a verdict or escalates; it does not ask' : undefined;
     default:
       return undefined;
   }
@@ -95,6 +100,18 @@ export function roleRefusal(tool: string, r: FleetRole): string | undefined {
  */
 export function offeredFleetTools(type: { tools: readonly string[] }, role: FleetRole): string[] {
   return [...FLEET_TOOLS].filter((t) => type.tools.includes(t) && roleRefusal(t, role) === undefined);
+}
+
+/**
+ * Why a task of this role, performed by this type, could never complete (its offered tools hold no ending but
+ * fleet_escalate, so every attempt would climb the ladder); undefined when it can. Read at config load for template
+ * nodes and at assign for a direct task.
+ */
+export function noCompletion(type: { name: string; tools: readonly string[] }, role: FleetRole): string | undefined {
+  const done = offeredFleetTools(type, role).filter((t) => ENDING_TOOLS.has(t) && t !== 'fleet_escalate');
+  if (done.length > 0) return undefined;
+  return `agent type ${type.name} is offered no tool that completes a ${role.fn ?? 'task'} node performed by ${role.performer?.kind ?? 'nobody'} `
+    + '(only fleet_escalate): list fleet_handoff for an agent-performed task; a judge gives verdicts on check nodes only';
 }
 
 /** A type's tools without the fleet tools: the engine's own (Claude's built-ins, pi's tools). */

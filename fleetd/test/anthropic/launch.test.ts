@@ -198,9 +198,9 @@ describe('L1 toolsFor (G434; D-P19(2): from the type\'s list)', () => {
     assert.deepEqual(offered({ node: 'review', fn: 'check', performer: { kind: 'agent' } }),
       fleet(['fleet_handoff', 'fleet_ask', 'fleet_escalate']).sort(), 'an agent\'s check (a reviewer): handoff with review, never verdict');
     assert.deepEqual(offered({ node: '@escalation', fn: 'check', performer: { kind: 'agent' } }),
-      fleet(['fleet_verdict', 'fleet_ask', 'fleet_escalate']).sort(), 'an escalation rung (Fable): verdict, no handoff');
+      fleet(['fleet_verdict', 'fleet_escalate']).sort(), 'an escalation rung (Fable): verdict, no handoff, no ask');
     assert.deepEqual(offered({ node: '@question', fn: 'check', performer: { kind: 'judge' } }),
-      fleet(['fleet_answer', 'fleet_ask', 'fleet_escalate']).sort(), 'a question rung: answer, no verdict');
+      fleet(['fleet_answer', 'fleet_escalate']).sort(), 'a question rung: answer, no verdict, no ask');
   });
 
   it('D-P19(2): fleet_ask is offered only when listed', () => {

@@ -2,7 +2,8 @@
 // loadConfig runs these after every file has parsed. Each works on the loader's own maps (new per
 // load) and reports through `err`, a ref error on the file that holds the dangling reference.
 
-import type { AgentType, Backend, EsaProfile, ProjectConfig, ResolvedAccount, ConfigError } from './types.ts';
+import { noCompletion } from '../policy/classify.ts';
+import type { AgentType, Backend, EsaProfile, ProjectConfig, ResolvedAccount, ConfigError, TemplateDef } from './types.ts';
 
 export type ErrFn = (file: string, kind: ConfigError['kind'], message: string) => void;
 type Agent = AgentType & { backend: Backend };
@@ -94,5 +95,25 @@ export function checkProjects(projects: Map<string, ProjectConfig>, accounts: Re
 		if (accounts.has(p.account)) continue;
 		err(`projects/${key}.json`, 'ref', `account "${p.account}" is not a loaded account`);
 		projects.delete(key);
+	}
+}
+
+/**
+ * D-P19(2): a template whose agent- or judge-performed node would be offered no completing tool (only fleet_escalate)
+ * is dropped with a ref error, since every attempt there would climb the ladder (`by: judge` on a produce node, a check
+ * by a type that lists no fleet_handoff, ...).
+ */
+export function checkTemplatePerformers(templates: Map<string, TemplateDef>, agents: Map<string, Agent>, err: ErrFn): void {
+	for (const [name, t] of [...templates]) {
+		for (const n of t.nodes) {
+			if (n.by === undefined || n.by === 'user' || n.by.includes(':')) continue;
+			const type = agents.get(n.by);
+			if (type === undefined) continue;
+			const why = noCompletion(type, { node: n.id, fn: n.function, performer: { kind: n.by === 'judge' ? 'judge' : 'agent' } });
+			if (why === undefined) continue;
+			err(`templates/${name}.json`, 'ref', `node ${n.id}: ${why}`);
+			templates.delete(name);
+			break;
+		}
 	}
 }
