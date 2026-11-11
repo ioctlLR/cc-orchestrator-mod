@@ -25,7 +25,7 @@ import type { Writable } from 'node:stream';
 import type { AgentBackend, AttemptHandle, LaunchSpec, WorkerEvent } from '../backends/types.ts';
 import type { AgentType, FleetConfig } from '../config/types.ts';
 import type { Paths } from '../daemon/paths.ts';
-import type { AccountName, AttemptFailure, CitationGroup, Decision, Outcome, Rung } from '../domain.ts';
+import type { AccountName, AttemptFailure, CitationGroup, Decision, Outcome } from '../domain.ts';
 import type { EgressBox, EgressProxy } from '../egress/proxy.ts';
 import { DIAGNOSTICS, type RuleId } from '../policy/evaluate.ts';
 import type { AttemptRef, PolicyGate } from '../policy/gate.ts';
@@ -780,16 +780,16 @@ export class ClaudeBackend implements AgentBackend {
       case 'fleet_answer': {
         const trigger = run.spec.task.trigger as Record<string, unknown> | null | undefined;
         const q = isObj(trigger) ? trigger.question : undefined;
-        if (typeof q !== 'number') {
-          run.log('error', 'claude: a fleet_answer from a task with no question; dropped', { attempt: run.spec.attemptId });
-          return;
+        // D-P19(7): who answered is the question's stored rung, never guessed. A rung that cannot answer fails the
+        // attempt as harness (to the user), never a dropped call that leaves the task running.
+        const rung = typeof q === 'number' ? this.#d.store.questions.get(q)?.rung : undefined;
+        if (typeof q !== 'number' || (rung !== 'judge' && rung !== 'fable')) {
+          const why = typeof q !== 'number' ? 'its task answers no question' : `question ${q}'s rung is ${rung ?? 'unknown'}, not a model rung`;
+          run.log('error', `claude: a fleet_answer fleetd cannot take: ${why}`, { attempt: run.spec.attemptId });
+          ev = this.#failed(run, 'harness', `fleetd could not take this fleet_answer: ${why}`);
+          break;
         }
-        let by: Rung = run.spec.type.name === 'fable' || run.spec.type.model === 'fable' ? 'fable' : 'judge';
-        try {
-          const rung = this.#d.store.questions.get(q)?.rung;
-          if (rung === 'judge' || rung === 'fable') by = rung;
-        } catch { /* the type's then */ }
-        ev = { kind: 'answer', question: q, answer: x.answer, by };
+        ev = { kind: 'answer', question: q, answer: x.answer, by: rung };
         break;
       }
       default:
