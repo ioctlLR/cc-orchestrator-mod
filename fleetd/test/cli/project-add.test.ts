@@ -43,6 +43,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { SocketServer } from '../../src/socket/server.ts';
 import { projectAddCall } from '../../src/socket/handlers/project-add.ts';
 import { projectRemoveCall } from '../../src/socket/handlers/project-remove.ts';
+import { projectMergeJsonCall } from '../../src/socket/handlers/project-merge-json.ts';
 import { ensureGitconfig } from '../../src/git/env.ts';
 import { paths, type Paths } from '../../src/daemon/paths.ts';
 import type { PeerCred } from '../../src/socket/protocol.ts';
@@ -115,7 +116,8 @@ async function setup(o: { origin?: string; fleetUser?: boolean } = {}): Promise<
       const out = await add.handler(req as never, ctx as never);
       if (c.afterAdd) c.peer = c.afterAdd;
       return out;
-    } }, projectRemoveCall({ paths: p, configDir, config: () => loadHarnessConfig(root), store, now: () => Date.now() })],
+    } }, projectRemoveCall({ paths: p, configDir, config: () => loadHarnessConfig(root), store, now: () => Date.now() }),
+    projectMergeJsonCall({ configDir, config: () => loadHarnessConfig(root) })],
     gitStream: { paths: p, hooksDir: hooksDir() },
   };
   const server = new SocketServer(deps);
@@ -257,6 +259,43 @@ describe('fleet project add: the starter merge.json, then fleet project remove',
     assert.equal(fs.existsSync(fileOf(c, key)), false);
     assertExit(await run(c, [key, ...sock(c)], { sub: 'remove' }), 1);
     assertOwnerUntouched(c);
+  });
+});
+
+describe('fleet project merge-json', { timeout: 180_000 }, () => {
+  it('gets, sets (JSON or a plain string, dotted fields) and clears; a result MergeSchema refuses is never written', async () => {
+    const c = await setup();
+    assertExit(await run(c, [c.checkout, '--account', 'owner', ...sock(c)]), 0);
+    const key = `local/${USER}/widget`;
+    const file = path.join(c.configDir, 'projects', `${key}.merge.json`);
+    const mj = (...a: string[]) => run(c, [key, ...a, ...sock(c)], { sub: 'merge-json' });
+
+    const whole = await mj('get');
+    assertExit(whole, 0);
+    assert.deepEqual(JSON.parse(whole.stdout), JSON.parse(fs.readFileSync(file, 'utf8')));
+    assertExit(await mj('set', 'unit_test', 'npm test'), 0);
+    assert.equal(JSON.parse((await mj('get', 'unit_test')).stdout), 'npm test');
+    assertExit(await mj('set', 'ci_checks', '["build", "lint"]'), 0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).ci_checks, ['build', 'lint']);
+    assertExit(await mj('clear', 'ci_checks'), 0);
+    assert.equal('ci_checks' in JSON.parse(fs.readFileSync(file, 'utf8')), false);
+    assertExit(await mj('get', 'ci_checks'), 1);
+
+    const before = fs.readFileSync(file, 'utf8');
+    for (const args of [['clear', 'target'], ['clear', 'build'], ['set', 'bogus', '1'], ['set', 'deploy.hosts', '["x.example"]'], ['set', 'land', 'never']]) {
+      const r = await mj(...args);
+      assertExit(r, 1);
+      assert.match(r.stderr, /would not be valid/, args.join(' '));
+    }
+    assert.equal(fs.readFileSync(file, 'utf8'), before, 'a refused edit wrote the file');
+    assertExit(await mj('set', 'deploy', '{"command": "npx wrangler deploy", "hosts": ["api.cloudflare.com"]}'), 0);
+    assertExit(await mj('set', 'deploy.hosts', '["api.cloudflare.com", "x.example"]'), 0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).deploy.hosts, ['api.cloudflare.com', 'x.example']);
+
+    assertExit(await mj('frob'), 2);
+    assertExit(await mj('set', 'target'), 2);
+    assertExit(await run(c, ['local/nobody/none', 'get', ...sock(c)], { sub: 'merge-json' }), 1);
+    assertExit(await mj('get', '__proto__'), 1);
   });
 });
 

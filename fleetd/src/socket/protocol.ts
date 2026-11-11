@@ -120,7 +120,7 @@ export interface BuiltinSpec<Req, Res> extends Omit<CallSpec<Req, Res>, 'envelop
 }
 
 /** The calls that act for a person (DESIGN §2b; key status G10; project_add, 2a). `git_stream` is an Upgrade route with the same checks (server.ts). */
-export const ACTING_CALLS = ['approve', 'deny', 'grants', 'revoke', 'token', 'project_add', 'project_remove'] as const;
+export const ACTING_CALLS = ['approve', 'deny', 'grants', 'revoke', 'token', 'project_add', 'project_remove', 'project_merge_json'] as const;
 export type ActingCall = typeof ACTING_CALLS[number];
 
 /** Calls registered in step 1 but answered 501 until the build step named here implements them

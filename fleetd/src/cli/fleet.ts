@@ -8,6 +8,7 @@
 //   fleet cloudflare-token set <account> [--config-dir <dir>]   (D-P15: accounts/<account>.cloudflare)
 //   fleet project add <checkout> --account <a> [--source local|GitHub --org <o>] [--socket <path>]
 //   fleet project remove <key> [--purge] [--socket <path>]
+//   fleet project merge-json <key> get [<field>] | set <field> <value> | clear <field> [--socket <path>]
 //
 // project add (2a, reworked for the G133 ruling; DESIGN §2b Projects and "Git through fleetd"): run by
 // the owner, a client of fleetd. It reads the checkout (src/git/checkout.ts) and decides the key,
@@ -51,6 +52,7 @@ const USAGE = [
   `       ${DEPLOY_INSTALL_USAGE}`,
   '       fleet project add <checkout> --account <a> [--source local|GitHub --org <o>] [--socket <path>]',
   '       fleet project remove <source>/<org>/<repo> [--purge] [--socket <path>]',
+  '       fleet project merge-json <source>/<org>/<repo> get [<field>] | set <field> <value> | clear <field> [--socket <path>]',
 ].join('\n');
 
 async function routerKeySet(args: string[]): Promise<void> {
@@ -251,6 +253,51 @@ async function projectRemoveCmd(args: string[]): Promise<void> {
     : `the remote fleet in ${data.checkout} is left (${r.stderr.trim()}); remove it with git remote remove fleet\n`);
 }
 
+// project merge-json (owner, 2026-11-11): reads or edits the project's merge.json through fleetd (`project_merge_json`,
+// which checks the whole result against MergeSchema before writing). A field is a key or dotted keys (`deploy.hosts`);
+// a value is JSON when it parses (`'["npm"]'`, `true`), else the plain string (`main`).
+async function projectMergeJsonCmd(args: string[]): Promise<void> {
+  let socketFlag: string | undefined;
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--socket' || a.startsWith('--socket=')) {
+      const v = a === '--socket' ? args[++i] : a.slice('--socket='.length);
+      if (v === undefined || v === '') throw new UsageError('--socket needs a value');
+      socketFlag = v;
+    } else if (a === '--') {
+      positional.push(...args.slice(i + 1));
+      break;
+    } else positional.push(a);   // a value may start with '-' (a negative number)
+  }
+  const [key, op, field, value, ...extra] = positional;
+  const arity = { get: [2, 3], set: [4, 4], clear: [3, 3] }[op as 'get' | 'set' | 'clear'];
+  if (key === undefined || arity === undefined || positional.length < arity[0]! || positional.length > arity[1]! || extra.length > 0) {
+    throw new UsageError('project merge-json takes <key> get [<field>] | set <field> <value> | clear <field>');
+  }
+  let parsed: unknown = value;
+  if (value !== undefined) try { parsed = JSON.parse(value); } catch { /* a plain string */ }
+  const socket = socketFlag !== undefined ? path.resolve(socketFlag) : fleetSocket();
+  let reply;
+  try {
+    reply = await callFleetd(socket, 'project_merge_json', {
+      key, op, ...(field !== undefined ? { field } : {}), ...(op === 'set' ? { value: parsed } : {}),
+    });
+  } catch (error) {
+    if (error instanceof SocketError) throw new Refusal(error.message);
+    throw error;
+  }
+  if (reply.status !== 200 || reply.json?.ok !== true) throw new Refusal(replyMessage(reply));
+  const data = reply.json.data as { file?: unknown; value?: unknown };
+  const what = field === undefined ? 'merge.json' : field;
+  if (op === 'get') {
+    if (!('value' in data)) throw new Refusal(field === undefined ? `project ${key} has no merge.json` : `${field} is not set in ${key}'s merge.json`);
+    process.stdout.write(`${JSON.stringify(data.value, null, 2)}\n`);
+  } else {
+    process.stdout.write(op === 'set' ? `${what} = ${JSON.stringify(data.value)} in ${String(data.file)}\n` : `${what} cleared in ${String(data.file)}\n`);
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   const [cmd, sub, ...rest] = argv;
   try {
@@ -285,6 +332,10 @@ async function main(argv: string[]): Promise<number> {
     }
     if (cmd === 'project' && sub === 'add') {
       await projectAddCmd(rest);
+      return 0;
+    }
+    if (cmd === 'project' && sub === 'merge-json') {
+      await projectMergeJsonCmd(rest);
       return 0;
     }
     if (cmd === 'project' && sub === 'remove') {
