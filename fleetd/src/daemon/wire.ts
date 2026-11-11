@@ -455,6 +455,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
         workers: workersPort({
           store, resident: () => false,
           backend: { live },
+          requeue: (task, reason) => { void events.handle({ kind: 'outage', task, reason }).catch((err: unknown) => log('error', 'requeueing an answered task failed', { task, err })); },
         }),
       });
     },

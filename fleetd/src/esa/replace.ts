@@ -27,6 +27,7 @@ import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
 import type { TemplateEngine } from '../templates/engine.ts';
 import type { Ports } from '../templates/ports.ts';
+import { appendNote } from '../policy/gate.ts';
 import { log } from '../util/log.ts';
 import type { EsaBackend } from './backend.ts';
 import { RESTART_WHY, handoffFromJob } from './handoff-file.ts';
@@ -72,7 +73,11 @@ export function stopAttempt(d: StopDeps, handle: AttemptHandle): Promise<string 
  * FleetPorts' workers sub-port: the engine's `stop` effect (S2) and its answers. `backend.live()` is every backend's
  * handles, so an answer reaches the task's live attempt by its handle's reply, a Claude agent's as an ESA job's.
  */
-export function workersPort(d: StopDeps & { backend: Pick<AgentBackend, 'live'> }):
+export function workersPort(d: StopDeps & {
+  backend: Pick<AgentBackend, 'live'>;
+  /** D-P19(6): requeue a task whose answer found no live attempt (its session ended), no attempt used. */
+  requeue?: (task: TaskId, reason: string) => void;
+}):
   Pick<Ports, 'stopTask' | 'deliverAnswer'> {
   const keys = new Set<number>();
   const answered = new Set<number>();
@@ -92,8 +97,19 @@ export function workersPort(d: StopDeps & { backend: Pick<AgentBackend, 'live'> 
         answered.add(key);
       }
       const live = liveOf(d.store, d.backend, task.id);
-      if (live.length === 0) log('info', 'an answer for a task with no live attempt; dropped', { task: task.id });
       const text = typeof answer === 'string' ? answer : JSON.stringify(answer);
+      if (live.length === 0) {
+        // DESIGN §6 Replacement: the asking session is gone (a restart); the answer joins the handoff and the task
+        // is requeued, so the replacement starts with it.
+        const row = d.store.attempts.byTask(task.id).find((a) => a.state === 'running');
+        if (row === undefined || d.store.tasks.get(task.id)?.state !== 'running' || d.requeue === undefined) {
+          log('info', 'an answer for a task with no live attempt; dropped', { task: task.id });
+          return;
+        }
+        d.store.attempts.setHandoff(row.id, appendNote(row.handoff, `your question was answered after your session ended: ${text}`));
+        d.requeue(task.id, 'its question was answered after its session ended');
+        return;
+      }
       for (const h of live) {
         h.reply(text).catch((err: unknown) => log('error', 'replying to the task\'s attempt failed', { task: task.id, attempt: h.attemptId, err }));
       }
@@ -114,10 +130,15 @@ export function replacementFor(store: Store, task: TaskId): { attemptId: number;
 
 export interface RestartDeps { store: Store; engine: Pick<TemplateEngine, 'handle'>; paths: Paths }
 
-/** R1 (G59): after a restart, each running attempt of a running task gets its handoff and is requeued. */
+/**
+ * R1 (G59): after a restart, each running attempt of a running task gets its handoff and is requeued. D-P19(6), DESIGN §6
+ * Replacement: a parked task's attempt (needs-approval, needs-input) gets its handoff too but stays parked, its ask or
+ * question still open; its answer requeues it (PolicyGate #replaceParked, workersPort.deliverAnswer).
+ */
 export async function replaceAfterRestart(d: RestartDeps): Promise<TaskId[]> {
   const out: TaskId[] = [];
-  for (const t of d.store.tasks.inState('running')) {
+  const parked = [...d.store.tasks.inState('needs-approval'), ...d.store.tasks.inState('needs-input')];
+  for (const t of [...d.store.tasks.inState('running'), ...parked]) {
     const row = d.store.attempts.byTask(t.id).find((a) => a.state === 'running');
     if (row === undefined) continue;
     if (typeof row.handoff !== 'string' && row.endpoint === ANTHROPIC) {
@@ -128,6 +149,7 @@ export async function replaceAfterRestart(d: RestartDeps): Promise<TaskId[]> {
       const h = job === undefined ? undefined : await handoffFromJob(d.paths.esaState, job, RESTART_WHY);
       if (h !== undefined) d.store.attempts.setHandoff(row.id, h);
     }
+    if (t.state !== 'running') continue;
     try {
       await d.engine.handle({ kind: 'outage', task: t.id });
     } catch (err) {

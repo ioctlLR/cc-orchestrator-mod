@@ -85,9 +85,10 @@
 //      When the row's account token is readable (readToken(paths, row.account)), the handoff is built with its
 //      secretForms as `secrets`, so a token the transcript holds is cut (G453; 4k test review).
 //
-// Left open: a parked attempt at restart (G201: planOutage's unpark withdraws the open ask or question, against §6
-// Replacement's "the answer or approval already recorded", and nothing requeues a parked task after an approval with
-// no live check; T1 requeues by hand); the answer or approval in the replacement's first turn (G201); an `assigned`
+// D-P19(6) (owner 2026-11-11, closing G201/G616): at a restart a parked attempt (needs-approval, needs-input) gets its
+// handoff but stays parked, its ask or question open; a late approve or deny (the gate) or answer (S4) appends the
+// answer to the handoff and requeues the task, so the replacement's first turn carries it (§6 Replacement).
+// Left open: an `assigned`
 // task at restart; where a loop stop's handoff reaches tasks.handoff for the next attempt (7b); a cancel paying for a
 // 'model' handoff it discards (DESIGN §4 says cancellation asks for one); the C1 count across a fleetd restart; the
 // replacement job's WorkerEvent `session` numbering (5b); G202's downside: if ESA's end() never reaches its
@@ -315,6 +316,18 @@ describe('stop with a handoff (S1, S2)', () => {
     assert.equal(other.handle.state(), 'running');
     assert.equal(r.h.store.attempts.get(other.attemptId)?.state, 'running');
     assert.ok(r.backend.live().includes(other.handle));
+  });
+
+  it("S4: deliverAnswer with no live attempt on a running task (its session gone): the answer joins the handoff, the task is requeued", async () => {
+    const r = rig();
+    const l = await launchTests(r);
+    const requeued: [number, string][] = [];
+    const port = workersPort({ store: r.h.store, resident: () => true, backend: { live: () => [] }, requeue: (t, why) => { requeued.push([t, why]); } });
+    r.h.store.attempts.setHandoff(l.attemptId, 'halfway');
+    port.deliverAnswer(r.h.store.tasks.get(l.task.id)!, 'use the v2 API', 9);
+    port.deliverAnswer(r.h.store.tasks.get(l.task.id)!, 'use the v2 API', 9);
+    assert.deepEqual(requeued, [[l.task.id, 'its question was answered after its session ended']], 'once per key');
+    assert.equal(r.h.store.attempts.get(l.attemptId)?.handoff, 'halfway\n\nfleetd: your question was answered after your session ended: use the v2 API');
   });
 
   it("S3: deliverAnswer: the task's live attempt of any backend gets the answer by its handle's reply, once per key", async () => {
@@ -548,10 +561,16 @@ describe('after a restart (R1, T1)', () => {
     const ask = r.h.store.asks.pending().find((a) => a.task === l.task.id);
     assert.ok(ask && r.h.store.tasks.get(l.task.id)?.state === 'needs-approval', 'harness: held on an ask');
     const x = await restarted(r);
+    // D-P19(6): the restart writes the parked attempt's handoff but leaves it parked, its ask open.
+    assert.deepEqual(await replaceAfterRestart({ store: r.h.store, engine: r.h.engine, paths: r.p }), [], 'nothing requeued');
+    assert.equal(r.h.store.tasks.get(l.task.id)?.state, 'needs-approval');
+    assert.equal(r.h.store.asks.get(ask.id)?.state, 'pending', 'the ask is still the person\'s');
     x.gate.approve(ask.id, 'once', ask.routed_to ?? 'owner');
+    await settle();
     assert.ok(r.h.store.db.prepare("SELECT 1 FROM approvals WHERE kind = 'replacement' AND attempt = ? AND input_key = ?")
       .get(l.attemptId, inputKeyOf({ tool: 'bash', input: GREY })), 'harness: the gate recorded a replacement approval');
-    await r.h.engine.handle({ kind: 'outage', task: l.task.id });   // stand-in for the requeue G201 leaves open
+    assert.equal(r.h.store.tasks.get(l.task.id)?.state, 'queued', 'the approval requeued it (no attempt used)');
+    assert.match(String(r.h.store.attempts.get(l.attemptId)?.handoff), /fleetd: ask \d+ \(bash: .*\) was approved \(once\)/);
     const n = await relaunch(r, l, x);
     assert.equal(await x.esa.run(n.job, 'bash', GREY), 'allow', 'the recorded approval allows it');
     assert.equal(r.h.store.asks.pending().filter((a) => a.task === l.task.id).length, 0, 'no new ask');

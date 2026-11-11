@@ -748,6 +748,27 @@ describe('replacement: a recorded approval allows one matching call (§6 Replace
     await hold(replacement, c);   // exactly one: the next identical call asks again
   });
 
+  // D-P19(6), §6 Replacement: a task still parked on the ask (its session gone) is requeued by the answer, the answer
+  // appended to its attempt's handoff; a task no longer parked (the fake engine above never moved it) gets no event.
+  for (const answer of ['approve', 'deny'] as const) {
+    it(`a late ${answer} of a parked task's ask: the note joins the handoff and the task is requeued (outage)`, async () => {
+      const ref = seedAttempt(h);
+      const first = await hold(ref);
+      h.store.db.prepare("UPDATE tasks SET state = 'needs-approval' WHERE id = ?").run(ref.task);
+      h.store.attempts.setHandoff(ref.attempt, 'wrote two of three files');
+      const restarted = newGate(h);
+      h.gate = restarted;
+      const before = h.engine.events.length;
+      if (answer === 'approve') restarted.approve(first.ask, 'once', 'owner');
+      else restarted.deny(first.ask, 'not now', 'owner');
+      await new Promise((r) => setImmediate(r));
+      assert.deepEqual(h.engine.events.slice(before), [{ kind: 'outage', task: ref.task, reason: 'its ask was answered after its session ended' }]);
+      const handoff = h.store.attempts.get(ref.attempt)!.handoff as string;
+      assert.ok(handoff.startsWith('wrote two of three files\n\nfleetd: ask '), handoff);
+      assert.match(handoff, answer === 'approve' ? /was approved \(once\); make that call again$/ : /was denied: not now$/);
+    });
+  }
+
   it('a replacement approval is bound to its task', async () => {
     const ref = seedAttempt(h);
     const first = await hold(ref);

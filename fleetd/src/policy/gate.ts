@@ -83,7 +83,8 @@ export interface AttemptRef {
 export type GateEvent =
   | { kind: 'parked'; task: TaskId; ask: number }
   | { kind: 'unparked'; task: TaskId; ask: number }
-  | { kind: 'attempt-failed'; task: TaskId; failure: AttemptFailure };
+  | { kind: 'attempt-failed'; task: TaskId; failure: AttemptFailure }
+  | { kind: 'outage'; task: TaskId; reason?: string };
 
 export interface GateDeps {
   store: Store;
@@ -193,16 +194,34 @@ export class PolicyGate {
         store.approvals.addReplacement({ ...a, attempt: ask.attempt });
       }
     };
-    if (held === undefined) store.tx(write);
-    else this.#release(askId, held, { allow: true }, 'allow', write);
+    if (held === undefined) {
+      store.tx(write);
+      this.#replaceParked(ask, `ask ${askId} (${ask.tool}: ${ask.scope_key}) was approved (${scope}); make that call again`);
+    } else this.#release(askId, held, { allow: true }, 'allow', write);
   }
 
   deny(askId: number, reason: string, by: AccountName): void {
-    this.#answerable(askId, by);
+    const ask = this.#answerable(askId, by);
     const write = (): void => this.#deps.store.asks.answer(askId, { state: 'denied', by, deny_reason: reason });
     const held = this.#held.get(askId);
-    if (held === undefined) this.#deps.store.tx(write);
-    else this.#release(askId, held, { allow: false, rule: held.rule, reason }, 'deny', write);
+    if (held === undefined) {
+      this.#deps.store.tx(write);
+      this.#replaceParked(ask, `ask ${askId} (${ask.tool}: ${ask.scope_key}) was denied: ${reason}`);
+    } else this.#release(askId, held, { allow: false, rule: held.rule, reason }, 'deny', write);
+  }
+
+  /**
+   * D-P19(6), DESIGN §6 Replacement: an ask answered with no call held (its session ended, e.g. a fleetd restart) on a
+   * task still parked on it: the answer joins the attempt's handoff and the task is requeued (no attempt used), so its
+   * replacement starts from the handoff with the answer recorded (an approval allows the one call, G29).
+   */
+  #replaceParked(ask: { task: TaskId; attempt: number | null }, note: string): void {
+    const { store } = this.#deps;
+    if (ask.attempt === null || store.tasks.get(ask.task)?.state !== 'needs-approval') return;
+    const row = store.attempts.get(ask.attempt);
+    if (row?.state !== 'running') return;
+    store.attempts.setHandoff(row.id, appendNote(row.handoff, note));
+    this.#emit({ kind: 'outage', task: ask.task, reason: 'its ask was answered after its session ended' });
   }
 
   /** An ask no tool call waits on (G423: the bootstrap's), with its issue, in one transaction; approve and deny
@@ -599,6 +618,12 @@ export class PolicyGate {
       log('error', 'policy gate: engine event failed', { ev, err });
     }
   }
+}
+
+/** A handoff (a string, or none yet) with a fleetd note appended. */
+export function appendNote(handoff: unknown, note: string): string {
+  const prior = typeof handoff === 'string' && handoff.trim() !== '' ? `${handoff.trimEnd()}\n\n` : '';
+  return `${prior}fleetd: ${note}`;
 }
 
 /**
