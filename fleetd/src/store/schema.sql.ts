@@ -535,3 +535,27 @@ ALTER TABLE attachments ADD COLUMN notices INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE pipelines ADD COLUMN created_session TEXT;
 ALTER TABLE wakes ADD COLUMN creator TEXT;
 `;
+
+// SCHEMA_V12 (owner, 2026-11-11: a usage cap could not be diagnosed after the event): anthropic_rate, each rate-limit
+// frame the server sent for an account (status, its top-level reset, the per-window utilization and reset as JSON),
+// kept 30 days (UsageRepo.addRate prunes); anthropic_spend, an account's cost per UTC day, so a restart of fleetd no
+// longer resets usd_per_day.
+export const SCHEMA_V12: string = `
+CREATE TABLE anthropic_rate (
+  id INTEGER PRIMARY KEY,
+  account TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  status TEXT,
+  resets_at INTEGER,
+  windows TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX anthropic_rate_at ON anthropic_rate(at);
+CREATE INDEX anthropic_rate_account_at ON anthropic_rate(account, at);
+
+CREATE TABLE anthropic_spend (
+  account TEXT NOT NULL,
+  day INTEGER NOT NULL,
+  usd REAL NOT NULL,
+  PRIMARY KEY (account, day)
+);
+`;

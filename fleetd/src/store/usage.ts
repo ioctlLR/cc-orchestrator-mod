@@ -70,4 +70,27 @@ export class UsageRepo {
     );
     return Number(r?.w ?? 0);
   }
+
+  /** One rate-limit frame as the server sent it (SCHEMA_V12); rows older than RATE_KEEP_MS are pruned here. */
+  addRate(r: { account: AccountName; status: string | null; resets_at: number | null; windows: unknown }): void {
+    const at = this.store.clock.now();
+    this.store.db.prepare('DELETE FROM anthropic_rate WHERE at < ?').run(at - RATE_KEEP_MS);
+    this.store.db.prepare('INSERT INTO anthropic_rate (account, at, status, resets_at, windows) VALUES (?, ?, ?, ?, ?)')
+      .run(r.account, at, r.status, r.resets_at, JSON.stringify(r.windows ?? {}));
+  }
+
+  /** Adds `usd` to the account's total for UTC day `day` (days since the epoch). */
+  addSpend(account: AccountName, day: number, usd: number): void {
+    this.store.db.prepare(
+      'INSERT INTO anthropic_spend (account, day, usd) VALUES (?, ?, ?) ON CONFLICT(account, day) DO UPDATE SET usd = usd + excluded.usd',
+    ).run(account, day, usd);
+  }
+
+  /** The account's total for UTC day `day`; 0 if none. */
+  spend(account: AccountName, day: number): number {
+    return Number(row(this.store.db, 'SELECT usd FROM anthropic_spend WHERE account = ? AND day = ?', account, day)?.usd ?? 0);
+  }
 }
+
+/** How long anthropic_rate rows are kept: long enough to look back over a weekly window. */
+const RATE_KEEP_MS = 30 * 86_400_000;

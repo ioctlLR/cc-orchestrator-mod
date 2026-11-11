@@ -52,7 +52,6 @@ export class AnthropicMeter {
   readonly #rejected = new Map<AccountName, number>();   // clear time C, ms
   readonly #last = new Map<AccountName, number>();       // rpm floor: time of the last scheduled answer
   readonly #starts = new Map<AccountName, number>();     // time of the last counted start
-  readonly #spend = new Map<AccountName, { day: number; usd: number }>();   // G461: the UTC day's cost total
   readonly #onUsage: ((account: AccountName) => void) | undefined;
 
   /** `onUsage` (4k, G468): told of each usage fact recorded, so the API answering clears an api down state. */
@@ -143,6 +142,11 @@ export class AnthropicMeter {
       }
     }
     // The rejection first, independent of the window merge.
+    // Kept as sent (SCHEMA_V12), so a cap can be diagnosed after the event; a store fault never blocks the meter.
+    try {
+      this.#store.usage.addRate({ account, status: typeof r.status === 'string' ? r.status : null,
+        resets_at: fin(r.resetsAt) ? r.resetsAt : null, windows: Object.fromEntries(wins) });
+    } catch { /* diagnosis only */ }
     if (r.status === 'rejected') {
       let c: number | undefined;
       if (fin(r.resetsAt)) c = r.resetsAt * 1000;
@@ -201,16 +205,12 @@ export class AnthropicMeter {
   cost(account: AccountName, usd: number): void {
     if (!fin(usd) || usd < 0) return;
     if (!this.#acct(account)) return;
-    const day = Math.floor(this.#clock.now() / DAY_MS);
-    const cur = this.#spend.get(account);
-    if (cur === undefined || cur.day !== day) this.#spend.set(account, { day, usd });
-    else cur.usd += usd;
+    this.#store.usage.addSpend(account, Math.floor(this.#clock.now() / DAY_MS), usd);
   }
 
-  /** The account's cost total for the current UTC day. */
+  /** The account's cost total for the current UTC day, from the store (SCHEMA_V12), so a restart keeps it. */
   #spentToday(account: AccountName, nowMs: number): number {
-    const cur = this.#spend.get(account);
-    return cur !== undefined && cur.day === Math.floor(nowMs / DAY_MS) ? cur.usd : 0;
+    return this.#store.usage.spend(account, Math.floor(nowMs / DAY_MS));
   }
 
   /** u ≥ levers.steer: the TemplateEngine's `steering` dep. */
@@ -229,7 +229,7 @@ export class AnthropicMeter {
     const now = this.#clock.now();
     const c = this.#rejection(account, now);
     if (c !== undefined) {
-      const r = `account ${account} is rate-limited by the server`;
+      const r = `account ${account} is rate-limited by the server${Number.isFinite(c) ? ` until ${new Date(c).toISOString()}` : ''}`;
       return Number.isFinite(c) ? { ok: false, reason: r, until: c } : { ok: false, reason: r };
     }
     const perDay = a.budget.usd_per_day;
@@ -256,7 +256,8 @@ export class AnthropicMeter {
           note(w.resetsAt !== undefined ? w.resetsAt * 1000 : this.#longestEnd(a, now));
         }
       }
-      const reason = `account ${account} is at its usage cap`;
+      // The clear time in the text too, so fleet_status says how long a ready task waits (2026-11-11).
+      const reason = `account ${account} is at its usage cap${until === undefined || open ? '' : ` until ${new Date(until).toISOString()}`}`;
       return open || until === undefined ? { ok: false, reason } : { ok: false, reason, until };
     }
     const s = this.#starts.get(account);

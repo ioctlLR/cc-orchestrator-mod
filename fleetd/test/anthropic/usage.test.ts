@@ -76,7 +76,12 @@
 //   current UTC day (day = floor(now / 86_400_000)). canStart refuses while that total is ≥ the account's
 //   anthropic.budget.usd_per_day: { ok: false, reason naming the account, until: the next UTC midnight in ms }; a
 //   new day starts the total at 0; with usd_per_day unset nothing is refused for cost. A cost that is not a
-//   finite number ≥ 0 is ignored. Per account (R8). Where the total lives (memory or store) is not pinned.
+//   finite number ≥ 0 is ignored. Per account (R8). The total lives in the store (anthropic_spend, SCHEMA_V12), so a
+//   new meter over the same store (a restart of fleetd) keeps it (2026-11-11).
+//
+// R10 (2026-11-11) rate(account, r) of a configured account appends one anthropic_rate row (at = clock.now(), status,
+//   resets_at, the windows as sent, as JSON) before anything else, so a cap can be diagnosed after the event; rows
+//   older than 30 days are pruned at each append. A restart does not reload them (the server windows stay in memory).
 //
 // The config is hand-built: the meter reads only accounts.get(name).anthropic, endpoints.anthropic.models
 // and policy.anthropic_levers.
@@ -723,6 +728,25 @@ describe('R9 cost and usd_per_day (G461, G466(4))', () => {
     make(config({ owner: BIG }));
     meter.cost('owner', 1e9);
     assert.deepStrictEqual(meter.canStart('owner'), { ok: true });
+  });
+
+  it('the total survives a new meter over the same store (a restart)', () => {
+    make(config({ owner: { ...BIG, usd_per_day: 1 } }));
+    meter.cost('owner', 1);
+    make(cfg);
+    assert.equal(meter.canStart('owner').ok, false);
+  });
+
+  it('R10: each rate frame of a configured account is kept in anthropic_rate; 30-day-old rows are pruned', () => {
+    make(config({ owner: BIG }));
+    meter.rate('owner', { status: 'allowed', windows: { five_hour: { utilization: 0.5, resetsAt: 1_700_010_000 } } });
+    clock.advance(31 * 86_400_000);
+    meter.rate('owner', { status: 'rejected', resetsAt: 1_702_700_000, windows: {} });
+    meter.rate('nobody', { status: 'rejected', windows: {} });
+    const rows = store.db.prepare('SELECT account, at, status, resets_at, windows FROM anthropic_rate ORDER BY id').all();
+    assert.deepEqual(rows.map((r) => ({ ...r })), [
+      { account: 'owner', at: clock.now(), status: 'rejected', resets_at: 1_702_700_000, windows: '{}' },
+    ]);
   });
 
   it('a cost that is not a finite number >= 0 is ignored; an unknown account is a no-op', () => {
