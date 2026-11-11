@@ -5,9 +5,9 @@
 //   P1 pause(): state 'paused' (a stopped loop stays 'stopped'); the planner sees paused (8a P11: every in-flight
 //      attempt held without its lease, nothing launched); Anthropic-typed launches and script acts go on.
 //      resume(): state 'running'; the planner releases the held attempts (P5 room). [§5 Paused "holds every local
-//      job, giving up its lease (X3), and stops launches"; "Anthropic agents need no GPU and keep running under a
-//      pause"; script acts need no GPU either (G383)]
-//   P2 stop(): state 'stopped'; returns how many live local handles it began stopping, at once (a 'model' handoff
+//      job, giving up its lease (X3), and stops launches"; script acts need no GPU and go on under a pause (G383).
+//      D-P19(3), owner 2026-11-11: Anthropic agents no longer go on under a pause: none launches; loop-anthropic B3]
+//   P2 stop(): state 'stopped'; returns how many live handles (local and, D-P19(3), Anthropic) it began stopping, at once (a 'model' handoff
 //      can take minutes; the socket answers at once). Each through 5a's stopAttempt ('model' for a running job on
 //      a model the view shows resident, else 'file'; the handoff on the row), then, once that stop resolved,
 //      engine outage for its task (no attempt used: the row stays running, the task requeued) (G384). A stop that
@@ -17,8 +17,8 @@
 //      /fleet resume starts replacements from the handoffs (X10)"; R6]
 //   A  An Anthropic-typed ready task (an agent type with `model`; a judge-performed task as config's type `judge`,
 //      G395): under dev with deps.scripted: claim → attempts.start({ endpoint 'anthropic', model: the type's,
-//      account, defs }) → started → launchSpec → scripted.launch; outside the planner (never in `ready`); not held
-//      by pause; launched while the router is down; not while stopped. Without dev, or with no scripted backend (and no
+//      account, defs }) → started → launchSpec → scripted.launch; outside the planner (never in `ready`); not
+//      launched under a pause or a stop (D-P19(3)); launched while the router is down; a stop stops it ('model'). Without dev, or with no scripted backend (and no
 //      ClaudeBackend: 4k): left ready, state_reason "no Anthropic token for account <a>: run `fleet token set <a>`",
 //      no row, no launch. [G54, G440; STEP-2-PLAN §1 "Anthropic seams"; 4k's rules: loop-anthropic.test.ts]
 //   X  A ready task performed by script:<name> with deps.scripts[name] (G380: the loop dispatches the acts, as 6d's
@@ -90,7 +90,7 @@ describe('P: pause, resume, stop', () => {
     assert.deepEqual(h1.calls, ['hold:false']);
     assert.equal(task(r, t2).state, 'ready', 'no local launch while paused');
     assert.equal(r.esa.specs.length, 1);
-    assert.deepEqual(r.scripted!.specs.map((s) => s.task.id), [fg], 'Anthropic agents need no GPU');
+    assert.deepEqual(r.scripted!.specs.map((s) => s.task.id), [], 'no Anthropic launch under a pause either (D-P19(3))');
     assert.equal(noop.seen.length, 1, 'nor do script acts');
     assert.equal(task(r, run).state, 'done');
 
@@ -100,6 +100,7 @@ describe('P: pause, resume, stop', () => {
     assert.equal(last(r.inputs).paused, false);
     assert.deepEqual(h1.calls, ['hold:false', 'release']);
     assert.equal(task(r, t2).state, 'running');
+    assert.equal(task(r, fg).state, 'running', 'the Anthropic task launches after resume');
   });
 
   it('P2 stop: each local job stopped (model on a resident model, else file), its task requeued; resume replaces', async () => {
@@ -261,7 +262,7 @@ describe('A: Anthropic-typed tasks (G54)', () => {
     const b = direct(r, 'fact-gatherer');
     await tick(r);
     assert.equal(task(r, b).state, 'ready');
-    assert.equal(r.scripted!.handles[0]!.calls.length, 0, 'stop stops local jobs only');
+    assert.deepEqual(r.scripted!.handles[0]!.calls, ['stop:model'], 'stop reaches Anthropic agents too, with a model handoff (D-P19(3))');
     r.s.resume();
     await tick(r);
     assert.equal(task(r, b).state, 'running');

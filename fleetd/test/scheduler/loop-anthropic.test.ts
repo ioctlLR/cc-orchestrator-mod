@@ -30,8 +30,9 @@
 //      account is down auth-style (cleared when the token file's mtime changes, down.test.ts D3; the engineer gets
 //      token-auth:<account>) and later ticks show that reason with no relaunch (orchestrator's ruling, 4k test
 //      review). Any other rejection stays 8b's attempt-failed harness.
-//   B3 Claude handles are not local: /fleet stop and pause leave them alone (Anthropic agents need no GPU; DESIGN
-//      §5 Paused), and they launch under pause.
+//   B3 D-P19(3) (owner 2026-11-11, overturning G383's pause rule): pause holds a running Claude handle (keepLease
+//      false) and launches no Anthropic task; resume releases it; /fleet stop stops it with a model handoff (it needs no
+//      GPU to write one, G444) and counts it.
 //   B4 G460's follow-up: a canStart refusal with no `until` (a server window at the cap with no resetsAt) raises
 //      the engineer's issue standalone_key `anthropic-cap:<account>` once, not at every tick; a refusal with an
 //      `until` raises none (it clears by itself); the issue is resolved once canStart says ok again.
@@ -283,21 +284,37 @@ describe('B2: a launch rejected for its token', () => {
   });
 });
 
-describe('B3: Claude handles are not local jobs', () => {
-  it('pause launches them; /fleet stop leaves them running and counts only local jobs', async () => {
+describe('B3: pause and stop reach Claude agents (D-P19(3))', () => {
+  it('pause holds a running Claude agent and launches no new one; resume releases and launches', async () => {
     const r = setup({ claude: { tokens: ['owner'] } });
     r.monitor.models(model(IMPLEMENT));
     await r.s.start();
-    r.s.pause();
     const fg = direct(r, 'fact-gatherer');
     await tick(r);
-    assert.equal(task(r, fg).state, 'running', 'launched under pause');
+    const h = r.claude!.handle(runningRow(r, fg).id);
+    r.s.pause();
+    const later = direct(r, 'fact-gatherer');
+    await tick(r);
+    assert.deepEqual(h.calls, ['hold:false'], 'held for the pause');
+    assert.equal(task(r, later).state, 'ready', 'no Anthropic launch under a pause');
+    await tick(r);
+    assert.equal(h.count('hold'), 1, 'held once');
     r.s.resume();
-    assert.equal(r.s.stop(), 0, 'no local job to stop');
+    await tick(r);
+    assert.deepEqual(h.calls, ['hold:false', 'release']);
+    assert.equal(task(r, later).state, 'running', 'launched after resume');
+  });
+
+  it('/fleet stop stops a Claude agent with a model handoff and counts it', async () => {
+    const r = setup({ claude: { tokens: ['owner'] } });
+    r.monitor.models(model(IMPLEMENT));
+    await r.s.start();
+    const fg = direct(r, 'fact-gatherer');
+    await tick(r);
+    assert.equal(r.s.stop(), 1);
     await r.s.idle();
     const h = r.claude!.handle(runningRow(r, fg).id);
-    assert.deepEqual(h.calls, [], 'the Claude handle was not stopped or held');
-    assert.equal(task(r, fg).state, 'running');
+    assert.deepEqual(h.calls, ['stop:model']);
   });
 });
 

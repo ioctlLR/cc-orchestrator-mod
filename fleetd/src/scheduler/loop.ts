@@ -16,8 +16,10 @@
 // row ended while it was pending (a cancel) is stopped at once with the session-file handoff (G294: no model turn
 // whose handoff nobody reads).
 //
-// pause holds every local job through the plan (8a P11); stop also stops each with a handoff and then requeues its
-// task (G384); Anthropic agents and script acts need no GPU and go on under a pause, but not under a stop (G383). The
+// pause holds every local job through the plan (8a P11) and every Anthropic agent here (D-P19(3), owner 2026-11-11,
+// overturning G383's "go on under a pause"), and launches none; stop also stops each agent of either backend with a
+// handoff and then requeues its task (G384), an Anthropic one always with a model turn. Script acts need no GPU and go
+// on under a pause, but not under a stop (G383). The
 // stop mode is 'model' only on a model the last router view shows resident, with no lease wait and no swap open
 // (stop() answers at once and cannot wait for a refresh, G411). A judge-performed task runs only as an Anthropic
 // agent: an ESA-backed `judge` type leaves it ready with the reason.
@@ -295,12 +297,13 @@ export class Scheduler {
     this.kick();
   }
 
-  /** P2: stops every live local job with a handoff, then requeues its task; answers how many it began stopping. */
+  /** P2, D-P19(3): stops every live agent, local or Anthropic, with a handoff, then requeues its task; answers how many
+   *  it began stopping. */
   stop(): number {
     this.#state = 'stopped';
     let n = 0;
     for (const tr of this.#tracked.values()) {
-      if (!tr.local || tr.stopping || tr.handle.state() === 'ended') continue;
+      if (tr.stopping || tr.handle.state() === 'ended') continue;
       this.#fleetStop(tr);
       n++;
     }
@@ -394,6 +397,7 @@ export class Scheduler {
     this.#turn = d.turn;
     this.#holds(d.hold);
     this.#releases(d.release, now);
+    this.#pauseAnthropic(now);
     await Promise.all(d.launch.map((id) => this.#launchLocal(id, cfg)));
     this.#raiseWaits(d.waitMessages, cfg);
     for (const row of store.endpoints.openSwaps(LOCAL)) this.#fillSwap(row, now);
@@ -560,6 +564,33 @@ export class Scheduler {
     }
   }
 
+  /**
+   * D-P19(3): a pause holds every live Anthropic agent too (the plan holds the local ones), and resume releases what
+   * this loop held. An agent being stopped is the stop's.
+   */
+  #pauseAnthropic(now: number): void {
+    for (const tr of this.#tracked.values()) {
+      if (tr.local || tr.stopping || tr.handle.state() === 'ended') continue;
+      if (this.#state === 'paused' && !tr.holdSent) {
+        tr.holdSent = true;
+        tr.releaseSent = false;
+        this.#track(tr.handle.hold({ keepLease: false }).catch((err: unknown) => {
+          tr.holdSent = false;
+          log('error', 'scheduler: holding an Anthropic agent for the pause failed', { attempt: tr.attempt, err: errText(err) });
+        }));
+      } else if (this.#state === 'running' && tr.holdSent && !tr.releaseSent) {
+        tr.releaseSent = true;
+        tr.holdSent = false;
+        tr.since = now;
+        this.#track(tr.handle.release().catch((err: unknown) => {
+          tr.releaseSent = false;
+          tr.holdSent = true;
+          log('error', 'scheduler: releasing an Anthropic agent after the pause failed', { attempt: tr.attempt, err: errText(err) });
+        }));
+      }
+    }
+  }
+
   // -------------------------------------------------------------------------------------------
   // Launches (L, A)
 
@@ -594,7 +625,7 @@ export class Scheduler {
       let backend: AgentBackend;
       if (scripted !== undefined && scriptedListsNode(this.#d.paths.configDir, type.name, task.node)) {
         // B6 (3a, G470, G501, G511): a scripted file for the node wins over every token-path check.
-        if (this.#state === 'stopped') continue;
+        if (this.#state !== 'running') continue;
         backend = scripted;
       } else if (claude !== undefined && this.#hasToken(claude, account)) {
         if (Array.isArray(type.mcp) && type.mcp.length > 0) {
@@ -610,7 +641,7 @@ export class Scheduler {
           this.#reason(task, down);
           continue;
         }
-        if (this.#state === 'stopped') continue;
+        if (this.#state !== 'running') continue;   // D-P19(3): no Anthropic launch under a pause either
         const can = this.#canStart(account);
         if (!can.ok) {
           this.#reason(task, can.reason);
@@ -621,7 +652,7 @@ export class Scheduler {
         this.#reason(task, refused);   // a present file fleetd will not use: fixed by the person, never scripted
         continue;
       } else if (scripted !== undefined) {
-        if (this.#state === 'stopped') continue;
+        if (this.#state !== 'running') continue;
         backend = scripted;
       } else {
         this.#reason(task, noTokenReason(account));
@@ -800,7 +831,7 @@ export class Scheduler {
       this.#stopEnded(tr);   // L3: cancelled while the launch was pending
       return;
     }
-    if (l.local && this.#state === 'stopped') this.#fleetStop(tr);   // a /fleet stop came while it launched
+    if (this.#state === 'stopped') this.#fleetStop(tr);   // a /fleet stop came while it launched
   }
 
   // -------------------------------------------------------------------------------------------
@@ -834,7 +865,8 @@ export class Scheduler {
     tr.stopping = true;
     this.#track((async () => {
       try {
-        await stopAttempt(this.#stopDeps((m) => this.#resident(m)), tr.handle);
+        // An Anthropic agent writes its handoff with no GPU, so always a model turn (G444); a local one per R6.
+        await stopAttempt(this.#stopDeps((m) => !tr.local || this.#resident(m)), tr.handle);
       } catch (err) {
         tr.stopping = false;   // the job may still be running: nothing requeued, and a later stop may try again
         log('error', 'scheduler: a /fleet stop of a job failed; its task is not requeued', { attempt: tr.attempt, err: errText(err) });
