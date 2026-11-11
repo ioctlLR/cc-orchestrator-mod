@@ -21,8 +21,8 @@
 // handoff and then requeues its task (G384), an Anthropic one always with a model turn. Script acts need no GPU and go
 // on under a pause, but not under a stop (G383). The
 // stop mode is 'model' only on a model the last router view shows resident, with no lease wait and no swap open
-// (stop() answers at once and cannot wait for a refresh, G411). A judge-performed task runs only as an Anthropic
-// agent: an ESA-backed `judge` type leaves it ready with the reason.
+// (stop() answers at once and cannot wait for a refresh, G411). A judge-performed task runs on whichever backend
+// config's `judge` type has (D-P19(2)); a `judge` type that lists no fleet_verdict leaves it ready with the reason.
 //
 // An Anthropic launch (4k; rules B1–B4 in test/scheduler/loop-anthropic.test.ts): the pipeline's account has a token
 // (ClaudeBackend.hasToken, asked at each tick) → its down reason (G439, and a refused `claude` version, G442) waits
@@ -77,8 +77,12 @@ export const STALL_MAX_MS = 30 * 60_000;
 export const noTokenReason = (account: AccountName): string =>
   `no Anthropic token for account ${account}: run \`fleet token set ${account}\``;
 
-/** A judge-performed task's state_reason when config's type `judge` is a local (profile) type. */
-export const JUDGE_NOT_ANTHROPIC = 'the agent type judge has a profile; a judge runs only as an Anthropic agent';
+/** D-P19(2): a judge-performed task's state_reason when config's type `judge` does not list fleet_verdict. */
+export const JUDGE_NO_VERDICT = 'the agent type judge does not list fleet_verdict in its tools, so it cannot judge';
+
+/** The agent type a task runs as: its own, or config's type `judge` for a judge (G395). */
+const typeNameOf = (p: TaskRow['performer']): string | undefined =>
+  p?.kind === 'agent' ? p.type : p?.kind === 'judge' ? 'judge' : undefined;
 
 /** One `script:<name>` act (6c, 6d runners): the task's script event, or null when it has none to deliver (G241). */
 export type ScriptAct = (task: TaskRow) => Promise<EngineEvent | null>;
@@ -437,8 +441,8 @@ export class Scheduler {
         else out.acts.push(t);
         continue;
       }
-      if (p?.kind !== 'agent' && p?.kind !== 'judge') continue;
-      const name = p.kind === 'agent' ? p.type : 'judge';   // a judge runs as config's type `judge` (G395)
+      const name = typeNameOf(p);
+      if (name === undefined) continue;
       const type = cfg.agents.get(name);
       if (waiting !== undefined && (type === undefined || needsBootstrap(type))) {
         this.#reason(t, `waits for approval of bootstrap ask ${waiting.id}`);
@@ -449,12 +453,12 @@ export class Scheduler {
         this.#reason(t, `no agent type ${name} in the config`);
         continue;
       }
-      if (type.backend === 'claude') {
-        out.anthropic.push({ task: t, type });
+      if (p?.kind === 'judge' && !type.tools.includes('fleet_verdict')) {   // D-P19(2): on either backend
+        this.#reason(t, JUDGE_NO_VERDICT);
         continue;
       }
-      if (p.kind === 'judge') {   // a judge runs as an Anthropic agent only (§11a): never in the plan's ready
-        this.#reason(t, JUDGE_NOT_ANTHROPIC);
+      if (type.backend === 'claude') {
+        out.anthropic.push({ task: t, type });
         continue;
       }
       const model = type.profile === undefined ? undefined : cfg.esaProfiles[type.profile]?.model;
@@ -596,8 +600,9 @@ export class Scheduler {
 
   async #launchLocal(id: TaskId, cfg: FleetConfig): Promise<void> {
     const t = this.#d.store.tasks.get(id);
-    if (t === undefined || t.state !== 'ready' || t.performer?.kind !== 'agent') return;   // L3: no longer ready
-    const type = cfg.agents.get(t.performer.type);
+    const name = typeNameOf(t?.performer ?? null);
+    if (t === undefined || t.state !== 'ready' || name === undefined) return;   // L3: no longer ready
+    const type = cfg.agents.get(name);
     const model = type?.profile === undefined ? undefined : cfg.esaProfiles[type.profile]?.model;
     const pipeline = this.#d.store.pipelines.get(t.root);
     if (type === undefined || model === undefined || pipeline === undefined) {

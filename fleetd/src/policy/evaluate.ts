@@ -4,9 +4,9 @@
 //
 // evaluate(call, ctx, approvals) runs, in order (P2):
 //   1. ctx.stopping: every call but fleet_handoff is denied, approvals untouched.
-//   2. classify, then tool membership: fleet and ask tools pass (fleet_git_* only with
-//      type.git); MCP is governed by type.mcp alone; file tools and Bash must be in
-//      type.tools; anything the classifier does not know is denied.
+//   2. classify, then tool membership: fleet and ask tools, file tools and Bash must be in
+//      type.tools (D-P19(2); ask_parent as fleet_ask); MCP is governed by type.mcp alone;
+//      anything the classifier does not know is denied.
 //   3. The kind's rules return a deny or a list of asks. Every deny condition of the call
 //      is checked before any ask is returned, so a deny always beats needs-human.
 //   4. A read-only type never asks: an ask is a deny there.
@@ -26,7 +26,7 @@ import { basename, join, relative } from 'node:path';
 import type { AgentType, Backend } from '../config/types.ts';
 import type { TaskId } from '../domain.ts';
 import { splitBash } from './bash.ts';
-import { GIT_TOOLS, classify, fleetToolName, type Classified } from './classify.ts';
+import { classify, fleetToolName, type Classified } from './classify.ts';
 import { inputKeyOf, scopeKeyOf, segmentKey } from './keys.ts';
 import { matchExecutableConfig, staticPrefix } from './paths.ts';
 
@@ -131,7 +131,8 @@ function outcomeOf(call: ToolCall, cls: Classified, ctx: CallContext): Outcome {
   switch (cls.kind) {
     case 'fleet':
     case 'ask':
-      return GIT_TOOLS.has(call.tool) && ctx.type.git !== true ? notAmong(call.tool) : [];
+      // D-P19(2): a fleet tool only when the type lists it; pi's ask_parent is the listed fleet_ask.
+      return ctx.type.tools.includes(call.tool === 'ask_parent' ? 'fleet_ask' : call.tool) ? [] : notAmong(call.tool);
     case 'mcp':
       return mcpOutcome(call, cls, ctx);
     case 'other':

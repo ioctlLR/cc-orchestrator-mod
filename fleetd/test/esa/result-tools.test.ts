@@ -36,7 +36,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';
 import type { ResultTool } from 'external-subagents/core';
-import { CAPS, RESULT_TOOLS, resultTools } from '../../src/esa/result-tools.ts';
+import { CAPS, RESULT_TOOLS, resultTools, verdictInput } from '../../src/esa/result-tools.ts';
 
 function tool(tools: ResultTool[], name: string): ResultTool {
   const t = tools.find((x) => x.name === name);
@@ -151,4 +151,30 @@ test('prose fields are capped, so pi refuses an over-long call back to the worke
   assert.ok(!accepts(e, { reason: x(CAPS.reason + 1), citations: [GROUP] }));
   assert.ok(!accepts(tool(resultTools({ review: true }), 'fleet_handoff'), { ...HANDOFF, review: 'accept', summary: x(CAPS.summary + 1) }));
   for (const t of RESULT_TOOLS) assert.match(t.description!, /refused/, `${t.name} tells the worker a long call is refused`);
+});
+
+test('D-P19(2): fleet_verdict and fleet_answer, offered when listed, plain object schemas (no anyOf/oneOf/if)', () => {
+  const all = resultTools({ review: false, tools: ['fleet_answer', 'fleet_verdict', 'fleet_escalate', 'fleet_handoff'] });
+  assert.deepEqual(all.map((t) => t.name), ['fleet_handoff', 'fleet_escalate', 'fleet_verdict', 'fleet_answer'], 'a fixed order, whatever the list\'s');
+  assert.deepEqual(resultTools({ review: false, tools: ['fleet_verdict'] }).map((t) => t.name), ['fleet_verdict']);
+  for (const t of all) {
+    const text = JSON.stringify(t.schema);
+    for (const k of ['anyOf', 'oneOf', '"if"', 'allOf']) assert.ok(!text.includes(k), `${t.name}: ${k}`);
+    assert.ok((t.description ?? '').trim().length > 0, `${t.name}: description`);
+  }
+  const v = tool(all, 'fleet_verdict');
+  assert.ok(accepts(v, { decision: 'accept', notes: 'Good.', citations: [GROUP] }));
+  assert.ok(accepts(v, { decision: 'spec-revision', notes: 'Clarify.', notes_kind: 'clarification', revised: [GROUP], carry_snapshot: true, citations: [] }));
+  assert.ok(!accepts(v, { decision: 'approve', notes: 'x', citations: [] }), 'decision is the set');
+  assert.ok(!accepts(v, { decision: 'accept', notes: { kind: 'clarification', text: 'x' }, citations: [] }), 'notes is a string here');
+  assert.ok(!accepts(v, { decision: 'accept', notes: 'x', citations: [], note: 'typo' }), 'unknown keys refused');
+  const a = tool(all, 'fleet_answer');
+  assert.ok(accepts(a, { answer: 'Yes.', citations: [GROUP] }));
+  assert.ok(!accepts(a, { answer: '', citations: [] }));
+});
+
+test('D-P19(2): verdictInput folds notes_kind into { kind, text } and leaves a plain verdict alone', () => {
+  assert.deepEqual(verdictInput({ decision: 'spec-revision', notes: 'Scope.', notes_kind: 'scope-change', citations: [] }),
+    { decision: 'spec-revision', notes: { kind: 'scope-change', text: 'Scope.' }, citations: [] });
+  assert.deepEqual(verdictInput({ decision: 'accept', notes: 'Good.', citations: [] }), { decision: 'accept', notes: 'Good.', citations: [] });
 });

@@ -2,7 +2,7 @@
   "name": "reviewer",
   "profile": "review",
   "system_prompt_file": "prompts/reviewer.md",
-  "tools": ["read", "bash", "grep", "find", "ls"],
+  "tools": ["read", "bash", "grep", "find", "ls", "fleet_handoff", "fleet_escalate", "fleet_ask"],
   "read_only": false,
   "bash_prefixes": ["npm test", "node --test"],
   "mcp": [],

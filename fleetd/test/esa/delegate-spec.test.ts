@@ -31,12 +31,14 @@
 //   - result_tools = resultTools({ review: task.fn === 'check' }) from src/esa/result-tools.ts (X6, §10; G91
 //     accepted: result tools per task, review required for a check task; routing.ts:75 stays a backstop).
 //   - Relative-path refusals name the field or say "absolute" in their message.
-//   - tools = the type's pi tools; system_append = the type's prompt, then the skills it declares in declared
+//   - tools = the type's pi tools (its fleet tools removed); system_append = the type's prompt, then the skills it declares in declared
 //     order; never the first turn (stable text first, so tasks of one type share a prefix: §6 Minimal context).
 //   - ro_binds [exchangeDir]; rw_binds [artifactDir]; spill_dir artifactDir (X7, X12, R8). The git dir is not
 //     passed: ESA binds the worktree's git common dir read-only itself (X5).
 //   - home_binds from the type, `writable: true` → `rw: true`, otherwise read-only; none → none (X7).
-//   - max_questions from the type, 0 kept (it turns questions off); absent → undefined, ESA's default (X8).
+//   - max_questions from the type, 0 kept (it turns questions off); absent → undefined, ESA's default (X8); 0 when
+//     the type does not list fleet_ask (D-P19(2)).
+//   - result_tools: only the fleet tools the type lists that the task's role allows (D-P19(2)).
 //   - handoff from the spec when given (X10), else undefined.
 //   - Refusals (throw, nothing returned): a type with network: true (§6, D-P1; step 1 already rejects it); a
 //     profile not in esa-profiles.json (message names it); a declared skill with no text (names it); a
@@ -57,7 +59,7 @@ const PROFILES: Record<string, EsaProfile> = { implement: { model: 'qwen-27b', k
 function type(over: Partial<AgentType> = {}): AgentType {
   return {
     name: 'implementer', profile: 'implement', system_prompt_file: 'prompts/implementer.md',
-    tools: ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'], read_only: false, mcp: [], skills: [], scope: 'project', ...over,
+    tools: ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'fleet_handoff', 'fleet_escalate', 'fleet_ask'], read_only: false, mcp: [], skills: [], scope: 'project', ...over,
   };
 }
 
@@ -106,14 +108,23 @@ test('result tools: fleetd\'s two, with review required only for a check (review
   assert.deepEqual(review.result_tools, resultTools({ review: true }));
 });
 
+test('D-P19(2): the result tools are the type\'s listed fleet tools its role allows', () => {
+  const judge = type({ tools: ['read', 'fleet_verdict', 'fleet_answer', 'fleet_escalate'] });
+  const names = (fn: 'check' | 'produce') => buildDelegate(input({ spec: attempt({ type: judge, task: { id: 42, fn } }) })).result_tools!.map((t) => t.name);
+  assert.deepEqual(names('check'), ['fleet_escalate', 'fleet_verdict', 'fleet_answer']);
+  assert.deepEqual(names('produce'), ['fleet_escalate'], 'a producer is never offered fleet_verdict or fleet_answer');
+  const noEscalate = type({ tools: ['read', 'fleet_handoff'] });
+  assert.deepEqual(buildDelegate(input({ spec: attempt({ type: noEscalate }) })).result_tools!.map((t) => t.name), ['fleet_handoff']);
+});
+
 test('tools are the type\'s; system_append is its prompt then its declared skills in order, never the first turn', () => {
-  const t = type({ tools: ['read', 'grep', 'ls'], skills: ['testing', 'style'] });
+  const t = type({ tools: ['read', 'grep', 'ls', 'fleet_handoff', 'fleet_ask'], skills: ['testing', 'style'] });
   const d = buildDelegate(input({
     spec: attempt({ type: t }), prompt: 'PROMPT-REVIEWER',
     skills: { style: 'SKILL-STYLE', testing: 'SKILL-TESTING', unused: 'SKILL-UNUSED' },
   }));
   const tools = typeof d.tools === 'string' ? d.tools.split(',') : d.tools;
-  assert.deepEqual(tools, ['read', 'grep', 'ls']);
+  assert.deepEqual(tools, ['read', 'grep', 'ls'], 'the fleet tools are not pi\'s (D-P19(2))');
   const s = d.system_append ?? '';
   assert.ok(s.startsWith('PROMPT-REVIEWER'), 'the prompt comes first');
   const iTesting = s.indexOf('SKILL-TESTING');
@@ -146,6 +157,10 @@ test('max_questions from the type, 0 kept; absent leaves ESA\'s default (X8)', (
   assert.equal(q(3).max_questions, 3);
   assert.equal(q(0).max_questions, 0, '0 turns questions off and must not fall back to a default');
   assert.equal(q().max_questions, undefined);
+  // D-P19(2): fleet_ask not listed → questions off, whatever max_questions says.
+  const unlisted = (n?: number) => buildDelegate(input({ spec: attempt({ type: type({ tools: ['read', 'fleet_handoff'], ...(n === undefined ? {} : { max_questions: n }) }) }) }));
+  assert.equal(unlisted().max_questions, 0);
+  assert.equal(unlisted(3).max_questions, 0);
 });
 
 test('a replacement starts from its handoff (X10); a first launch has none', () => {

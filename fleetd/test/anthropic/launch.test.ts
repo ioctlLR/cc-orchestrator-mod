@@ -159,7 +159,7 @@ function tmpfsOf(argv: string[]): string[] {
 beforeEach(() => { w = world(); });
 afterEach(() => { fs.rmSync(w.root, { recursive: true, force: true }); });
 
-describe('L1 toolsFor (G434)', () => {
+describe('L1 toolsFor (G434; D-P19(2): from the type\'s list)', () => {
   const fleet = (names: string[]) => names.map((n) => `mcp__fleet__${n}`);
   const GIT = ['fleet_git_log', 'fleet_git_diff', 'fleet_git_show', 'fleet_git_status'];
 
@@ -175,11 +175,27 @@ describe('L1 toolsFor (G434)', () => {
     assert.deepEqual([...tools].sort(), ['Read', 'Grep', 'Glob', ...fleet(['fleet_handoff', 'fleet_ask', 'fleet_escalate', ...GIT])].sort());
   });
 
-  it('no git tools without type.git', () => {
+  it('D-P19(2): only the fleet tools the type lists, never a bare fleet name among the built-ins', () => {
     const t = type('judge');
-    delete t.git;
+    t.tools = t.tools.filter((n) => !GIT.includes(n));
     const tools = toolsFor(t, 'check');
     assert.deepEqual([...tools].sort(), ['Read', 'Grep', 'Glob', ...fleet(['fleet_verdict', 'fleet_answer', 'fleet_escalate'])].sort());
+    assert.ok(!tools.some((n) => n.startsWith('fleet_')), tools.join(','));
+  });
+
+  it('D-P19(2): the role filters the list: a producer is never offered fleet_verdict or fleet_answer; a check may hand off and ask', () => {
+    const t = type('judge');
+    t.tools = [...t.tools, 'fleet_handoff', 'fleet_ask'];
+    assert.deepEqual(toolsFor(t, 'produce').filter((n) => n.startsWith('mcp__')).sort(),
+      fleet(['fleet_handoff', 'fleet_ask', 'fleet_escalate', ...GIT]).sort());
+    assert.deepEqual(toolsFor(t, 'check').filter((n) => n.startsWith('mcp__')).sort(),
+      fleet(['fleet_verdict', 'fleet_answer', 'fleet_handoff', 'fleet_ask', 'fleet_escalate', ...GIT]).sort());
+  });
+
+  it('D-P19(2): fleet_ask is offered only when listed', () => {
+    const t = type('fact-gatherer');
+    t.tools = t.tools.filter((n) => n !== 'fleet_ask');
+    assert.ok(!toolsFor(t, 'produce').includes('mcp__fleet__fleet_ask'));
   });
 
   it("'none' (Haiku) is []", () => {

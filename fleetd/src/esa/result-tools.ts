@@ -1,4 +1,4 @@
-// result-tools: fleetd's two result tools for local workers (STEP-2-PLAN §2.2, §3 1b;
+// result-tools: fleetd's result tools for local workers (STEP-2-PLAN §2.2, §3 1b;
 // DESIGN §2a X6, §4a, §10).
 //
 // fleet_handoff and fleet_escalate replace ESA's report_result. The schemas are plain JSON
@@ -63,13 +63,48 @@ const ESCALATE = {
 } as const;
 
 /**
- * The job's two result tools, fleet_handoff then fleet_escalate. With review: true (the task's
- * node is a `check`, i.e. a review task), fleet_handoff REQUIRES `review`; otherwise `review`
- * is optional (DESIGN §10: "required from a review task and ignored elsewhere").
+ * D-P19(2): fleet_verdict as plain JSON Schema. `notes` is a string (VerdictNotes' other form needs anyOf); a
+ * spec-revision names its kind in `notes_kind`, and verdictInput maps the pair to { kind, text } before the gate.
  */
-export function resultTools(o: { review: boolean }): ResultTool[] {
+const VERDICT = {
+  type: 'object',
+  properties: {
+    decision: { type: 'string', enum: ['accept', 'send-back', 'spec-revision', 'escalate'] },
+    target: { type: 'string', minLength: 1 },
+    notes: { type: 'string', minLength: 1, maxLength: CAPS.reason },
+    notes_kind: { type: 'string', enum: ['clarification', 'scope-change'] },
+    revised: { type: 'array', items: GROUP },
+    carry_snapshot: { type: 'boolean' },
+    rollback_to: { type: 'string', minLength: 1 },
+    user_only: { type: 'boolean' },
+    citations: { type: 'array', items: GROUP },
+  },
+  required: ['decision', 'notes', 'citations'],
+  additionalProperties: false,
+} as const;
+
+const ANSWER = {
+  type: 'object',
+  properties: { answer: { type: 'string', minLength: 1, maxLength: CAPS.reason }, citations: { type: 'array', items: GROUP } },
+  required: ['answer', 'citations'],
+  additionalProperties: false,
+} as const;
+
+/** A local fleet_verdict's arguments as the gate and the engine read them: `notes_kind` folded into `notes`. */
+export function verdictInput(x: Record<string, unknown>): Record<string, unknown> {
+  const { notes_kind: kind, ...rest } = x;
+  return kind === 'clarification' || kind === 'scope-change' ? { ...rest, notes: { kind, text: x.notes } } : rest;
+}
+
+/**
+ * The job's result tools, in this order, those of `tools` (default fleet_handoff and fleet_escalate; D-P19(2): the
+ * type's offered fleet tools): fleet_handoff, fleet_escalate, fleet_verdict, fleet_answer. With review: true (the
+ * task's node is a `check`, i.e. a review task), fleet_handoff REQUIRES `review`; otherwise `review` is optional
+ * (DESIGN §10: "required from a review task and ignored elsewhere").
+ */
+export function resultTools(o: { review: boolean; tools?: readonly string[] }): ResultTool[] {
   const handoff = { ...HANDOFF, required: o.review ? [...HANDOFF.required, 'review'] : [...HANDOFF.required] };
-  return [
+  const all: ResultTool[] = [
     {
       name: 'fleet_handoff',
       schema: handoff,
@@ -80,7 +115,19 @@ export function resultTools(o: { review: boolean }): ResultTool[] {
       schema: ESCALATE,
       description: `End the job by escalating it, with the reason (at most ${CAPS.reason} characters) and the citations for it. A call over a cap is refused: call again with shorter text.`,
     },
+    {
+      name: 'fleet_verdict',
+      schema: VERDICT,
+      description: `End the job with your verdict at a gate or a revision: accept, send-back (with \`target\`, the node it goes back to), spec-revision (with \`notes_kind\` clarification or scope-change, \`revised\` citing the revised file and \`carry_snapshot\`) or escalate; \`notes\` (at most ${CAPS.reason} characters) for the reasons; \`rollback_to\` a snapshot ref or \`gate\`; \`user_only\` true with escalate (judge rung only) skips Fable; and the citations.`,
+    },
+    {
+      name: 'fleet_answer',
+      schema: ANSWER,
+      description: `End the job by answering the question you were launched for (at most ${CAPS.reason} characters), with the citations the answer rests on.`,
+    },
   ];
+  const want = o.tools ?? ['fleet_handoff', 'fleet_escalate'];
+  return all.filter((t) => want.includes(t.name));
 }
 
 /** resultTools({ review: false }), for callers with no task at hand. */

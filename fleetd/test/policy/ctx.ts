@@ -26,11 +26,11 @@
 //       deny beats needs-human (an invariant, the git list, a path outside, all win over
 //       grey entries, MCP and executable config).
 //   P3  The fleet tools are a closed set per backend (classify.test.ts, DESIGN §10): on
-//       'claude' fleet_handoff, fleet_ask, fleet_verdict, fleet_answer, fleet_escalate; on
-//       'esa' fleet_handoff, fleet_escalate, ask_parent. They are allowed for every type
-//       whether or not `tools` lists them (citations are 5b/5c's). fleet_git_{log,diff,
-//       show,status} ('claude') are allowed only when `type.git` is set, else denied "not
-//       among this type's tools". Any other fleet_* name is unknown → deny. MCP calls (`mcp__<server>__<tool>`, server = the text
+//       'claude' fleet_handoff, fleet_ask, fleet_verdict, fleet_answer, fleet_escalate and
+//       fleet_git_{log,diff,show,status}; on 'esa' fleet_handoff, fleet_escalate,
+//       fleet_verdict, fleet_answer, ask_parent. D-P19(2): each is allowed only when the
+//       type's `tools` lists it by bare name (ask_parent as fleet_ask), else denied "not
+//       among this type's tools" (citations are 5b/5c's). Any other fleet_* name is unknown → deny. MCP calls (`mcp__<server>__<tool>`, server = the text
 //       up to the next `__`) are governed by `type.mcp` alone, not by `tools`. A tool the
 //       classifier does not know is denied even if `tools` lists it.
 //   P4  Approvals are consulted only for a would-be needs-human verdict of a writable type,

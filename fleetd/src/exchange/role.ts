@@ -1,6 +1,6 @@
 // role: fleetd's role lines for a task's first turn, Anthropic or local (owner, 2026-11-09: the same task gets the
-// same first turn on either backend; only the result tools' names differ, and a local check ends with fleet_handoff's
-// review) (STEP-3-PLAN §3 3f, §2 3f; G477; DESIGN §4 Outcomes
+// same first turn on either backend; only the result tools' names differ, and a check whose type lists no fleet_verdict
+// ends with fleet_handoff's review) (STEP-3-PLAN §3 3f, §2 3f; G477; DESIGN §4 Outcomes
 // and gates, Escalation, §10). The rules are pinned in the header of test/exchange/role.test.ts (RL1–RL4).
 // Built only from config (the node, the type) and fleetd's own fields (ids, the rung): never from text a worker
 // wrote, so these lines sit outside the data fences.
@@ -27,7 +27,8 @@ const toolName = (type: AgentType, name: string): string => (type.model !== unde
 export function roleLines(i: { task: TaskRow; node?: NodeDef; type: AgentType; rung?: Rung; delta?: string; sendBackTo?: string }): string[] {
   const { task, node, type, rung } = i;
   const t = (name: string): string => toolName(type, name);
-  const local = type.model === undefined;
+  // D-P19(2): a check ends with fleet_verdict when its type lists it, else with a handoff's review (a local reviewer).
+  const verdict = type.tools.includes('fleet_verdict');
   const who = `(agent type ${type.name}) of pipeline ${task.root}`;
   if (rung !== undefined) {
     if (task.node === QUESTION_NODE) {
@@ -40,13 +41,13 @@ export function roleLines(i: { task: TaskRow; node?: NodeDef; type: AgentType; r
   }
   if (node?.function === 'check') {
     const targets = node.send_back ?? [];
-    // A local check has no fleet_verdict: its fleet_handoff carries review accept or changes (DESIGN §10).
-    if (local) return [`Role: you are the check ${node.id} ${who}.`, 'End with fleet_handoff, its review set to accept or changes.'];
+    // A check whose type has no fleet_verdict: its fleet_handoff carries review accept or changes (DESIGN §10).
+    if (!verdict) return [`Role: you are the check ${node.id} ${who}.`, `End with ${t('fleet_handoff')}, its review set to accept or changes.`];
     return [`Role: you are the check ${node.id} ${who}.`,
       `End with ${t('fleet_verdict')}: accept, send-back${targets.length > 0 ? ` (target one of: ${targets.join(', ')})` : ' (no target allowed here)'} or escalate.`];
   }
   if (node !== undefined) {
     return [`Role: you are the ${node.function} node ${node.id} ${who}.`, ...(node.out ?? []).map((o) => outputLine(o, t('fleet_handoff'), i.delta)), `End with ${t('fleet_handoff')}.`];
   }
-  return [`Role: you are node ${task.node} ${who}.`, task.fn === 'check' ? (local ? 'End with fleet_handoff, its review set to accept or changes.' : `End with ${t('fleet_verdict')}.`) : `End with ${t('fleet_handoff')}.`];
+  return [`Role: you are node ${task.node} ${who}.`, task.fn === 'check' ? (!verdict ? `End with ${t('fleet_handoff')}, its review set to accept or changes.` : `End with ${t('fleet_verdict')}.`) : `End with ${t('fleet_handoff')}.`];
 }

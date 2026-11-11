@@ -5,7 +5,8 @@
 // patterns the evaluator checks. Names are per backend: Claude's names on 'claude',
 // pi's on 'esa'; the other set is 'other'. `mcp__*` classifies on both. The fleet
 // tools are a closed set per backend (DESIGN §10): on 'claude' the agent-role stubs
-// and the mod's git tools; on 'esa' the result tools and `ask_parent`. `fleet_ask`
+// and the mod's git tools; on 'esa' the result tools and `ask_parent` (D-P19(2): which of them a type
+// may call is the evaluator's, from the type's `tools`). `fleet_ask`
 // and `ask_parent` are 'ask', the rest 'fleet'. `paths` are exactly as the input
 // gives them (classify knows no worktree; evaluate resolves them). A search tool
 // with no `path` searches the worktree: paths ['.']. `patterns` are the path-like
@@ -50,10 +51,27 @@ function mcpOf(tool: string): { server: string; tool: string } | undefined {
 }
 
 /** The closed fleet sets per backend (DESIGN §10); ask tools are 'ask', the rest 'fleet'. */
-/** The mod's git tools; whether a type may call them is evaluate's (`type.git`). */
+/** The mod's git tools (Claude only: ESA has no caller-defined tool that does not end the job). */
 export const GIT_TOOLS: ReadonlySet<string> = new Set(['fleet_git_log', 'fleet_git_diff', 'fleet_git_show', 'fleet_git_status']);
-const CLAUDE_FLEET = new Set(['fleet_handoff', 'fleet_verdict', 'fleet_answer', 'fleet_escalate', ...GIT_TOOLS]);
-const ESA_FLEET = new Set(['fleet_handoff', 'fleet_escalate']);
+/** The tools that end a task (D-P19(2)): every type lists at least one. */
+export const ENDING_TOOLS: ReadonlySet<string> = new Set(['fleet_handoff', 'fleet_verdict', 'fleet_answer', 'fleet_escalate']);
+/** Only a check node (a gate or a ladder rung) is offered these (G19; the gate's CHECK_ONLY denies them elsewhere). */
+const CHECK_ONLY: ReadonlySet<string> = new Set(['fleet_verdict', 'fleet_answer']);
+/** Every fleet tool a type's `tools` may list by bare name (D-P19(2)); a type is offered only those it lists. */
+export const FLEET_TOOLS: ReadonlySet<string> = new Set([...ENDING_TOOLS, 'fleet_ask', ...GIT_TOOLS]);
+const CLAUDE_FLEET = new Set([...ENDING_TOOLS, ...GIT_TOOLS]);
+const ESA_FLEET = ENDING_TOOLS;
+
+/**
+ * D-P19(2): the fleet tools a type is offered for a task, by bare name, on either backend: those its `tools` lists,
+ * minus fleet_verdict and fleet_answer unless the task is a check. In FLEET_TOOLS order.
+ */
+export function offeredFleetTools(type: { tools: readonly string[] }, fn: string | null): string[] {
+  return [...FLEET_TOOLS].filter((t) => type.tools.includes(t) && (fn === 'check' || !CHECK_ONLY.has(t)));
+}
+
+/** A type's tools without the fleet tools: the engine's own (Claude's built-ins, pi's tools). */
+export const builtinTools = (type: { tools: readonly string[] }): string[] => type.tools.filter((t) => !FLEET_TOOLS.has(t));
 /** The agent role's tools as the mod lists them (DESIGN §10): `mcp__fleet__<name>`. */
 const FLEET_PREFIX = 'mcp__fleet__';
 /** The closed claude set reachable under the prefix: the fleet tools and fleet_ask. */

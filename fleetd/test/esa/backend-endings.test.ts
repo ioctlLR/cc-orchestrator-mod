@@ -78,6 +78,15 @@ describe('endingToEvent: the ending map, one test per row (N1)', () => {
     ['error/auth → outage',
       res({ ended_by: 'error', error: { class: 'auth', message: '401 invalid_api_key' } }),
       { kind: 'outage', task: TASK }],
+    ['D-P19(2): result + fleet_verdict → verdict (the call\'s arguments)',
+      res({ result_tool: 'fleet_verdict', result: { decision: 'send-back', target: 'tests', notes: 'Cover the empty input.', citations: G } }),
+      { kind: 'verdict', task: TASK, decision: 'send-back', target: 'tests', notes: 'Cover the empty input.', citations: G }],
+    ['D-P19(2): result + fleet_verdict with notes_kind → verdict with { kind, text } notes',
+      res({ result_tool: 'fleet_verdict', result: { decision: 'spec-revision', notes: 'Clarify.', notes_kind: 'clarification', carry_snapshot: true, citations: G } }),
+      { kind: 'verdict', task: TASK, decision: 'spec-revision', notes: { kind: 'clarification', text: 'Clarify.' }, carry_snapshot: true, citations: G }],
+    ['D-P19(7): result + fleet_answer with no resolved rung → attempt-failed harness',
+      res({ result_tool: 'fleet_answer', result: { answer: 'Yes.', citations: G } }),
+      { kind: 'attempt-failed', task: TASK, failure: 'harness', handoff: 'fleetd could not take this fleet_answer: no question was resolved' }],
     ['stop → null', res({ ended_by: 'stop', handoff: 'h-stop' }), null],
     ['cancel → null', res({ ended_by: 'cancel', handoff: 'h-cancel' }), null],
   ];
@@ -87,6 +96,14 @@ describe('endingToEvent: the ending map, one test per row (N1)', () => {
       assert.deepEqual(got === null ? null : plain(got), want);
     });
   }
+
+  it('D-P19(7): result + fleet_answer → answer, by the rung the caller resolved; a reason instead fails it (harness)', () => {
+    const r = res({ result_tool: 'fleet_answer', result: { answer: 'Yes.', citations: G } });
+    assert.deepEqual(plain(endingToEvent(TASK, r, undefined, { question: 4, by: 'fable' })!), { kind: 'answer', question: 4, answer: 'Yes.', by: 'fable' });
+    const f = endingToEvent(TASK, r, undefined, 'question 4\'s rung is user, not a model rung') as { kind: string; failure?: string; handoff?: string };
+    assert.deepEqual([f.kind, f.failure], ['attempt-failed', 'harness']);
+    assert.match(f.handoff ?? '', /rung is user/);
+  });
 
   it('no_result with no session ran → attempt-failed with no handoff', () => {
     const got = endingToEvent(TASK, res({ ended_by: 'no_result' }));
@@ -104,6 +121,38 @@ describe('endingToEvent: the ending map, one test per row (N1)', () => {
 });
 
 describe('endings into the engine (N2–N8)', () => {
+  it('D-P19(2): a local check\'s fleet_verdict passes the gate as a verdict and reaches the engine as one', async () => {
+    const r = rig();
+    const { spec } = await testsSpec(r);
+    const type = { ...spec.type, tools: [...spec.type.tools, 'fleet_verdict'] };
+    r.h.store.tasks.update(spec.task.id, { fn: 'check' });   // the gate reads the stored row (CHECK_ONLY)
+    const l = await launchTests(r, { task: { ...spec.task, fn: 'check' }, attemptId: spec.attemptId, type });
+    const args = { decision: 'escalate', notes: 'Out of scope.', notes_kind: 'clarification', citations: G };
+    assert.equal(await r.esa.run(l.job, 'fleet_verdict', args), 'allow');
+    assert.deepEqual(r.gate.checks.at(-1)!.call.input.notes, { kind: 'clarification', text: 'Out of scope.' }, 'the gate reads notes as the engine will');
+    r.esa.end(l.job, 'done', { ended_by: 'result', result_tool: 'fleet_verdict', result: args });
+    await settle();
+    const v = r.handled.find((e) => e.kind === 'verdict');
+    assert.equal(v?.kind === 'verdict' ? v.decision : undefined, 'escalate');
+    assert.ok(v?.kind === 'verdict' && v.citations.every((g) => g.citations.every((c) => c.rev === REV)), 'the gate\'s pinned groups');
+  });
+
+  for (const [rung, want] of [['judge', 'answer'], ['user', 'attempt-failed']] as const) {
+    it(`D-P19(2), D-P19(7): a local fleet_answer takes the question's stored rung (${rung} → ${want})`, async () => {
+      const r = rig();
+      const { spec } = await testsSpec(r);
+      const q = r.h.store.questions.create({ task: spec.task.id, question: 'Cover the empty input?', citations: [], rung });
+      const type = { ...spec.type, tools: [...spec.type.tools, 'fleet_answer'] };
+      const l = await launchTests(r, { task: { ...spec.task, fn: 'check', trigger: { question: q } }, attemptId: spec.attemptId, type });
+      assert.deepEqual(l.delegated.spec.result_tools!.map((t) => t.name).includes('fleet_answer'), true, 'offered to a check that lists it');
+      r.esa.end(l.job, 'done', { ended_by: 'result', result_tool: 'fleet_answer', result: { answer: 'Yes.', citations: [] } });
+      await settle();
+      const ev = r.handled.find((e) => e.kind === 'answer' || (e.kind === 'attempt-failed' && e.task === l.task.id));
+      assert.equal(ev?.kind, want);
+      if (ev?.kind === 'answer') assert.deepEqual(plain(ev), { kind: 'answer', question: q, answer: 'Yes.', by: 'judge' });
+    });
+  }
+
   it('N2, N3: a handoff reaches the engine once, with the gate\'s pinned citations; a repeat adds nothing', async () => {
     const r = rig();
     const l = await launchTests(r);

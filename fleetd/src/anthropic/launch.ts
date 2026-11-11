@@ -23,6 +23,7 @@ import type { Paths } from '../daemon/paths.ts';
 import type { EgressBox, EgressProxy } from '../egress/proxy.ts';
 import type { TaskId } from '../domain.ts';
 import { netLineSecret, type SecretNetSpec } from '../sandbox/bwrap.ts';
+import { builtinTools, offeredFleetTools } from '../policy/classify.ts';
 
 /** The fd bwrap reads the secret `--setenv` list from (`--args 3`, SPIKE §14 item 4). */
 export const SECRET_FD = 3;
@@ -34,12 +35,6 @@ export const LINE_PROXY_PORT = 47614;
 export const LINE_PATH = '/usr/bin:/bin';
 /** The mod's tools as the engine names them (DESIGN §10, G61). */
 export const FLEET_PREFIX = 'mcp__fleet__';
-/** G434: a check node's stubs (a judge, Fable, a ladder rung). */
-export const CHECK_STUBS: readonly string[] = Object.freeze(['fleet_verdict', 'fleet_answer', 'fleet_escalate']);
-/** G434: a producer's stubs. */
-export const PRODUCE_STUBS: readonly string[] = Object.freeze(['fleet_handoff', 'fleet_ask', 'fleet_escalate']);
-/** G434: the git tools, with `type.git`. */
-export const GIT_TOOLS: readonly string[] = Object.freeze(['fleet_git_log', 'fleet_git_diff', 'fleet_git_show', 'fleet_git_status']);
 /** §11a's six switches, each set to "1". */
 export const DISABLE_VARS: readonly string[] = Object.freeze([
   'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_DISABLE_BUNDLED_SKILLS', 'CLAUDE_CODE_DISABLE_AUTO_MEMORY',
@@ -100,13 +95,12 @@ export function sessionPaths(p: Pick<Paths, 'workers'>, task: TaskId, n: number,
   return { configDir: path.join(base, String(seq)), promptFile: path.join(base, `${seq}.prompt.md`) };
 }
 
-/** G434: the type's built-ins, then the stubs for its performer and, with `type.git`, the git tools, each as
- *  `mcp__fleet__<name>`; 'none' (Haiku) is []. No duplicates. */
+/** G434, D-P19(2): the type's built-ins, then the fleet tools it lists that its performer's role allows
+ *  (offeredFleetTools), each as `mcp__fleet__<name>`; 'none' (Haiku) is []. No duplicates. */
 export function toolsFor(type: AgentType, performer: Performer): string[] {
   if (performer === 'none') return [];
-  const stubs = performer === 'check' ? CHECK_STUBS : PRODUCE_STUBS;
-  const names = [...type.tools, ...stubs.map((s) => FLEET_PREFIX + s), ...(type.git === true ? GIT_TOOLS.map((s) => FLEET_PREFIX + s) : [])];
-  return [...new Set(names)];
+  const fleet = offeredFleetTools(type, performer === 'check' ? 'check' : 'produce');
+  return [...new Set([...builtinTools(type), ...fleet.map((s) => FLEET_PREFIX + s)])];
 }
 
 const isPosInt = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 1;

@@ -34,7 +34,7 @@ const WORKER = 'WORKER-TEXT-ROLE-5c2a';
 
 const type = (name: string, tools: string[]): AgentType =>
   ({ name, model: 'opus', system_prompt_file: `prompts/${name}.md`, tools, read_only: true, mcp: [], skills: [], scope: 'project' });
-const judge = type('judge', ['Read', 'Grep', 'Glob', 'Write']);
+const judge = type('judge', ['Read', 'Grep', 'Glob', 'Write', 'fleet_verdict', 'fleet_answer', 'fleet_escalate']);
 const factGatherer = type('fact-gatherer', ['Read', 'Grep', 'Glob', 'Write']);
 const cardWriter = type('card-writer', ['Read', 'Grep', 'Glob', 'Write']);
 
@@ -115,6 +115,11 @@ describe('RL5: a local (ESA) type (2026-11-09: the same task, the same first tur
     const t = roleLines({ task: row('judge-tests', 'check'), node: judgeTests, type: local }).join('\n');
     assert.match(t, /End with fleet_handoff, its review set to accept or changes\./);
     assert.ok(!t.includes('fleet_verdict'), t);
+  });
+  it('D-P19(2): a check by a local type that lists fleet_verdict ends with it, by ESA\'s name', () => {
+    const t = roleLines({ task: row('judge-tests', 'check'), node: judgeTests, type: { ...local, tools: ['read', 'fleet_verdict'] } }).join('\n');
+    assert.match(t, /End with fleet_verdict: accept, send-back/);
+    assert.ok(!t.includes('mcp__fleet__'), t);
   });
 });
 

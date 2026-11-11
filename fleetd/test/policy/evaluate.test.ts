@@ -135,7 +135,7 @@ describe('tools: only those the type declares (§6, §1)', () => {
   it('a listed tool is allowed (reviewer read)', () => void expectV(reviewer, 'read', { path: 'src/a.ts' }, 'allow'));
 });
 
-describe('the fleet tools: a closed set per backend (DESIGN §10; citations are 5b/5c)', () => {
+describe('the fleet tools: a closed set per backend, each allowed only when listed (DESIGN §10, D-P19(2); citations are 5b/5c)', () => {
   const claudeTools = ['fleet_handoff', 'fleet_ask', 'fleet_verdict', 'fleet_answer', 'fleet_escalate'];
   const piTools = ['fleet_handoff', 'fleet_escalate', 'ask_parent'];
   const gitTools = ['fleet_git_log', 'fleet_git_diff', 'fleet_git_show', 'fleet_git_status'];
@@ -162,6 +162,21 @@ describe('the fleet tools: a closed set per backend (DESIGN §10; citations are 
   ];
   for (const [type, tool] of unknown) {
     it(`${type.name} ${tool} → deny`, () => void expectV(type, tool, {}, 'deny', {}, yesApprovals()));
+  }
+  // D-P19(2): a fleet tool only when the type's `tools` lists it, on both backends; pi's ask_parent is fleet_ask.
+  const unlisted: [AgentType, string][] = [
+    [{ ...judge, tools: judge.tools.filter((t) => t !== 'fleet_handoff') }, 'fleet_handoff'],
+    [{ ...judge, tools: judge.tools.filter((t) => t !== 'fleet_verdict') }, 'mcp__fleet__fleet_verdict'],
+    [{ ...implementer, tools: implementer.tools.filter((t) => t !== 'fleet_ask') }, 'ask_parent'],
+    [{ ...implementer, tools: implementer.tools.filter((t) => t !== 'fleet_escalate') }, 'fleet_escalate'],
+  ];
+  for (const [type, tool] of unlisted) {
+    it(`D-P19(2): ${type.name} ${tool}, not listed → tool.not-among`, () =>
+      assert.equal(ruleOf(expectV(type, tool, { citations: [] }, 'deny', {}, yesApprovals())), 'tool.not-among'));
+  }
+  const localJudge: AgentType = { ...implementer, name: 'local-judge', tools: [...implementer.tools, 'fleet_verdict', 'fleet_answer'] };
+  for (const tool of ['fleet_verdict', 'fleet_answer']) {
+    it(`D-P19(2): a profile type listing ${tool} → allow`, () => void expectV(localJudge, tool, { citations: [] }, 'allow'));
   }
 });
 

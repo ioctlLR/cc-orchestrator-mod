@@ -176,15 +176,24 @@ describe('the stack agent types: least privilege (DESIGN §3, §6)', () => {
   const tools = (name: string): string[] => {
     const a = cfg.agents.get(name);
     assert.ok(a, `no agent type ${name}`);
-    return [...a.tools].sort();
+    return a.tools.filter((t) => !t.startsWith('fleet_')).sort();
   };
+  /** D-P19(2): the fleet tools a type lists. */
+  const fleet = (name: string): string[] => cfg.agents.get(name)!.tools.filter((t) => t.startsWith('fleet_')).sort();
+  const GIT = ['fleet_git_diff', 'fleet_git_log', 'fleet_git_show', 'fleet_git_status'];
 
   it('judge and fable read, and write only their artifact dir (the revised file; G472, 3k)', () => {
-    for (const n of ['judge', 'fable']) assert.deepEqual(tools(n), PRODUCER, n);
+    for (const n of ['judge', 'fable']) {
+      assert.deepEqual(tools(n), PRODUCER, n);
+      assert.deepEqual(fleet(n), ['fleet_answer', 'fleet_escalate', 'fleet_verdict', ...GIT].sort(), n);
+    }
   });
 
   it('the Anthropic producers read and write only their output artifacts', () => {
-    for (const n of ['fact-gatherer', 'spec-writer', 'card-writer']) assert.deepEqual(tools(n), PRODUCER, n);
+    for (const n of ['fact-gatherer', 'spec-writer', 'card-writer']) {
+      assert.deepEqual(tools(n), PRODUCER, n);
+      assert.deepEqual(fleet(n), ['fleet_ask', 'fleet_escalate', 'fleet_handoff', ...GIT].sort(), n);
+    }
   });
 
   it('haiku has no tools', () => {

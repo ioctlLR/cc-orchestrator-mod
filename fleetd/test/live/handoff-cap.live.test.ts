@@ -28,6 +28,7 @@ import { Engine, type JobSnapshot, type PassThroughResult } from 'external-subag
 import { buildEsaConfig } from '../../src/router/esa-config.ts';
 import { readRouterKey } from '../../src/router/router-key.ts';
 import { CAPS, resultTools } from '../../src/esa/result-tools.ts';
+import { builtinTools } from '../../src/policy/classify.ts';
 import { makeConfig, makePaths } from '../router/fixtures.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 
@@ -142,7 +143,7 @@ test('live: 27B rewrites a fleet_handoff that pi refuses for an over-cap field',
     const out = await engine.delegate({
       kind: 'code', task, profile: IMPLEMENTER.profile, worktree: wt, commit: false, job_dir: jobDir,
       on_busy: 'fail', max_questions: 0,
-      result_tools: resultTools({ review: false }), tools: IMPLEMENTER.tools,
+      result_tools: resultTools({ review: false }), tools: builtinTools(IMPLEMENTER),
       system_append: fs.readFileSync(path.join(EXAMPLE, IMPLEMENTER.system_prompt_file), 'utf8'),
       ro_binds: [exchangeDir], rw_binds: [artifactDir], spill_dir: artifactDir,
     }) as { status?: string; job?: string };

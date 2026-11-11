@@ -26,8 +26,8 @@
 //     folded) (G504).
 // P5  Nothing contradicts role.ts's lines (RL1–RL4; G477; DESIGN §4 Escalation). Only negatives: the endings and
 //     user_only are fleetd's per-call role text, so a prompt is not required to repeat them (plan 3k). Every fleet_
-//     tool a type's prompt or skills name is in its --tools (toolsFor: CHECK_STUBS for judge and fable,
-//     PRODUCE_STUBS for producers, [] for haiku); Fable's never names user_only (role.ts gives it only on the judge
+//     tool a type's prompt or skills name is in its --tools (toolsFor: the fleet tools each type lists, for its role:
+//     the check set for judge and fable, the produce set for producers, [] for haiku); Fable's never names user_only (role.ts gives it only on the judge
 //     rung; ladder.ts nextRung reads it only from the judge); haiku's names no fleet_ tool. A skill names no fleet_
 //     tool at all: review.md is shared by the judge (check) and the local reviewer (ends with fleet_handoff),
 //     card-scoping.md by the judge and the card writer [proposed G577].

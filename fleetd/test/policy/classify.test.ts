@@ -16,8 +16,8 @@
 // (DESIGN §10): on 'claude' the agent-role stubs `fleet_handoff`, `fleet_ask`,
 // `fleet_verdict`, `fleet_answer`, `fleet_escalate` and the mod's git tools
 // `fleet_git_{log,diff,show,status}`; on 'esa' the result tools `fleet_handoff`,
-// `fleet_escalate` and ESA's `ask_parent`. `fleet_ask` and `ask_parent` are 'ask', the rest
-// 'fleet' (whether a type may use the git tools is evaluate's: `type.git`). The chat's own
+// `fleet_escalate`, `fleet_verdict`, `fleet_answer` (D-P19(2)) and ESA's `ask_parent`. `fleet_ask`
+// and `ask_parent` are 'ask', the rest 'fleet' (whether a type may call one is evaluate's: its `tools`). The chat's own
 // tools (`fleet_assign`, `fleet_status`, ...) and any other `fleet_*` name are 'other'.
 // Tool membership (not in the type's tools → deny) is evaluate's; see evaluate.test.ts.
 
@@ -86,6 +86,8 @@ describe('classify: pi names', () => {
     ['ask_parent', { question: 'q' }, { kind: 'ask' }],
     ['fleet_handoff', { summary: 's' }, { kind: 'fleet' }],
     ['fleet_escalate', { reason: 'r' }, { kind: 'fleet' }],
+    ['fleet_verdict', { decision: 'accept' }, { kind: 'fleet' }],
+    ['fleet_answer', { answer: 'a' }, { kind: 'fleet' }],
     ['mcp__github__get_issue', {}, { kind: 'mcp', server: 'github', tool: 'get_issue' }],
   ];
   for (const [tool, input, expected] of rows) {
@@ -144,8 +146,6 @@ describe('classify: unknown tools and the wrong backend → other', () => {
     ['claude', 'fleet_'],
     ['claude', 'ask_parent'],
     ['esa', 'fleet_ask'],
-    ['esa', 'fleet_verdict'],
-    ['esa', 'fleet_answer'],
     ['esa', 'fleet_git_log'],
     ['esa', 'fleet_assign'],
   ];

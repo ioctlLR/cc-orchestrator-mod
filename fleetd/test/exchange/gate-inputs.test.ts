@@ -57,7 +57,7 @@
 //   FT2 A hostile changed path (fence markers, a forged Worktree line, controls) is fenced like any worker text (3f
 //       RT5/RT6): nothing of it outside a fence, no raw control character, and the close marker it carries is neutralized
 //       mid-line too (DATA_CLOSE occurs only as the fence lines).
-//   FT3 Without role (a local worker's launch) or without gate: no gate lines and diffNames is not called; the exchange
+//   FT3 Without role, with a type that lists no fleet_git_diff (D-P19(2)), or without gate: no gate lines and diffNames is not called; the exchange
 //       dir holds the same files with and without gate (no diff file is copied, G479).
 //   CC1 G509: an input whose value passes templates/cards.ts checkCards (artifactDir = the holder's, maxCards =
 //       policy.max_cards; the validator may pass through: the gate validated it at the handoff, 3c) has every item's
@@ -102,7 +102,7 @@ const SOFTWARE = nodesOf('software');
 const SPEC = nodesOf('spec');
 const nodeDef = (nodes: NodeDef[], id: string): NodeDef => nodes.find((n) => n.id === id)!;
 
-const JUDGE: AgentType = { name: 'judge', model: 'opus', system_prompt_file: 'prompts/judge.md', tools: ['Read', 'Grep', 'Glob', 'Write'], read_only: true,
+const JUDGE: AgentType = { name: 'judge', model: 'opus', system_prompt_file: 'prompts/judge.md', tools: ['Read', 'Grep', 'Glob', 'Write', 'fleet_verdict', 'fleet_escalate', 'fleet_git_diff'], read_only: true,
   mcp: [], skills: [], scope: 'project', git: true };
 /** mod/hooks/lib/agent-schemas.ts's REV: what fleet_git_diff takes as from / to. */
 const REV = /^[A-Za-z0-9][A-Za-z0-9._/@^~{}-]{0,199}$/;

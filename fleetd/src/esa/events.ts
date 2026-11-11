@@ -4,6 +4,9 @@
 //
 //   result + fleet_handoff   → handoff  { outcome, summary, citations, review? }  (the call's arguments)
 //   result + fleet_escalate  → escalate { reason, citations }
+//   result + fleet_verdict   → verdict  (the call's arguments, notes_kind folded into notes: verdictInput; D-P19(2))
+//   result + fleet_answer    → answer   { question, answer, by } with the caller's stored rung; none → attempt-failed
+//                              'harness' (D-P19(7))
 //   no_result, session_cap   → attempt-failed with that failure and the ending's handoff
 //   error, class harness     → attempt-failed 'harness' with the ending's handoff
 //   error, class router|auth → outage (no attempt used; the backend tells the monitor)
@@ -39,12 +42,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { JobEvent, JobResult, LeaseEvent } from 'external-subagents/core';
-import type { CitationGroup, Outcome, TaskId } from '../domain.ts';
+import type { CitationGroup, Decision, Outcome, TaskId } from '../domain.ts';
 import { ARTIFACT_MAX_BYTES } from '../ports/artifacts.ts';
 import { LedgerRepo, type LedgerKind } from '../store/ledger.ts';
 import { ManifestRepo } from '../store/manifests.ts';
 import type { Store } from '../store/store.ts';
-import type { EngineEvent } from '../templates/engine.ts';
+import type { EngineEvent, VerdictNotes } from '../templates/engine.ts';
+import { verdictInput } from './result-tools.ts';
 import { log } from '../util/log.ts';
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -53,7 +57,10 @@ function failed(task: TaskId, failure: 'no_result' | 'session_cap' | 'harness', 
   return handoff === undefined ? { kind: 'attempt-failed', task, failure } : { kind: 'attempt-failed', task, failure, handoff };
 }
 
-export function endingToEvent(task: TaskId, r: JobResult, pinned?: CitationGroup[]): EngineEvent | null {
+/** A fleet_answer's question and its stored model rung, or why there is none (D-P19(7)). */
+export type AnswerOf = { question: number; by: 'judge' | 'fable' } | string;
+
+export function endingToEvent(task: TaskId, r: JobResult, pinned?: CitationGroup[], answer?: AnswerOf): EngineEvent | null {
   switch (r.ended_by) {
     case 'result': {
       const tool = 'result_tool' in r ? r.result_tool : undefined;
@@ -67,6 +74,25 @@ export function endingToEvent(task: TaskId, r: JobResult, pinned?: CitationGroup
         return ev;
       }
       if (tool === 'fleet_escalate') return { kind: 'escalate', task, reason: String(args.reason ?? ''), citations };
+      if (tool === 'fleet_verdict') {
+        const x = verdictInput(args);
+        return {
+          kind: 'verdict', task, decision: x.decision as Decision, notes: (x.notes ?? '') as VerdictNotes, citations,
+          ...(typeof x.target === 'string' ? { target: x.target } : {}),
+          ...(Array.isArray(x.revised) ? { revised: x.revised as CitationGroup[] } : {}),
+          ...(typeof x.carry_snapshot === 'boolean' ? { carry_snapshot: x.carry_snapshot } : {}),
+          ...(typeof x.rollback_to === 'string' ? { rollback_to: x.rollback_to } : {}),
+          ...(typeof x.user_only === 'boolean' ? { user_only: x.user_only } : {}),
+        };
+      }
+      if (tool === 'fleet_answer') {
+        // D-P19(7): who answered is the question's stored rung, resolved by the caller; none fails the attempt (harness).
+        if (typeof answer !== 'object') {
+          log('error', `esa: a fleet_answer fleetd cannot take: ${answer ?? 'no question was resolved'}`, { task });
+          return failed(task, 'harness', `fleetd could not take this fleet_answer: ${answer ?? 'no question was resolved'}`);
+        }
+        return { kind: 'answer', question: answer.question, answer: args.answer, by: answer.by };
+      }
       log('warn', 'esa: a result from a tool fleetd did not offer; an attempt failure', { task, tool });
       return failed(task, 'harness', r.handoff);
     }

@@ -2,7 +2,7 @@
   "name": "implementer",
   "profile": "implement",
   "system_prompt_file": "prompts/implementer.md",
-  "tools": ["read", "bash", "edit", "write", "grep", "find", "ls"],
+  "tools": ["read", "bash", "edit", "write", "grep", "find", "ls", "fleet_handoff", "fleet_escalate", "fleet_ask"],
   "read_only": false,
   "diagnostics": true,
   "home_binds": [{ "path": ".cache/uv" }, { "path": "~/.cargo/bin", "writable": false }],

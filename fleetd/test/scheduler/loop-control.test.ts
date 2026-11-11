@@ -49,7 +49,7 @@ import assert from 'node:assert/strict';
 
 import type { EngineEvent } from '../../src/templates/engine.ts';
 import type { TaskRow } from '../../src/store/tasks.ts';
-import { JUDGE_NOT_ANTHROPIC, SCHEDULER_TICK_MS, STALL_MAX_MS, STALL_MIN_MS, type ScriptAct } from '../../src/scheduler/loop.ts';
+import { JUDGE_NO_VERDICT, SCHEDULER_TICK_MS, STALL_MAX_MS, STALL_MIN_MS, type ScriptAct } from '../../src/scheduler/loop.ts';
 import { BOOTSTRAP_TOOL } from '../../src/runners/bootstrap/policy.ts';
 import {
   FIX, IMPLEMENT, ACT_ONLY, ACT_OTHER, JUDGE_ONLY, canned, closeRigs, direct, launchReady, model, pipelineOf, runningRow, setup,
@@ -236,16 +236,28 @@ describe('A: Anthropic-typed tasks (G54)', () => {
     assert.deepEqual(last(r.inputs).ready, []);
   });
 
-  it('a judge whose config type has a profile is left ready with the reason, never in the plan\'s input', async () => {
+  it('D-P19(2): a judge whose config type has a profile runs as a local job', async () => {
     const r = setup({ dev: true, scripted: true });
     const { model: _m, ...judge } = typeOf(r, 'judge');
-    r.cfg.agents.set('judge', { ...judge, profile: 'flash', backend: 'esa' });
+    r.cfg.agents.set('judge', { ...judge, profile: 'implement', backend: 'esa' });   // the rig's resident model
+    await r.s.start();
+    const t = pipelineOf(r, JUDGE_ONLY.name);
+    await tick(r);
+    assert.equal(task(r, t).state, 'running');
+    assert.deepEqual(r.esa.specs.map((s) => s.task.id), [t]);
+    assert.equal(r.esa.specs[0]!.type.name, 'judge');
+    assert.equal(r.scripted!.specs.length, 0);
+  });
+
+  it('D-P19(2): a judge whose config type lists no fleet_verdict is left ready with the reason', async () => {
+    const r = setup({ dev: true, scripted: true });
+    const judge = typeOf(r, 'judge');
+    r.cfg.agents.set('judge', { ...judge, tools: judge.tools.filter((x) => x !== 'fleet_verdict'), backend: 'claude' });
     await r.s.start();
     const t = pipelineOf(r, JUDGE_ONLY.name);
     await tick(r);
     assert.equal(task(r, t).state, 'ready');
-    assert.equal(task(r, t).state_reason, JUDGE_NOT_ANTHROPIC);
-    assert.deepEqual(last(r.inputs).ready, []);
+    assert.equal(task(r, t).state_reason, JUDGE_NO_VERDICT);
     assert.equal(r.esa.specs.length + r.scripted!.specs.length, 0);
   });
 

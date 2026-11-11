@@ -2,7 +2,7 @@
   "name": "diag",
   "model": "sonnet",
   "system_prompt_file": "prompts/diag.md",
-  "tools": ["Read", "Grep", "Glob", "Bash"],
+  "tools": ["Read", "Grep", "Glob", "Bash", "fleet_handoff", "fleet_ask", "fleet_verdict", "fleet_answer", "fleet_escalate"],
   "read_only": true,
   "diagnostics": true,
   "mcp": [],

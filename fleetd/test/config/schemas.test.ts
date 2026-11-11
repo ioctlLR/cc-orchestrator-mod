@@ -327,6 +327,31 @@ describe('agents (§12, §6)', () => {
     if (!r.ok) assert.match(r.message, /writable Anthropic types are not built yet/);
   });
 
+  const refusal = (v: unknown, re: RegExp): void => {
+    const r = parseFile('agents', JSON.stringify(v));
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.match(r.message, re);
+  };
+  const noFleet = (t: string[]): string[] => t.filter((x) => !x.startsWith('fleet_'));
+
+  it('D-P19(2): a type must list a tool that ends a task; haiku, which runs no task, is exempt', () => {
+    refusal(variant(judge, (v) => (v.tools = noFleet(v.tools))), /a tool that ends a task/);
+    refusal(variant(implementer, (v) => (v.tools = [...noFleet(v.tools), 'fleet_ask'])), /a tool that ends a task/);
+    for (const end of ['fleet_handoff', 'fleet_verdict', 'fleet_answer', 'fleet_escalate'])
+      accepts(AgentTypeSchema, variant(implementer, (v) => (v.tools = [...noFleet(v.tools), end])));
+    accepts(AgentTypeSchema, { name: 'haiku', model: 'haiku', system_prompt_file: 'prompts/haiku.md', tools: [], read_only: true, mcp: [], skills: [], scope: 'global' });
+  });
+
+  it('D-P19(2): the git tools are refused on a profile type, and on a claude type without git: true', () => {
+    refusal(variant(implementer, (v) => (v.tools = [...v.tools, 'fleet_git_log'])), /claude-backed types only/);
+    refusal(variant(judge, (v) => delete v.git), /need git: true/);
+    accepts(AgentTypeSchema, variant(judge, (v) => (v.tools = v.tools.filter((x: string) => !x.startsWith('fleet_git_')))));   // git: true alone is allowed
+  });
+
+  it('D-P19(2): a fleet_* name that is not a fleet tool is refused, naming it', () => {
+    refusal(variant(judge, (v) => (v.tools = [...v.tools, 'fleet_assign'])), /fleet_assign: not a fleet tool/);
+  });
+
   it('network: false is the same as absent: only true is rejected (G31)', () => {
     const r = accepts(AgentTypeSchema, variant(reviewer, (x) => (x.network = false)));
     assert.equal(r.network, undefined); // dropped, so AgentType.network stays `true | undefined`

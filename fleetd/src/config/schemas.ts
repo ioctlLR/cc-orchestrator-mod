@@ -9,6 +9,7 @@ import type {
 } from './types.ts';
 import { THINKING_LEVELS } from './types.ts';
 import { homePlaceRefusal } from './home-places.ts';
+import { ENDING_TOOLS, FLEET_TOOLS, GIT_TOOLS } from '../policy/classify.ts';
 
 const nonEmpty = z.string().min(1);
 const posInt = z.number().int().positive();
@@ -113,6 +114,18 @@ export const AgentTypeSchema = z.strictObject({
 	// D-P19(1): writable Anthropic types need a writable worktree bind, the write freeze, resync and snapshots.
 	if (hasModel && a.read_only === false)
 		ctx.addIssue({ code: 'custom', path: ['read_only'], message: 'read_only: false is not allowed on a claude-backed type (model): writable Anthropic types are not built yet' });
+	// D-P19(2): the fleet tools are listed in `tools` by bare name.
+	const unknown = a.tools.filter((t) => t.startsWith('fleet_') && !FLEET_TOOLS.has(t));
+	if (unknown.length > 0)
+		ctx.addIssue({ code: 'custom', path: ['tools'], message: `${unknown.join(', ')}: not a fleet tool (${[...FLEET_TOOLS].join(', ')})` });
+	// The haiku type runs only fleetd's Haiku calls (anthropic/haiku.ts HAIKU_TYPE), never a task.
+	if (a.name !== 'haiku' && !a.tools.some((t) => ENDING_TOOLS.has(t)))
+		ctx.addIssue({ code: 'custom', path: ['tools'], message: `tools must list a tool that ends a task (${[...ENDING_TOOLS].join(', ')}), or a task of this type can never end` });
+	const git = a.tools.filter((t) => GIT_TOOLS.has(t));
+	if (hasProfile && git.length > 0)
+		ctx.addIssue({ code: 'custom', path: ['tools'], message: `${git.join(', ')}: the git tools are for claude-backed types only: ESA offers no caller-defined tool that does not end the job` });
+	if (hasModel && git.length > 0 && a.git !== true)
+		ctx.addIssue({ code: 'custom', path: ['git'], message: `${git.join(', ')} need git: true (the git tools run on the GIT_DIR it sets)` });
 	if (hasModel && a.home_binds !== undefined)
 		ctx.addIssue({ code: 'custom', message: 'home_binds is for ESA types only: a claude-backed type (model) never reads it' });
 }).transform((a) => ({ ...a, backend: (a.model !== undefined ? 'claude' : 'esa') as Backend }));

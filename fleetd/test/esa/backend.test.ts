@@ -134,7 +134,7 @@ describe('launch and the handle (B1–B5)', () => {
     assert.equal(d.lease, r.pool.for(MODEL), 'the pool\'s one handle for the model');
     assert.equal(typeof d.onToolCall, 'function');
     assert.deepEqual(d.result_tools, resultTools({ review: l.task.fn === 'check' }));
-    assert.deepEqual(d.tools, type.tools);
+    assert.deepEqual(d.tools, type.tools.filter((t) => !t.startsWith('fleet_')));
     assert.equal(d.system_append, expected.system_append);
     assert.match(d.system_append ?? '', /Fixture system prompt for the test-writer/);
     assert.equal(d.handoff, 'carry on from here');

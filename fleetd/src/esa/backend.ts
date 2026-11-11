@@ -116,7 +116,8 @@ import { activeBudgetMs } from '../watch/active-time.ts';
 import { LoopDetector, type FeedObs, type LoopTrigger, type TreeHashFn } from '../watch/loops.ts';
 import { buildDelegate, jobDirFor } from './delegate-spec.ts';
 import { gradleSpec } from '../runners/bootstrap/gradle.ts';
-import { EventRecorder, type LeaseFact, endingToEvent } from './events.ts';
+import { EventRecorder, type AnswerOf, type LeaseFact, endingToEvent } from './events.ts';
+import { verdictInput } from './result-tools.ts';
 import { esaJobDir } from './handoff-file.ts';
 import type { LeasePool } from './leases.ts';
 import { askParentToGroups } from './questions.ts';
@@ -155,7 +156,7 @@ export class EsaLaunchError extends Error {
 /** ESA's terminal states (its engine's TERMINAL is not exported from the vendored core). */
 const TERMINAL = new Set<JobState>(['done', 'failed', 'cancelled', 'stopped']);
 /** The calls whose pinned citations an ending or a question carries (G181). */
-const PINNED_CALLS = new Set(['fleet_handoff', 'fleet_escalate', 'ask_parent']);
+const PINNED_CALLS = new Set(['fleet_handoff', 'fleet_escalate', 'fleet_verdict', 'fleet_answer', 'ask_parent']);
 /** Buffered items per unknown job while a delegate is pending; past it events drop, the newest snapshot is kept. */
 export const EARLY_CAP = 2000;
 const INTERNAL = 'fleetd could not decide this call; it is denied';
@@ -575,6 +576,7 @@ export class EsaBackend implements AgentBackend {
         }
         input = { ...input, citations: conv.groups };
       }
+      if (call.tool === 'fleet_verdict') input = verdictInput(input);   // the gate reads notes as the engine will
       const r = await this.#d.gate.check(this.#ref(a), { tool: call.tool, input }, { signal, callId: call.call_id });
       a.denied.set(call.call_id, !r.allow);
       if (!r.allow) return { deny: true, reason: r.reason };
@@ -943,11 +945,21 @@ export class EsaBackend implements AgentBackend {
     const tool = 'result_tool' in r ? r.result_tool : undefined;
     const used: JobResult = handoff === r.handoff || handoff === undefined ? r : { ...r, handoff };
     // Always the pinned groups for a result (never undefined, so endingToEvent never falls back to the raw arguments).
-    const ev = endingToEvent(task, used, tool === undefined ? undefined : this.#pinnedFor(a, tool));
+    const ev = endingToEvent(task, used, tool === undefined ? undefined : this.#pinnedFor(a, tool),
+      tool === 'fleet_answer' ? this.#answerOf(a) : undefined);
     if (ev !== null) {
       this.#rowEnded(a.spec.attemptId);   // a handoff, an escalation or an attempt failure ends the row
       this.#toEngine(a, ev);
     }
+  }
+
+  /** D-P19(7): the question the task answers and its stored rung, never guessed; why not, when it is not a model rung. */
+  #answerOf(a: Attempt): AnswerOf {
+    const trigger = a.spec.task.trigger as Record<string, unknown> | null | undefined;
+    const q = isRecord(trigger) ? trigger.question : undefined;
+    if (typeof q !== 'number') return 'its task answers no question';
+    const rung = this.#d.store.questions.get(q)?.rung;
+    return rung === 'judge' || rung === 'fable' ? { question: q, by: rung } : `question ${q}'s rung is ${rung ?? 'unknown'}, not a model rung`;
   }
 
   /**

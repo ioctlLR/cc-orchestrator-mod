@@ -214,8 +214,8 @@ export async function buildFirstTurn(d: FirstTurnDeps, o: { task: TaskId; attemp
   }
 
   const node = rung === undefined ? templateNode(d.store, task) : undefined;
-  // A gate check's diff lines name fleet_git_diff, a Claude agent's tool; a gate check is the judge's (Anthropic only).
-  const gate = o.role === undefined || o.role.type.model === undefined || d.gate === undefined ? undefined
+  // A gate check's diff lines name fleet_git_diff, so only a type that lists it gets them (D-P19(2); a local judge has none).
+  const gate = o.role === undefined || !o.role.type.tools.includes('fleet_git_diff') || d.gate === undefined ? undefined
     : await gateInputs({ store: d.store, ...d.gate }, task, { node, factSheet });
   if (gate !== undefined) sections.unshift({ intro: gate.lines, groups: gate.groups, undelivered: [] });
 
