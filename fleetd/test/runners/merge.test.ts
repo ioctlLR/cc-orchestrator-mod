@@ -26,7 +26,7 @@
 //     pollForge(): Promise<TaskId[]>;              // merge-approval tasks it answered
 //     start(): void; stop(): void;                 // pollForge every intervalMs on deps.clock
 //   }
-//   export function mergeEvent(task: TaskRow, o: MergeOutcome): EngineEvent | null;
+//   export function mergeEvent(task: TaskRow, o: MergeOutcome): EngineEvent;
 //
 // Rules pinned here:
 //   - The ancestor check first, against the clone's refs/heads/<target>: when the target is an ancestor of
@@ -67,8 +67,9 @@
 //     (re-review nit). [§4 Merge "A PR the user merged on the forge, which fleetd detects by
 //     polling, counts as the approval"]
 //   - mergeEvent: merged → { kind: 'script', task, ok: true }; failed → { kind: 'script', task, ok: false,
-//     report }; target-taken and target-conflict → null, since the engine has no route for them yet (the
-//     re-QA path and the target-conflict escalation are routing's; see the G-items in BUILD-STATUS).
+//     report }; target-taken and target-conflict → { kind: 'script', task, ok: false, report } naming the moved
+//     target (and the conflicted files), so routing escalates them to the user as script-failed: the engine has no
+//     re-QA or project-judge route for them yet (G241), and a null left the task running with nothing to move it.
 //
 // Left open: the merge commit's message and trailers; the worktree after a conflict (markers left or the
 // merge aborted); whether the clone's target follows a pr merge, and fetching the forge's target before the
@@ -259,7 +260,9 @@ describe('merge: the target moved', { skip: SKIP, timeout: 120_000 }, () => {
     assert.ok(r.mergesInside >= 1, 'the git merge ran inside it');
     assert.equal(fs.existsSync(path.join(sp.rec.gitDir, 'MERGE_HEAD')), false, 'no merge left in progress');
     assert.equal(sh(sp.rec.worktree, ['status', '--porcelain'], { GIT_DIR: sp.rec.gitDir, GIT_WORK_TREE: sp.rec.worktree }), '', 'clean');
-    assert.equal(mergeEvent(sp.merge, o), null, 'no engine route yet (re-QA)');
+    const ev = mergeEvent(sp.merge, o) as { kind: string; ok: boolean; report: string };
+    assert.equal(ev.kind === 'script' && ev.ok, false, 'G241: no route back to QA yet, so a failed script for the user');
+    assert.match(ev.report, /moved since QA and was merged into the spec branch/);
   });
 
   it('a conflict with the moved target is target-conflict naming the file; spec branch and target unchanged', async () => {
@@ -271,7 +274,7 @@ describe('merge: the target moved', { skip: SKIP, timeout: 120_000 }, () => {
     assert.equal(specHead(fx, sp.root), sp.head, 'the spec branch is unchanged');
     assert.equal(target(fx, BUILD_KEY), owners, 'the target is unchanged');
     assert.equal(ffs(fx).length, 0);
-    assert.equal(mergeEvent(sp.merge, o), null, 'no engine route yet (the project judge)');
+    assert.deepEqual(mergeEvent(sp.merge, o), { kind: 'script', task: sp.merge.id, ok: false, report: 'the merge target moved since QA and conflicts with the spec branch in: conf.txt' }, 'G241: no route to the project judge yet, so a failed script for the user');
   });
 
   it('on a pr project too: taken in, no gh pr merge', async () => {

@@ -162,16 +162,19 @@ export interface FakeBootstrap {
   status(root: TaskId): BootstrapResult | undefined;
   inputs(root: TaskId): string[];
   resync(o: { root: TaskId; task: TaskId }): Promise<BootstrapResult>;
+  bootstrap(o: { root: TaskId; kind: 'card' | 'spec' }): Promise<BootstrapResult>;
   resyncs: { root: TaskId; task: TaskId }[];
+  bootstraps: { root: TaskId; kind: 'card' | 'spec' }[];
   /** 'resync' entries, pushed in call order; a rig adds its runs here too. */
   order: string[];
 }
-export function fakeBootstrap(o: { status?: BootstrapResult; resync?: BootstrapResult } = {}): FakeBootstrap {
+export function fakeBootstrap(o: { status?: BootstrapResult; resync?: BootstrapResult; bootstrap?: BootstrapResult } = {}): FakeBootstrap {
   const b: FakeBootstrap = {
     status: () => o.status ?? { ok: true, reports: [] },
     inputs: () => ['package.json'],
     resync: async (x) => { b.resyncs.push(x); b.order.push('resync'); return o.resync ?? { ok: true, reports: [] }; },
-    resyncs: [], order: [],
+    bootstrap: async (x) => { b.bootstraps.push(x); b.order.push('bootstrap'); o.status = o.bootstrap ?? { ok: true, reports: [] }; return o.status; },
+    resyncs: [], bootstraps: [], order: [],
   };
   return b;
 }

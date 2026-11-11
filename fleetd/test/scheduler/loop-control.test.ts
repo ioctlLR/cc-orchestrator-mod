@@ -25,9 +25,12 @@
 //      runners say: "run() ... returns the script event for the caller (8b) to deliver"): claim → started →
 //      scripts[name](the running row), once → a non-null event delivered with engine.handle. No attempts row (an
 //      act is no worker's run, DESIGN §0; the engine's end-attempt is a no-op without one). No runner for the name:
-//      left ready, state_reason `no runner for script:<name>`. null (mergeEvent's unrouted outcomes, G241): nothing
-//      delivered, the task left running. A throw: logged, the task left running, not run again by this process
-//      (G387). They run under pause and outage, not while stopped. `external:*` checks are not acts: the engine's
+//      left ready, state_reason `no runner for script:<name>`. null (an engineer's issue raised: G370, G371), a throw
+//      (G387) or a refused event: nothing delivered, the task left running and the act stalled: run again after
+//      STALL_MIN_MS, doubling to STALL_MAX_MS, and at once on retryStalled() (wire: an issue resolved, an ask answered,
+//      a config change); a task no longer running its script drops out. One run per task at a time. A child
+//      pipeline's act (a card's) also waits out a pending bootstrap ask on its parent pipeline's root (the spec's,
+//      which integrate needs). They run under pause and outage, not while stopped. `external:*` checks are not acts: the engine's
 //      poll-external effect (6d's ExternalChecks) answers them.
 //   S  start(): 5a's replaceAfterRestart first (every running row of a running task gets its handoff and its task
 //      is requeued, G59); then every `assigned` worker task is requeued by engine outage (claimed before the
@@ -46,7 +49,7 @@ import assert from 'node:assert/strict';
 
 import type { EngineEvent } from '../../src/templates/engine.ts';
 import type { TaskRow } from '../../src/store/tasks.ts';
-import { JUDGE_NOT_ANTHROPIC, SCHEDULER_TICK_MS, type ScriptAct } from '../../src/scheduler/loop.ts';
+import { JUDGE_NOT_ANTHROPIC, SCHEDULER_TICK_MS, STALL_MAX_MS, STALL_MIN_MS, type ScriptAct } from '../../src/scheduler/loop.ts';
 import { BOOTSTRAP_TOOL } from '../../src/runners/bootstrap/policy.ts';
 import {
   FIX, IMPLEMENT, ACT_ONLY, ACT_OTHER, JUDGE_ONLY, canned, closeRigs, direct, launchReady, model, pipelineOf, runningRow, setup,
@@ -318,7 +321,7 @@ describe('X: script acts (G380)', () => {
   });
 
   for (const [what, answer] of [['null', null], ['a throw', new Error('git exploded')]] as const) {
-    it(`an act answering ${what} leaves its task running and is not run again`, async () => {
+    it(`an act answering ${what} leaves its task running, stalled: run again after the backoff, which doubles`, async () => {
       const noop = act(answer);
       const r = setup({ scripts: { noop: noop.fn } });
       await r.s.start();
@@ -328,9 +331,70 @@ describe('X: script acts (G380)', () => {
       await r.clock.advanceAsync(SCHEDULER_TICK_MS);
       await r.s.idle();
       assert.equal(task(r, t).state, 'running');
-      assert.equal(noop.seen.length, 1);
+      assert.equal(noop.seen.length, 1, 'not again before the backoff');
+      await r.clock.advanceAsync(STALL_MIN_MS);
+      await r.s.idle();
+      assert.equal(noop.seen.length, 2, 'again after STALL_MIN_MS');
+      await r.clock.advanceAsync(STALL_MIN_MS);
+      await r.s.idle();
+      assert.equal(noop.seen.length, 2, 'the second wait is twice as long');
+      await r.clock.advanceAsync(STALL_MIN_MS);
+      await r.s.idle();
+      assert.equal(noop.seen.length, 3);
     });
   }
+
+  it('retryStalled runs a stalled act at once; once it delivers, it is no longer retried', async () => {
+    let answer: EngineEvent | null = null;
+    const noop = act((t) => answer ?? ({ kind: 'script', task: t.id, ok: true }));
+    const seen: TaskRow[] = [];
+    const fn: ScriptAct = async (t) => { seen.push(t); return answer === null ? null : noop.fn(t); };
+    const r = setup({ scripts: { noop: fn } });
+    await r.s.start();
+    const t = pipelineOf(r, ACT_ONLY.name);
+    await tick(r);
+    assert.equal(seen.length, 1);
+    r.s.retryStalled();
+    await r.s.idle();
+    assert.equal(seen.length, 2, 'at once, no backoff wait');
+    answer = { kind: 'script', task: t, ok: true };
+    r.s.retryStalled();
+    await r.s.idle();
+    assert.equal(task(r, t).state, 'done');
+    await r.clock.advanceAsync(STALL_MAX_MS);
+    await r.s.idle();
+    assert.equal(seen.length, 3, 'delivered: no further run');
+  });
+
+  it('a stalled act whose task was cancelled is dropped, not run again', async () => {
+    const noop = act(null);
+    const r = setup({ scripts: { noop: noop.fn } });
+    await r.s.start();
+    const t = pipelineOf(r, ACT_ONLY.name);
+    await tick(r);
+    await r.engine.handle({ kind: 'cancel', task: task(r, t).root });
+    r.s.retryStalled();
+    await r.s.idle();
+    assert.equal(noop.seen.length, 1);
+  });
+
+  it("a child pipeline's act waits out a pending bootstrap ask on its parent pipeline's root (a card's spec)", async () => {
+    const noop = act();
+    const r = setup({ scripts: { noop: noop.fn } });
+    await r.s.start();
+    const spec = pipelineOf(r, ACT_ONLY.name);
+    r.s.stop();                                          // the parent's own act stays ready: only the child is under test
+    const child = pipelineOf(r, ACT_ONLY.name);
+    r.store.db.prepare('UPDATE pipelines SET parent_task = ? WHERE root = ?').run(spec, task(r, child).root);
+    const ask = r.store.asks.create({ task: task(r, spec).root, tool: BOOTSTRAP_TOOL, input: {}, input_key: 'k', scope_key: 'npm: x', reason: 'r', routed_to: 'owner' });
+    r.s.resume();
+    await tick(r);
+    assert.equal(task(r, child).state, 'ready', 'held');
+    assert.match(task(r, child).state_reason ?? '', new RegExp(`bootstrap ask ${ask}`));
+    r.store.asks.answer(ask, { state: 'approved', scope: 'once', by: 'owner' });
+    await tick(r);
+    assert.equal(task(r, child).state, 'done');
+  });
 
   it('acts run while the router is down, and not while stopped', async () => {
     const noop = act();

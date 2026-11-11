@@ -9,7 +9,7 @@
 //     export function stopMode(state: ReturnType<AttemptHandle['state']>, resident: boolean): StopHandoff;
 //     export interface StopDeps { store: Store; resident: (model: string) => boolean }
 //     export function stopAttempt(d: StopDeps, handle: AttemptHandle): Promise<string | undefined>;
-//     export function workersPort(d: StopDeps & { backend: Pick<EsaBackend, 'live' | 'deliverAnswer'> }):
+//     export function workersPort(d: StopDeps & { backend: Pick<AgentBackend, 'live'> }):   // every backend's live()
 //       Pick<Ports, 'stopTask' | 'deliverAnswer'>;               // FleetPorts' workers sub-port (1c's comment: 5a adds stopTask)
 //     export function replacementFor(store: Store, task: TaskId): { attemptId: number; attemptN: number; handoff?: string };
 //     export interface RestartDeps { store: Store; engine: Pick<TemplateEngine, 'handle'>; paths: Paths }
@@ -34,7 +34,10 @@
 //      handle is not stopped; no handoff from ESA leaves the row's handoff as it was.
 //   S2 workersPort.stopTask(task, why, key) (the engine's `stop` effect: cancel, superseded): the task's live handle
 //      is stopped as S1; a key already seen, and a task with no live job, do nothing. One esa.stop per job: a later
-//      call from the stopped job is denied (1c's stale path) without a second stop. deliverAnswer is 1c's.
+//      call from the stopped job is denied (1c's stale path) without a second stop.
+//   S3 workersPort.deliverAnswer(task, answer, key): every live handle of the task (backend.live() is every backend's,
+//      so a Claude agent's as an ESA job's) gets handle.reply(text), the answer as is when a string, else as JSON; a key
+//      already seen does nothing; no live attempt: logged and dropped.
 //   G1 A harness question (`from: 'harness'`, R15: pi failed to start twice): fleetd replies 'cancel', never 'retry'
 //      (ESA already retried once), and asks no person: no engine question, no park (G39). ESA emits the question's
 //      first snapshots before it can take the answer (job.js askHarness sets harnessWaiter after them; a reply then
@@ -312,6 +315,24 @@ describe('stop with a handoff (S1, S2)', () => {
     assert.equal(other.handle.state(), 'running');
     assert.equal(r.h.store.attempts.get(other.attemptId)?.state, 'running');
     assert.ok(r.backend.live().includes(other.handle));
+  });
+
+  it("S3: deliverAnswer: the task's live attempt of any backend gets the answer by its handle's reply, once per key", async () => {
+    const r = rig();
+    const other = await launchTests(r);
+    const l = await launchTests(r);
+    const replies: { attempt: number; text: string }[] = [];
+    const claudeLike = { ...l.handle, reply: async (text: string) => { replies.push({ attempt: l.attemptId, text }); } };
+    const port = workersPort({ store: r.h.store, resident: () => true, backend: { live: () => [other.handle, claudeLike] } });
+    port.deliverAnswer(r.h.store.tasks.get(l.task.id)!, { pick: 'b' }, 7);
+    port.deliverAnswer(r.h.store.tasks.get(l.task.id)!, { pick: 'b' }, 7);
+    await settle();
+    assert.deepEqual(replies, [{ attempt: l.attemptId, text: '{"pick":"b"}' }], 'one reply, the answer as JSON text');
+    assert.deepEqual(r.esa.calls.filter((c) => c.m === 'reply'), [], "the other task's job is not answered");
+    const esaPort = workersPort({ store: r.h.store, resident: () => true, backend: r.backend });
+    esaPort.deliverAnswer(r.h.store.tasks.get(other.task.id)!, 'Yes: cover it.');
+    await settle();
+    assert.deepEqual(r.esa.calls.filter((c) => c.m === 'reply'), [{ m: 'reply', id: other.job, text: 'Yes: cover it.' }], 'an ESA job by the same path');
   });
 });
 

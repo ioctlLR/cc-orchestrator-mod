@@ -235,7 +235,7 @@ describe('integrate: resync, red tests, the later integrate after red (I3, I5, I
     const r = rig(fx, fakeBootstrap({ resync: { ok: false, reason: 'policy: a git dependency is refused', reports: [] } }));
     const o = await r.integ.run(a.task);
     assert.notEqual(o.kind, 'integrated');
-    assert.notEqual(integrateEvent(a.task, o)?.ok, true);
+    assert.notEqual((integrateEvent(a.task, o) as { ok?: boolean } | null)?.ok, true);
     assert.equal(r.runs.length, 0, 'no unit-test run');
     assert.equal(headOf(fx, sp.rec.branch), old);
     assert.equal(mergeHead(sp.rec.gitDir), undefined, 'merge aborted');

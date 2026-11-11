@@ -41,6 +41,8 @@ export class IssueRepo {
   readonly store: Store;
   /** Called after a raise or an appended event lands (STEP-5-PLAN item 6: the issue's push); never for a re-issue. */
   onChange: ((id: number) => void) | undefined;
+  /** Called after an issue is resolved (the scheduler retries its stalled script acts). */
+  onResolved: ((id: number) => void) | undefined;
 
   constructor(store: Store) {
     this.store = store;
@@ -143,5 +145,6 @@ export class IssueRepo {
       if (!cur) throw new Error(`resolve: unknown issue ${id}`);
       throw new Error(`resolve: issue ${id} is ${cur.state}, not open`);
     }
+    if (this.onResolved !== undefined) { const f = this.onResolved; setImmediate(() => f(id)); }
   }
 }

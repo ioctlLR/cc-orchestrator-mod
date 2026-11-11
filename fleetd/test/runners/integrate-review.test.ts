@@ -23,7 +23,7 @@ import { Integrate, MARKER_SCAN_MAX, integrateEvent } from '../../src/runners/in
 import { ScriptRunner, type RunSpec } from '../../src/runners/run.ts';
 import { TestRun, testRunEvent } from '../../src/runners/test-run.ts';
 import type { CitationGroup, TaskId } from '../../src/domain.ts';
-import type { BootstrapResult } from '../../src/runners/bootstrap/index.ts';
+import { waitingOnAsk, type BootstrapResult } from '../../src/runners/bootstrap/index.ts';
 import {
   CONF, KEY, SKIP, edit, fakeBootstrap, fixture, headOf, mergeHead, nextIntegrate, parents, seedCard, seedSpec, show, statusOf,
   gitShim, type FakeBootstrap, type Fx,
@@ -153,7 +153,7 @@ describe('integrate review 1: markers left, the winner diff, no unit_test (R4–
     const o = await rig(fx).integ.run(again);
     assert.equal(o.kind, 'red', JSON.stringify(o));
     assert.match(fs.readFileSync((o as { report: string }).report, 'utf8'), /conf\.txt:\d+-\d+: a conflict block is left/);
-    assert.equal(integrateEvent(again, o)?.ok, false);
+    assert.deepEqual(integrateEvent(again, o), { kind: 'script', task: again.id, ok: false, report: (o as { report: string }).report });
     assert.equal(headOf(fx, b.rec.branch), bHead, 'nothing committed onto the card');
     assert.equal(mergeHead(b.rec.gitDir), specHead, "the card's merge is kept for the fixer");
     assert.equal(headOf(fx, sp.rec.branch), specHead);
@@ -215,6 +215,40 @@ describe('integrate review 1: markers left, the winner diff, no unit_test (R4–
     const o = await rig(fx, fakeBootstrap({ status: { ok: false, reason: 'npm fetch failed', reports: [] } })).integ.run(a.task);
     assert.equal(o.kind, 'failed');
     assert.deepEqual(fx.raised.map((i) => [(i as { standalone_key?: string }).standalone_key, i.root]), [[`spec-bootstrap:${sp.root}`, undefined]]);
+  });
+
+  it('a plain spec bootstrap failure is not bootstrapped again (a re-run would raise a fresh ask)', async () => {
+    const fx = fixture();
+    const sp = await seedSpec(fx);
+    const a = await seedCard(fx, sp, 'A');
+    const boot = fakeBootstrap({ status: { ok: false, reason: 'npm fetch failed', reports: [] } });
+    assert.equal((await rig(fx, boot).integ.run(a.task)).kind, 'failed');
+    assert.deepEqual(boot.bootstraps, []);
+  });
+
+  it('a spec bootstrap that waited on an ask runs again; still pending: an outage, no issue, nothing merged', async () => {
+    const fx = fixture();
+    const sp = await seedSpec(fx);
+    const a = await seedCard(fx, sp, 'A');
+    const old = headOf(fx, sp.rec.branch);
+    const pending = { ok: false, pending: true as const, ask: 13, reason: 'ask 13 waits for approval', reports: [] };
+    const boot = fakeBootstrap({ status: pending, bootstrap: pending });
+    const o = await rig(fx, boot).integ.run(a.task);
+    assert.deepEqual(boot.bootstraps, [{ root: sp.root, kind: 'spec' }]);
+    assert.equal(o.kind, 'pending', JSON.stringify(o));
+    assert.deepEqual(integrateEvent(a.task, o), { kind: 'outage', task: a.task.id, reason: waitingOnAsk(13) });
+    assert.deepEqual(fx.raised, []);
+    assert.equal(headOf(fx, sp.rec.branch), old);
+  });
+
+  it('a spec bootstrap that waited on an ask, now answered and run again, lets the integrate go on', async () => {
+    const fx = fixture();
+    const sp = await seedSpec(fx);
+    const a = await seedCard(fx, sp, 'A');
+    const boot = fakeBootstrap({ status: { ok: false, pending: true, ask: 13, reports: [] } });
+    const o = await rig(fx, boot).integ.run(a.task);
+    assert.deepEqual(boot.bootstraps, [{ root: sp.root, kind: 'spec' }]);
+    assert.equal(o.kind, 'integrated', JSON.stringify(o));
   });
 
   it("the winner's diff names the conflicted files only", async () => {

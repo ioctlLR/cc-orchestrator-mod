@@ -454,7 +454,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
       ports.set({
         workers: workersPort({
           store, resident: () => false,
-          backend: { live, deliverAnswer: (t, a, k) => esaBackend.deliverAnswer(t, a, k) },
+          backend: { live },
         }),
       });
     },
@@ -616,8 +616,8 @@ export function wireFleetd(d: WireDeps): Fleetd {
         approveAhead: (...a: Parameters<TemplateEngine['approveAhead']>) => { try { engine.approveAhead(...a); } finally { kick(); } },
       };
       const gateCalls = {
-        approve: (...a: Parameters<PolicyGate['approve']>) => { try { gate.approve(...a); } finally { kick(); } },
-        deny: (...a: Parameters<PolicyGate['deny']>) => { try { gate.deny(...a); } finally { kick(); } },
+        approve: (...a: Parameters<PolicyGate['approve']>) => { try { gate.approve(...a); } finally { scheduler?.retryStalled(); kick(); } },
+        deny: (...a: Parameters<PolicyGate['deny']>) => { try { gate.deny(...a); } finally { scheduler?.retryStalled(); kick(); } },
       };
       const sched = {
         pause: () => { scheduler?.pause(); },
@@ -724,9 +724,12 @@ export function wireFleetd(d: WireDeps): Fleetd {
         },
       });
       parts.scheduler = scheduler;
+      // A stalled script act waits on a person (an issue, an ask, merge.json): any of those changing retries it.
+      store.issues.onResolved = () => { scheduler?.retryStalled(); };
+      source.on('change', () => { scheduler?.retryStalled(); });
       await scheduler.start();
     },
-    stop: async () => { await scheduler?.close(); },
+    stop: async () => { store.issues.onResolved = undefined; await scheduler?.close(); },
   });
 
   const lc = new Lifecycle();

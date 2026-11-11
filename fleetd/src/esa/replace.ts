@@ -68,10 +68,14 @@ export function stopAttempt(d: StopDeps, handle: AttemptHandle): Promise<string 
   return p;
 }
 
-/** FleetPorts' workers sub-port: the engine's `stop` effect (S2) and its answers (1c's deliverAnswer). */
-export function workersPort(d: StopDeps & { backend: Pick<EsaBackend, 'live' | 'deliverAnswer'> }):
+/**
+ * FleetPorts' workers sub-port: the engine's `stop` effect (S2) and its answers. `backend.live()` is every backend's
+ * handles, so an answer reaches the task's live attempt by its handle's reply, a Claude agent's as an ESA job's.
+ */
+export function workersPort(d: StopDeps & { backend: Pick<AgentBackend, 'live'> }):
   Pick<Ports, 'stopTask' | 'deliverAnswer'> {
   const keys = new Set<number>();
+  const answered = new Set<number>();
   return {
     stopTask(task: TaskRow, why: 'cancel' | 'superseded', key?: number): void {
       if (key !== undefined) {
@@ -83,7 +87,16 @@ export function workersPort(d: StopDeps & { backend: Pick<EsaBackend, 'live' | '
       }
     },
     deliverAnswer(task: TaskRow, answer: unknown, key?: number): void {
-      d.backend.deliverAnswer(task, answer, key);
+      if (key !== undefined) {
+        if (answered.has(key)) return;
+        answered.add(key);
+      }
+      const live = liveOf(d.store, d.backend, task.id);
+      if (live.length === 0) log('info', 'an answer for a task with no live attempt; dropped', { task: task.id });
+      const text = typeof answer === 'string' ? answer : JSON.stringify(answer);
+      for (const h of live) {
+        h.reply(text).catch((err: unknown) => log('error', 'replying to the task\'s attempt failed', { task: task.id, attempt: h.attemptId, err }));
+      }
     },
   };
 }

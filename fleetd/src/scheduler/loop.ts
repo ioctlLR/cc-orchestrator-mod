@@ -35,7 +35,9 @@
 // What this loop keeps is in memory (holds sent, when a hold was first seen, the last wait message per pipeline, the
 // last known maxParallel per model): a restart forgets it, and start() rebuilds the work itself (S: G59, G386).
 // close() waits for the tick in flight and the hold, release and stop calls it started, never for a script act: an act
-// that settles after close delivers nothing, and the next start() runs it again (G386).
+// that settles after close delivers nothing, and the next start() runs it again (G386). An act that settles with no
+// event, throws or has its event refused is stalled, never left running with nothing to move it: run again after a
+// backoff (STALL_MIN_MS doubling to STALL_MAX_MS) and at once on retryStalled(), which wire calls when a person acts.
 
 import { engineerOf } from '../config/engineer.ts';
 import { ClaudeLaunchError, mcpRefusal, type AnthropicDown } from '../anthropic/backend.ts';
@@ -64,6 +66,10 @@ import { BOOTSTRAP_TOOL } from '../runners/bootstrap/policy.ts';
 
 /** The timer's floor tick: work that no event announces (a timer-only change) waits at most this long. */
 export const SCHEDULER_TICK_MS = 5_000;
+
+/** A stalled script act's first retry; each further one doubles, up to STALL_MAX_MS. */
+export const STALL_MIN_MS = 60_000;
+export const STALL_MAX_MS = 30 * 60_000;
 
 /** G440: an Anthropic-typed task's state_reason while its account has no token (and no --dev ScriptedBackend). */
 export const noTokenReason = (account: AccountName): string =>
@@ -161,6 +167,12 @@ interface Launch {
   endpoint: string; model: string; backend: AgentBackend; local: boolean;
 }
 
+/** The root of the pipeline that spawned this one (a card's spec), if any. */
+const parentRootOf = (store: Store, root: TaskId): TaskId | undefined => {
+  const parent = store.pipelines.get(root)?.parent_task ?? null;
+  return parent === null ? undefined : store.tasks.get(parent)?.root;
+};
+
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -183,6 +195,10 @@ export class Scheduler {
   readonly #pending = new Set<Promise<unknown>>();
   /** Script acts in flight (idle() waits for them, close() does not). */
   readonly #acts = new Set<Promise<unknown>>();
+  /** The tasks whose act is in flight: one run per task at a time. */
+  readonly #actTasks = new Set<TaskId>();
+  /** Acts that settled with nothing delivered, by task: run again at `due` (#runAct). In memory: a restart re-runs them (G386). */
+  readonly #stalled = new Map<TaskId, { name: string; due: number; delay: number }>();
   readonly #tracked = new Map<number, Tracked>();
   #turn: Turn = null;
   /** I3: the last non-null maxParallel seen per model. */
@@ -384,6 +400,7 @@ export class Scheduler {
     this.#resolveMcpIssues(cfg);
     await this.#launchAnthropic(work.anthropic);
     this.#startActs(work.acts);
+    this.#retryDue(now);
   }
 
   /** T3: every ready task waiting on a steering choice has it made now, before the plan groups it (G390). */
@@ -408,7 +425,11 @@ export class Scheduler {
       // code depend on the root's bootstrap, so wait out its ask; a read-only type does not (needsBootstrap).
       const waiting = store.asks.pendingFor(t.root, BOOTSTRAP_TOOL);
       if (p?.kind === 'script') {
-        if (waiting !== undefined) this.#reason(t, `waits for approval of bootstrap ask ${waiting.id}`);
+        // A card's acts also wait out its spec's ask: integrate merges into the spec worktree (and requeues itself
+        // while that bootstrap waits, so without this hold it would run again every tick).
+        const parent = parentRootOf(store, t.root);
+        const held = waiting ?? (parent === undefined ? undefined : store.asks.pendingFor(parent, BOOTSTRAP_TOOL));
+        if (held !== undefined) this.#reason(t, `waits for approval of bootstrap ask ${held.id}`);
         else out.acts.push(t);
         continue;
       }
@@ -867,8 +888,14 @@ export class Scheduler {
     });
   }
 
-  /** Runs the act once (G387: a throw is logged and the task left running), delivering its event, if any. */
+  /**
+   * Runs the act once, delivering its event. An act that settles with no event (an engineer's issue raised, G370), throws
+   * (G387) or whose event the engine refuses leaves its task running and is stalled: run again after a backoff, and at
+   * once on retryStalled() (a person answered, approved, resolved or edited config). A re-run is idempotent (G412).
+   */
   #runAct(t: TaskRow, name: string, act: ScriptAct, before?: () => Promise<TaskRow | undefined>): void {
+    if (this.#actTasks.has(t.id)) return;
+    this.#actTasks.add(t.id);
     const p = (async () => {
       const row = before === undefined ? t : await before();
       if (row === undefined) return;
@@ -876,21 +903,26 @@ export class Scheduler {
       try {
         ev = await act(row);
       } catch (err) {
-        log('error', `scheduler: script:${name} threw; its task stays running until fleetd restarts`, { task: t.id, err: errText(err) });
+        this.#stall(t.id, name, `threw: ${errText(err)}`);
         return;
       }
       if (ev === null) {
-        log('info', `scheduler: script:${name} has no event to deliver; its task stays running`, { task: t.id });
+        this.#stall(t.id, name, 'has no event to deliver');
         return;
       }
       if (this.#closed) {
         log('warn', `scheduler: script:${name} settled after close; not delivered (the next start runs it again)`, { task: t.id });
         return;
       }
-      if (await this.#deliver(ev, `delivering script:${name}'s event`)) this.kick();
+      if (await this.#deliver(ev, `delivering script:${name}'s event`)) {
+        this.#stalled.delete(t.id);
+        this.kick();
+      } else {
+        this.#stall(t.id, name, 'its event was refused');
+      }
     })();
     this.#acts.add(p);
-    void p.finally(() => this.#acts.delete(p));
+    void p.finally(() => { this.#acts.delete(p); this.#actTasks.delete(t.id); });
   }
 
   // -------------------------------------------------------------------------------------------
@@ -947,6 +979,32 @@ export class Scheduler {
   }
 
   /** An engine event that must not fail the caller; true when it was taken. */
+  #stall(task: TaskId, name: string, why: string): void {
+    const prior = this.#stalled.get(task);
+    const delay = prior === undefined ? STALL_MIN_MS : Math.min(prior.delay * 2, STALL_MAX_MS);
+    this.#stalled.set(task, { name, due: this.#d.clock.now() + delay, delay });
+    log('warn', `scheduler: script:${name} ${why}; its task stays running and the act runs again in ${Math.round(delay / 1000)} s`, { task });
+  }
+
+  /** The stalled acts that are due, while their task still runs the same script (a cancel ends the entry). */
+  #retryDue(now: number): void {
+    for (const [id, s] of this.#stalled) {
+      const row = this.#d.store.tasks.get(id);
+      const act = this.#d.scripts[s.name];
+      if (row?.state !== 'running' || row.performer?.kind !== 'script' || row.performer.name !== s.name || act === undefined) {
+        this.#stalled.delete(id);
+        continue;
+      }
+      if (s.due <= now && this.#state !== 'stopped') this.#runAct(row, s.name, act);
+    }
+  }
+
+  /** Every stalled act due now, then a tick: what it waited on may have changed. */
+  retryStalled(): void {
+    for (const s of this.#stalled.values()) s.due = 0;
+    this.kick();
+  }
+
   async #deliver(ev: EngineEvent, what: string): Promise<boolean> {
     try {
       await this.#d.engine.handle(ev);

@@ -8,9 +8,13 @@
 // - Everything below runs inside runner.exclusive(spec), and within it exclusive(card), so two integrates
 //   into one spec never overlap (6a's mutex, G171); the spec is always taken first.
 // - `failed` (not the card's doing) has no engine event (integrateEvent → null; G370): an ok:false at
-//   integrate routes to the card's fix and would cost it a round. No unit_test raises the engineer's issue
-//   keyed `unit-test-config:<project key>` (test-run.ts); a failed spec bootstrap (bootstrap.json via
-//   status()) one keyed `spec-bootstrap:<spec>`. Both before any merge. Each issue kind has its own
+//   integrate routes to the card's fix and would cost it a round. The scheduler stalls the act and runs it
+//   again (backoff, or at once when a person acts). No unit_test raises the engineer's issue keyed
+//   `unit-test-config:<project key>` (test-run.ts); a failed spec bootstrap (bootstrap.json via status()) one
+//   keyed `spec-bootstrap:<spec>`. Both before any merge. A spec bootstrap that waited on an ask is run
+//   again first (outside the hold; the ask may be answered since); still waiting, the outcome is `pending`,
+//   an outage (the task back to ready, no attempt used), and the scheduler holds the card's acts on the
+//   spec's ask. A plain failure is not run again here: a re-run would raise a fresh ask. Each issue kind has its own
 //   standalone key (`integrate-merge:<spec>`, `spec-resync:<spec>` too), never the spec's root key, which
 //   the store upserts by (account, root), so one cannot overwrite another.
 // - Recovery first, in the spec worktree: MERGE_HEAD → `merge --abort` (`--quit` when the abort fails);
@@ -68,9 +72,10 @@ import { recordBase, type WorktreeRecord, type Worktrees } from '../git/worktree
 import type { Violation } from '../store/snapshots.ts';
 import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
+import type { EngineEvent } from '../templates/engine.ts';
 import type { IssueSpec, Ports } from '../templates/ports.ts';
 import { log } from '../util/log.ts';
-import type { Bootstrapper } from './bootstrap/index.ts';
+import { waitingOnAsk, type Bootstrapper } from './bootstrap/index.ts';
 import { engineerOf } from './forge.ts';
 import { capWords, writeOneOff } from './one-off.ts';
 import type { ScriptRunner } from './run.ts';
@@ -80,13 +85,15 @@ export type IntegrateOutcome =
   | { kind: 'integrated'; head: string }
   | { kind: 'conflict'; files: string[]; groups: CitationGroup[] }
   | { kind: 'red'; report: string }
-  | { kind: 'failed'; reason: string; report?: string };
+  | { kind: 'failed'; reason: string; report?: string }
+  /** The spec's bootstrap waits on an ask: the task goes back to ready, no attempt used, held until it is answered. */
+  | { kind: 'pending'; reason: string };
 
 export interface IntegrateDeps {
   paths: Paths; store: Store; config: () => FleetConfig;
   worktrees: Pick<Worktrees, 'ensureSpec' | 'ensureCard' | 'envFor'>;
   runner: Pick<ScriptRunner, 'run' | 'exclusive'>;
-  bootstrap: Pick<Bootstrapper, 'status' | 'inputs' | 'resync'>;
+  bootstrap: Pick<Bootstrapper, 'status' | 'inputs' | 'resync' | 'bootstrap'>;
   artifacts: Pick<Ports, 'readArtifact' | 'writeArtifact'>;
   issues: Pick<Ports, 'raiseIssue'>;
 }
@@ -96,8 +103,9 @@ export interface IntegrateDeps {
  * with the groups. `failed` is not the card's doing and has no event (null): the caller leaves the task
  * to the engineer's issue rather than send the card to fix for it.
  */
-export function integrateEvent(task: TaskRow, o: IntegrateOutcome): ScriptEvent | null {
+export function integrateEvent(task: TaskRow, o: IntegrateOutcome): ScriptEvent | Extract<EngineEvent, { kind: 'outage' }> | null {
   switch (o.kind) {
+    case 'pending': return { kind: 'outage', task: task.id, reason: o.reason };
     case 'integrated': return { kind: 'script', task: task.id, ok: true };
     case 'red': return { kind: 'script', task: task.id, ok: false, report: o.report };
     case 'conflict': return { kind: 'script', task: task.id, ok: false, conflict: { groups: o.groups } };
@@ -257,6 +265,12 @@ export class Integrate {
     }
     const specRec = await d.worktrees.ensureSpec(spec);
     const cardRec = await d.worktrees.ensureCard(card);
+    // A spec bootstrap that waited on an ask runs again (the ask may be answered since), outside the hold, which the
+    // bootstrap takes itself. Only a pending one: a plain failure is the engineer's issue, and a re-run would ask again.
+    if (d.bootstrap.status(spec)?.pending === true) {
+      const st = await d.bootstrap.bootstrap({ root: spec, kind: 'spec' });
+      if (!st.ok && st.pending === true) return { kind: 'pending', reason: waitingOnAsk(st.ask) };
+    }
     return d.runner.exclusive(spec, () => d.runner.exclusive(card, async () => {
       // Read under the hold: a spec bootstrap runs under the same mutex.
       const status = d.bootstrap.status(spec);
