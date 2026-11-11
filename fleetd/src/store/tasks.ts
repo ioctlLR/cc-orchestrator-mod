@@ -260,7 +260,8 @@ export class TaskRepo {
   }
 
   /**
-   * Node tasks (never an '@root' container) of the account's pipelines, counted per state; states
+   * Node tasks (never an '@root' container, nor a spawn or join step, which the engine holds in
+   * `running` while children work) of the account's pipelines, counted per state; states
    * with no task are absent. With `finishedSince`, a task counts when its pipeline is open or it
    * last changed at or after that time (so finished work ages out of a closed pipeline).
    */
@@ -271,7 +272,7 @@ export class TaskRepo {
     for (const r of rows(this.store.db,
       `SELECT t.state AS state, COUNT(*) AS n FROM tasks t
          JOIN pipelines p ON p.root = t.root
-       WHERE p.account = ? AND t.node != '@root' ${where}
+       WHERE p.account = ? AND t.node != '@root' AND (t.function IS NULL OR t.function NOT IN ('spawn', 'join')) ${where}
        GROUP BY t.state`,
       ...args,
     )) out[r.state as TaskState] = Number(r.n);

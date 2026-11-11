@@ -592,7 +592,8 @@ export class Scheduler {
         if (this.#state === 'stopped') continue;
         const can = this.#canStart(account);
         if (!can.ok) {
-          this.#reason(task, can.reason);
+          // The clear time in the reason, so fleet_status says how long the wait is (2026-11-11).
+          this.#reason(task, can.until === undefined ? can.reason : `${can.reason} until ${new Date(can.until).toISOString()}`);
           continue;
         }
         backend = claude;
@@ -639,7 +640,7 @@ export class Scheduler {
   }
 
   /** G460: canStart once for a launch it would start; a refusal with no clear time is the engineer's cap issue (B4). */
-  #canStart(account: AccountName): { ok: true } | { ok: false; reason: string } {
+  #canStart(account: AccountName): { ok: true } | { ok: false; reason: string; until?: number } {
     const meter = this.#d.meter;
     if (meter === undefined) return { ok: true };
     let can: ReturnType<NonNullable<SchedulerDeps['meter']>['canStart']>;

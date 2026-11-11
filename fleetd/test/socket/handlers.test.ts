@@ -95,7 +95,7 @@
 //   attachment's account: counts has every TASK_STATES key, counting the node tasks of that
 //   account's OPEN pipelines (child pipelines included, as they carry the account) plus the
 //   tasks finished in the last 24 h (so done and cancelled do not grow without bound), and never a
-//   '@root' container (which sits in running while open); running = counts.running; queued =
+//   '@root' container nor a spawn or join step (each sits in running while open); running = counts.running; queued =
 //   counts.queued; asks_pending = store.asks.pending(account).length (asks on the second person's
 //   pipelines are routed to the owner, so hers stay 0); endpoint = the llama-router health exactly
 //   as `endpoints` gives this peer (below); dev = deps.dev.
@@ -1054,9 +1054,24 @@ describe('status (status.ts)', () => {
     node(s, pipeline(s, 'second', NESTED), { state: 'running' });
     const data = ok(await h.callAs(await h.attach(), 'status', {}));
     assert.deepEqual(data.pipelines, [
-      { root: p1, template: 'linear', project: 'local/afward/scratch', active: [{ task: a, node: 'implement', state: 'running' }] },
+      { root: p1, template: 'linear', project: 'local/afward/scratch', active: [{ task: a, node: 'implement', state: 'running', fn: 'produce' }] },
       { root: p2, template: 'linear', project: SCRATCH_TWO, active: [] },
-      { root: c, template: 'linear', project: SCRATCH_TWO, parent_task: spawn, active: [{ task: cq, node: 'facts', state: 'queued' }] },
+      { root: c, template: 'linear', project: SCRATCH_TWO, parent_task: spawn, active: [{ task: cq, node: 'facts', state: 'queued', fn: 'produce' }] },
+    ]);
+  });
+
+  it("a ready task's state_reason (the scheduler's why it waits) is in its active entry; other states' never", async () => {
+    const h = await start();
+    const s = h.store;
+    const p = pipeline(s);
+    const r = node(s, p, { state: 'ready', node: 'implement' });
+    const q = node(s, p, { state: 'needs-input', node: 'review' });
+    s.tasks.update(r, { state_reason: 'account owner is at its usage cap until 2026-11-11T05:00:00.000Z' });
+    s.tasks.update(q, { state_reason: 'an agent wrote this' });
+    const data = ok(await h.callAs(await h.attach(), 'status', {}));
+    assert.deepEqual(data.pipelines[0].active, [
+      { task: r, node: 'implement', state: 'ready', fn: 'produce', state_reason: 'account owner is at its usage cap until 2026-11-11T05:00:00.000Z' },
+      { task: q, node: 'review', state: 'needs-input', fn: 'produce' },
     ]);
   });
 

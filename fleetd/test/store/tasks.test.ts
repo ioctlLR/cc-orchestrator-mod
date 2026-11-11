@@ -27,8 +27,8 @@
 // - deps(), dependents(), children() return ids ascending. addDeps of an existing edge is a
 //   no-op; a refused addDeps (cycle) writes nothing. insert(t, deps) records the deps.
 // - children(root): the roots of pipelines whose parent_task is a task of root's pipeline.
-// - countByState(account, finishedSince?): per state, the node tasks (never an '@root' container)
-//   of the account's pipelines; with finishedSince, only those of an open pipeline or updated at or
+// - countByState(account, finishedSince?): per state, the node tasks (never an '@root' container,
+//   nor a spawn or join step, 2026-11-11) of the account's pipelines; with finishedSince, only those of an open pipeline or updated at or
 //   after it. States with no task are absent.
 // - changesSince(account, since): task_events with at > since (strict) of tasks whose root's
 //   pipeline belongs to that account, ordered by at, then event id; insert events included.
@@ -440,13 +440,15 @@ describe('tasks.nextSeq, inState, insert reason', () => {
 });
 
 describe('tasks.countByState', () => {
-  it("counts the account's node tasks per state, never an @root container", () => {
+  it("counts the account's node tasks per state, never an @root container nor a spawn or join step", () => {
     const mine = seedPipeline(store, { account: 'owner' });
     const theirs = seedPipeline(store, { account: 'second' });
     seedTask(store, mine, { state: 'running' });
     seedTask(store, mine, { state: 'running' });
     seedTask(store, mine, { state: 'queued' });
     seedTask(store, theirs, { state: 'running' });
+    seedTask(store, mine, { state: 'running', fn: 'join' });
+    seedTask(store, mine, { state: 'done', fn: 'spawn' });
     assert.deepEqual(store.tasks.countByState('owner'), { running: 2, queued: 1 });
     assert.deepEqual(store.tasks.countByState('second'), { running: 1 });
     assert.deepEqual(store.tasks.countByState('nobody'), {});

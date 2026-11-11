@@ -190,9 +190,21 @@ async function status($: EngineInterface, options: FleetOptions): Promise<Answer
   const pipelines = Array.isArray(d.pipelines) ? d.pipelines.filter((p): p is Record<string, unknown> => isObject(p) && isId(p.root)) : []
   if (pipelines.length > 0) lines.push('Open pipelines:')
   for (const p of pipelines) {
-    const active = Array.isArray(p.active) ? p.active.filter(isObject).map((t) => `${one(t.node)} ${one(t.state)} (task ${isId(t.task) ? t.task : '?'})`) : []
+    // 2026-11-11: a spawn or join step waits on its children (not counted as running); a ready task says why it waits.
+    const active = Array.isArray(p.active) ? p.active.filter(isObject).map((t) => {
+      const state = t.fn === 'spawn' || t.fn === 'join' ? `${one(t.fn)} step, waiting for its child pipelines` : one(t.state)
+      const why = typeof t.state_reason === 'string' ? `: waiting, ${one(t.state_reason)}` : ''
+      return `${one(t.node)} ${state} (task ${isId(t.task) ? t.task : '?'})${why}`
+    }) : []
     const parent = isId(p.parent_task) ? `, spawned by task ${p.parent_task}` : ''
     lines.push(`- ${String(p.root)}: ${one(p.template)} in ${p.project === null ? 'no project' : one(p.project)}${parent}; ${active.length > 0 ? active.join(', ') : 'nothing running'}`)
+  }
+  // G500's per-account down state (rate limit, auth, config), which fleetd answered but was never shown.
+  const down = Array.isArray(d.anthropic) ? d.anthropic.filter((a): a is Record<string, unknown> => isObject(a) && isObject(a.down)) : []
+  for (const a of down) {
+    const dn = a.down as Record<string, unknown>
+    const until = typeof dn.until === 'number' && Number.isFinite(dn.until) ? ` until ${new Date(dn.until).toISOString()}` : ''
+    lines.push(`Anthropic account ${one(a.account)} is down (${one(dn.kind)}): ${one(dn.reason)}${until}.`)
   }
   const endpoint = isObject(d.endpoint) && typeof d.endpoint.state === 'string' ? d.endpoint.state : undefined
   if (endpoint !== undefined) lines.push(`Local endpoint: ${endpoint}.`)

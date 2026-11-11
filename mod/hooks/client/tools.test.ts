@@ -463,6 +463,23 @@ describe('what each tool sends (T4)', () => {
     expect(bodyOf(w, 'status')).toEqual([{ attachment: 'att-1' }])
   })
 
+  test('fleet_status says why a ready task waits, labels a join step, and shows an Anthropic down state', { options: CHAT }, async ($, on) => {
+    const w = world($, on)
+    w.fleetd.answer('status', ok({
+      account: 'owner', running: 0, queued: 0, counts: { ready: 1 },
+      pipelines: [{ root: 4, template: 'software', project: 'local/a/b', active: [
+        { task: 5, node: 'implement', state: 'ready', fn: 'produce', state_reason: 'account owner is at its usage cap' },
+        { task: 6, node: 'cards-done', state: 'running', fn: 'join' },
+      ] }],
+      anthropic: [{ account: 'owner', down: { kind: 'rate', reason: 'rate-limited by the server', until: 0 } }],
+    }))
+    await w.start()
+    const text = successText(await w.tool('fleet_status'))
+    expect(text).toContain('implement ready (task 5): waiting, account owner is at its usage cap')
+    expect(text).toContain('cards-done join step, waiting for its child pipelines (task 6)')
+    expect(text).toContain('Anthropic account owner is down (rate): rate-limited by the server until 1970-01-01T00:00:00.000Z.')
+  })
+
   test('fleet_answer → answer { question, text }', { options: CHAT }, async ($, on) => {
     const w = world($, on)
     await w.start()

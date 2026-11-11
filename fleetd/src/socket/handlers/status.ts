@@ -2,17 +2,18 @@
 // Answers { account, dev, counts, running, queued, asks_pending, endpoint } for that account:
 // counts has every TASK_STATES key, counting the node tasks of the account's OPEN pipelines (child
 // pipelines included, as they carry the account) plus tasks finished in the last 24 h, and never a
-// '@root' container (which sits in running while open); running / queued mirror counts; asks_pending is the account's pending
+// '@root' container nor a spawn or join step (each sits in running while its children work); running / queued mirror counts; asks_pending is the account's pending
 // asks; endpoint is the llama-router health exactly as `endpoints` gives this peer; dev is
 // deps.dev; config_errors is the current config's errors (G3), shown only to an allowlisted peer
 // (ctx.actingAccount set), like the router key status (G10): a fleet-uid peer's answer has no such
 // key. pipelines (owner, 2026-11-08): the account's open pipelines, child pipelines included, by root, each with
-// its project and its node tasks not yet finished. Rules: describe('status (status.ts)') in test/socket/handlers.test.ts and test/daemon/e2e.test.ts.
+// its project and its node tasks not yet finished, each with its `fn` and, for a ready task, its `state_reason`
+// when set (2026-11-11: why it waits, e.g. the usage cap; only the scheduler writes it, never agent text). Rules: describe('status (status.ts)') in test/socket/handlers.test.ts and test/daemon/e2e.test.ts.
 
 import { z } from 'zod';
 
 import type { ConfigError } from '../../config/types.ts';
-import { TASK_STATES, TERMINAL, type AccountName, type TaskId, type TaskState } from '../../domain.ts';
+import { TASK_STATES, TERMINAL, type AccountName, type Fn, type TaskId, type TaskState } from '../../domain.ts';
 import type { CallSpec } from '../protocol.ts';
 import { attachmentAccount, strict, visibleHealth, type VisibleHealth } from './common.ts';
 import type { HandlerDeps } from './index.ts';
@@ -33,7 +34,7 @@ export interface StatusRes {
   asks_pending: number;
   /** Open pipelines by root; `parent_task` only on a spawned one; `active` its unfinished node tasks in pipeline order. */
   pipelines: { root: TaskId; template: string; project: string | null; parent_task?: TaskId;
-    active: { task: TaskId; node: string; state: TaskState }[] }[];
+    active: { task: TaskId; node: string; state: TaskState; fn: Fn | null; state_reason?: string }[] }[];
   endpoint: VisibleHealth;
   /** Allowlisted peers only. */
   config_errors?: ConfigError[];
@@ -67,7 +68,8 @@ export function statusCall(deps: HandlerDeps): CallSpec<Req, StatusRes> {
           root: p.root, template: p.template, project: deps.store.tasks.get(p.root)?.project ?? null,
           ...(p.parent_task == null ? {} : { parent_task: p.parent_task }),
           active: deps.store.tasks.byRoot(p.root).filter((t) => t.node !== '@root' && !TERMINAL.has(t.state))
-            .map((t) => ({ task: t.id, node: t.node, state: t.state })),
+            .map((t) => ({ task: t.id, node: t.node, state: t.state, fn: t.fn,
+              ...(t.state !== 'ready' || t.state_reason == null ? {} : { state_reason: t.state_reason }) })),
         })),
         endpoint: visibleHealth(view.health, allowlisted),
         ...(deps.anthropicState === undefined ? {} : { anthropic: [...deps.config().accounts].filter(([, a]) => a.anthropic != null)
