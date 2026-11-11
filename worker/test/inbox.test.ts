@@ -68,7 +68,9 @@ describe('the inbox pages', () => {
     const { ws, frames } = await fleetd(() => ({ ok: true, data: {
       counts: { running: 1, queued: 2, done: 0 }, asks_pending: 1, endpoint: { state: 'up' },
       anthropic: [{ account: 'owner', down: { kind: 'rate_limit', reason: '<b>x</b>' } }],
-      pipelines: [{ root: 7, template: 'software', project: 'local/a/b', active: [{ task: 9, node: '<script>', state: 'running' }] }],
+      pipelines: [{ root: 7, template: 'software', project: 'local/a/b', active: [{ task: 9, node: '<script>', state: 'running' },
+        { task: 10, node: 'implement', state: 'ready', fn: 'produce', state_reason: 'account owner is at its usage cap <i>' },
+        { task: 11, node: 'cards-done', state: 'running', fn: 'join' }] }],
     } }));
     const page = await (await get('/app/fleet')).text();
     expect(frames[0]).toMatchObject({ channel: 'web', call: 'status', body: {} });
@@ -77,6 +79,8 @@ describe('the inbox pages', () => {
     expect(page).toContain(esc(JSON.stringify({ call: 'cancel', task: 7 })));
     expect(page).toContain('&#60;script&#62; <span class="mute">task 9');
     expect(page).not.toContain('<b>x');
+    expect(page).toContain('Waiting: account owner is at its usage cap &#60;i&#62;');
+    expect(page).toContain('<span class="badge">join step</span> <span class="mute">waiting for its child pipelines</span>');
     ws.close();
   });
 

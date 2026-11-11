@@ -142,7 +142,11 @@ export function fleetBody(data: unknown): string {
   const rows = pipes.map((p) => {
     const active = Array.isArray(p.active) ? p.active.filter(isPlainObject) : [];
     return `<div class="box"><b>Pipeline ${Number(p.root)}</b> · ${s(p.template)}${typeof p.project === 'string' ? ` · ${s(p.project)}` : ''}${p.parent_task ? ` <span class="mute">(spawned by task ${Number(p.parent_task)})</span>` : ''}
-<ul>${active.map((t) => `<li>${s(t.node)} <span class="mute">task ${Number(t.task)}</span> <span class="badge">${s(t.state)}</span></li>`).join('') || '<li class="mute">no unfinished node</li>'}</ul>
+<ul>${active.map((t) => {
+      // 2026-11-11: a spawn or join step waits on its child pipelines; a ready task says why it waits (fleetd's text).
+      const step = t.fn === 'spawn' || t.fn === 'join';
+      return `<li>${s(t.node)} <span class="mute">task ${Number(t.task)}</span> <span class="badge">${step ? `${s(t.fn)} step` : s(t.state)}</span>${step ? ' <span class="mute">waiting for its child pipelines</span>' : ''}${typeof t.state_reason === 'string' ? `<div class="mute">Waiting: ${s(t.state_reason)}</div>` : ''}</li>`;
+    }).join('') || '<li class="mute">no unfinished node</li>'}</ul>
 ${button('Cancel pipeline', { call: 'cancel', task: Number(p.root) })}<div class="out mute" role="status"></div></div>`;
   });
   return `<p><a href="/app">← Inbox</a> · <a href="/app/fleet">Refresh</a></p><h1>What's running</h1>
