@@ -2,8 +2,8 @@
 
 ## For humans
 
-What changed: 2026-11-11 13:15 -06:00. Pipeline 281's stuck integrate: the stranded-task audit and its fixes (built, not deployed), and a proposal that the engine treat Claude and local agents alike (D-P19). 2026-11-11 07:45 -06:00. A new chat session skips old notices too; the web app shows wait reasons. 2026-11-11 07:08 -06:00. Three fixes from the usage-cap event and `fleet project merge-json` (built, not deployed). 2026-11-10 21:17 -06:00. Noted: no pause/resume/stop for the owner, and an audit for uncallable or unbuilt items. 2026-11-10 20:52 -06:00. What the fleet can't fix now comes to you: a starter placeholder unit_test or build asks you instead of failing, and a node's 4th escalation goes to you (built, not deployed). 2026-11-10 14:51 -06:00. A `deploy` template for helpfuldailyapps' website, run on your approval (D-P15; built, not deployed). 2026-11-09 12:03 -06:00. A check's Report box in the web app is now a written report, not a JSON dump (not deployed). 2026-11-09 11:15 -06:00. Android builds (D-P10), scouts (D-P13), the build template, the pipeline-12 rulings (D-P14) and today's corrected D-P14(3) with the Capacitor fix; the last two not deployed yet. 2026-11-06 22:18 -06:00. Item 4b built, not deployed (asks at once; fleet notices only where asked for). 2026-11-06 02:34 -06:00. Step 5 items 8, 9 and 11 built, not deployed. 2026-11-05 19:05 -06:00. GitHub tokens per owner and the CI wait without Checks (option A). 2026-11-05 16:59 -06:00. Step 3 complete: L1–L4 pass after your L2 rulings. Left: your O7 checklist as `fleet`. 2026-11-05 12:50 -06:00. Steps 3 (3a–3k) and 7 (7a–7h) are built and reviewed; fleetd 6018 pass / 0 fail, integration 52/0, mod 487/0. 2026-11-05 10:05 -06:00. Steps 3 and 7 planned; building starts with their owner-free sub-items. 2026-11-05 06:38 -06:00. Step 2 is complete (the live exit run passed), and D-P8 is folded into DESIGN.md. 2026-11-04 13:26 -06:00. Step 2's Anthropic half (item 4, 4a–4l) is built: every sub-item passed test review and implementation review; rulings are STEP-2-PLAN §6 G432–G470. Earlier today: you approved D-P8, and the A-S checks passed (SPIKE.md §14). 2026-11-02 09:34 -06:00. Step 2's item 10 is built: a closed or cancelled pipeline keeps its evidence, and every deny and ask records a rule id. The `fleet` user and the router key are done. Earlier, 2026-10-28 08:40 -05:00: step 2's local half is built and its exit run passes: an assigned card goes through tests, a send-back, a second attempt and the judge to a gate commit on a real repo, with real pi against a scripted router, under a dev fleetd. What was left of step 2 then needed you: the token and the `fleet` user, both done by 2026-11-04. Decisions for you are listed below.
-Human section checked: 2026-11-11 13:15 -06:00
+What changed: 2026-11-11 15:33 -06:00. The queue of built-but-unruled defaults for a new session (below "Read this first"); D-P19 being built. 2026-11-11 13:15 -06:00. Pipeline 281's stuck integrate: the stranded-task audit and its fixes (built, not deployed), and a proposal that the engine treat Claude and local agents alike (D-P19). 2026-11-11 07:45 -06:00. A new chat session skips old notices too; the web app shows wait reasons. 2026-11-11 07:08 -06:00. Three fixes from the usage-cap event and `fleet project merge-json` (built, not deployed). 2026-11-10 21:17 -06:00. Noted: no pause/resume/stop for the owner, and an audit for uncallable or unbuilt items. 2026-11-10 20:52 -06:00. What the fleet can't fix now comes to you: a starter placeholder unit_test or build asks you instead of failing, and a node's 4th escalation goes to you (built, not deployed). 2026-11-10 14:51 -06:00. A `deploy` template for helpfuldailyapps' website, run on your approval (D-P15; built, not deployed). 2026-11-09 12:03 -06:00. A check's Report box in the web app is now a written report, not a JSON dump (not deployed). 2026-11-09 11:15 -06:00. Android builds (D-P10), scouts (D-P13), the build template, the pipeline-12 rulings (D-P14) and today's corrected D-P14(3) with the Capacitor fix; the last two not deployed yet. 2026-11-06 22:18 -06:00. Item 4b built, not deployed (asks at once; fleet notices only where asked for). 2026-11-06 02:34 -06:00. Step 5 items 8, 9 and 11 built, not deployed. 2026-11-05 19:05 -06:00. GitHub tokens per owner and the CI wait without Checks (option A). 2026-11-05 16:59 -06:00. Step 3 complete: L1–L4 pass after your L2 rulings. Left: your O7 checklist as `fleet`. 2026-11-05 12:50 -06:00. Steps 3 (3a–3k) and 7 (7a–7h) are built and reviewed; fleetd 6018 pass / 0 fail, integration 52/0, mod 487/0. 2026-11-05 10:05 -06:00. Steps 3 and 7 planned; building starts with their owner-free sub-items. 2026-11-05 06:38 -06:00. Step 2 is complete (the live exit run passed), and D-P8 is folded into DESIGN.md. 2026-11-04 13:26 -06:00. Step 2's Anthropic half (item 4, 4a–4l) is built: every sub-item passed test review and implementation review; rulings are STEP-2-PLAN §6 G432–G470. Earlier today: you approved D-P8, and the A-S checks passed (SPIKE.md §14). 2026-11-02 09:34 -06:00. Step 2's item 10 is built: a closed or cancelled pipeline keeps its evidence, and every deny and ask records a rule id. The `fleet` user and the router key are done. Earlier, 2026-10-28 08:40 -05:00: step 2's local half is built and its exit run passes: an assigned card goes through tests, a send-back, a second attempt and the judge to a gate commit on a real repo, with real pi against a scripted router, under a dev fleetd. What was left of step 2 then needed you: the token and the `fleet` user, both done by 2026-11-04. Decisions for you are listed below.
+Human section checked: 2026-11-11 15:33 -06:00
 
 **Read this first**
 
@@ -52,6 +52,39 @@ Human section checked: 2026-11-11 13:15 -06:00
 - Security fixes found in review worth knowing: a FIFO artifact could hang fleetd; the egress proxy's refused log was unbounded; a symlinked sandbox bind could expose the host root (fixed in fleetd; ESA has the same gap, ask R21 below); repo git config could run code (G98).
 - Proposals G73–G105 are under "Proposed design-doc changes" (agent detail). You ruled on the ones flagged for you (table below); the rest follow their proposals.
 - Where DESIGN.md is silent, the build follows STEP-1-PLAN.md §7's proposals (G1–G35) and the rulings recorded here.
+
+### Queue for a new session: built on a default you never ruled on (2026-11-11 15:33 -06:00)
+
+From a sweep of this file, the STEP plans, D-P10-PLAN and DESIGN §15, taken from the docs' own markers. Only G148, G194, G204 and G449 were checked against the code, and a few low items may have a ruling the sweep missed. Put each to the owner in this order. "Orchestrator rulings" are the build's, not yours.
+
+**Built on a default, high**
+
+| Item | The default as built | Where |
+|---|---|---|
+| D-P15 | Deploy on approval: build offline, then `deploy.command` with only `deploy.hosts` reachable and a Cloudflare token | DESIGN §15 |
+| G385 | `/fleet pause` and `stop` do not survive a restart, so a deploy undoes a stop (DESIGN §5 and §8 disagree) | Proposed changes, 8b |
+| fleetd's uid | fleetd's own uid may still attach for any account, a rule only the retired issue chats needed | "For you" 2026-11-05 bullet; STEP-1-PLAN G9 |
+
+**Built on a default, medium**
+
+| Item | The default as built | Where |
+|---|---|---|
+| STEP-5 item 11 | claude.ai's copies of the fleet tools are always denied in Claude Code, not only when the mod is attached (your pick) | STEP-5-PLAN |
+| N6 | A new chat with notices on skips the whole backlog, not only other projects' (your alternative) | 2026-11-11 07:08 entry |
+| G460 | The fleet never spends overage: a base window at 1.0 stops new Anthropic starts | STEP-2-PLAN §6 |
+| Bootstrap asks | Scoped `once` only ("this agent type" refused), so a retried bootstrap asks again (pipeline 26: asks 5–7) | D-P10-PLAN step 5 |
+| G174 | Untracked files a script run creates and does not ignore are committed by the next gate | "For you, decisions" |
+| G194 | fleetd's own ignore list (`.venv/`, `node_modules/`, `target/`, ...) for gates and resets | "For you, decisions" |
+| G505 | Until D-P7, a spec writer's questions climb judge → Fable instead of coming to you | STEP-3-PLAN §6 |
+| S2 | Google's ID token is checked for issuer, audience, expiry and email_verified, not its signature (TLS from Google's endpoint) | STEP-5-PLAN rulings while building |
+| G35 | On the second person's pipelines the user rung goes to the engineer; her approvals stay hers | STEP-1-PLAN §7 |
+| G82 | Triage lives in the `qa` template, not the spec as DESIGN §4 says | 9a |
+
+**Built on a default, low:** G148 (killed pushes' quarantine dirs pruned), G204 (an ESA job may write its own handoff.md), G227 (cargo build scripts not limitable; `.cargo/config.toml` is an ask), G428 (an ask held across a restart is uncounted), G449 (no mod on the Haiku line), G491 (`judge: general` launches the project judge), G492 (effort `high` for judge and producers), G437/G438 (the usage-weight formula; pacing 0.8, steer 0.9, cap 1.0), G31 (retention, parcel caps, loop settings), and the internal G1–G72, G471–G510, G531–G550 defaults. Orchestrator rulings (G165, G242, G272, G325, G326, G335, G462–G468, G511–G530, G553, G558–G568, G590–G601) are mostly hardening. Also: one pipeline tree can have two issues (STEP-5-PLAN, 8–9 and 11 as built).
+
+**Open, flagged for you, nothing built:** high: D-P7 (approve requirements, not the spec), D-P1 (networked types), the uncallable/unbuilt audit and owner pause/resume/stop commands (2026-11-10 21:17 bullet). Medium: A-P2/A-P4 (writable Anthropic types and `/proc` exposure; D-P19(1) refuses `read_only: false` on Claude types until then), D-P12, D-P16, STEP-5 item 15, REMOTE-HELPER decision 5, D-P13's open part. Low: D-P9, D-P11, A-P6, G126.
+
+**Unclear:** D-P10 R4 (land runs `build` before a PR push: ruled or default?); G539 (the fleetd unit's MemoryMax 24G, CPUQuota 1600%, TasksMax 4096 placeholders: no O7.6 confirmation seen).
 
 ### Your rulings (2026-10-23)
 
