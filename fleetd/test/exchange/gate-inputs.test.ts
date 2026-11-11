@@ -102,7 +102,7 @@ const SOFTWARE = nodesOf('software');
 const SPEC = nodesOf('spec');
 const nodeDef = (nodes: NodeDef[], id: string): NodeDef => nodes.find((n) => n.id === id)!;
 
-const JUDGE: AgentType = { name: 'judge', model: 'opus', system_prompt_file: 'prompts/judge.md', tools: ['Read', 'Grep', 'Glob', 'Write'],
+const JUDGE: AgentType = { name: 'judge', model: 'opus', system_prompt_file: 'prompts/judge.md', tools: ['Read', 'Grep', 'Glob', 'Write'], read_only: true,
   mcp: [], skills: [], scope: 'project', git: true };
 /** mod/hooks/lib/agent-schemas.ts's REV: what fleet_git_diff takes as from / to. */
 const REV = /^[A-Za-z0-9][A-Za-z0-9._/@^~{}-]{0,199}$/;

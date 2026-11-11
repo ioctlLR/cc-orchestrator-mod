@@ -455,7 +455,7 @@ export class ClaudeBackend implements AgentBackend {
       ctx: {
         backend: 'claude',
         type: s.type,
-        readOnly: true,
+        readOnly: s.type.read_only,
         task: { id: s.task.id, worktree: s.worktree, exchangeDir: s.exchangeDir, artifactDir: s.artifactDir, namedPaths: s.namedPaths ?? [],
           ...(s.task.out_artifacts.length > 0 ? { outArtifacts: s.task.out_artifacts } : {}) },
         diagnosticsPrefixes: s.type.diagnostics === true ? [...DIAGNOSTICS] : [],

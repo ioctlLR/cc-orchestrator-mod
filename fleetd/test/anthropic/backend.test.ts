@@ -25,7 +25,7 @@
 // B3  One `sessions` row per session (seq 1), engine_session_id = the init frame's session id (init arrives on
 //     every turn; still one row), ended_at set when the process is gone; then the egress box is closed and the
 //     handle leaves live().
-// B4  Every hook_callback → gate.check({ task, attempt: <attempts row id>, ctx: { backend: 'claude', readOnly: true,
+// B4  Every hook_callback → gate.check({ task, attempt: <attempts row id>, ctx: { backend: 'claude', readOnly: type.read_only,
 //     type: spec.type, task: { id, worktree, exchangeDir, artifactDir, namedPaths }, stopping: false, ... } },
 //     { tool: <as the engine names it, mcp__fleet__… included>, input }, { signal, callId: tool_use_id }); the
 //     gate's verdict is the answer the fake sees (allow, or deny with the gate's reason).
@@ -174,6 +174,13 @@ describe('B1–B3 launch and the session', () => {
 });
 
 describe('B4–B6 hooks', () => {
+  it('D-P19(1): the context\'s readOnly is the type\'s read_only, never the backend\'s', async () => {
+    r = rig();
+    const judge = r.h.cfg.agents.get('judge')!;
+    const l = await launchAt(r, 'judge-tests', [scenario({ turns: [{ steps: [VERDICT] }] })], { type: { ...judge, read_only: false } });
+    await waitFor(() => ended(l.handle), 'the attempt to end');
+    assert.equal(r.gate.checks.at(-1)!.ref.ctx.readOnly, false);
+  });
   it('B4: every callback reaches gate.check with the attempt ref and the tool_use id; the gate\'s verdict is the answer', async () => {
     r = rig();
     const l = await launchAt(r, 'judge-tests', [scenario({ turns: [{ steps: [

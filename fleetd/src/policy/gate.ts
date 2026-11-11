@@ -280,7 +280,7 @@ export class PolicyGate {
   }
 
   /**
-   * G204: a write or edit of exactly the job's own handoff file, by a type that has that tool and may write. Checked
+   * G204: a write or edit of exactly the job's own handoff file, by a type that has that tool (read-only or not). Checked
    * before the evaluator, so it holds while the attempt is stopping too: the note is what a stop asks for (§4 Loop
    * detection). The path must be absolute and resolve (ctx.realpath) to the file's dir's resolution joined with its
    * name, so a link planted at handoff.md (the job dir is bound writable into ESA's sandbox) resolves elsewhere and
@@ -291,7 +291,8 @@ export class PolicyGate {
     const file = ref.handoffFile;
     if (file === undefined || (call.tool !== 'write' && call.tool !== 'edit')) return false;
     const { ctx } = ref;
-    if (ctx.backend !== 'esa' || ctx.readOnly || !ctx.type.tools.includes(call.tool)) return false;
+    // D-P19(1): a read-only type writes its note too: handoff.md is ESA's job file, never the worktree.
+    if (ctx.backend !== 'esa' || !ctx.type.tools.includes(call.tool)) return false;
     const p = call.input.path;
     if (typeof p !== 'string' || !p.startsWith('/') || p.includes('\0')) return false;
     try {

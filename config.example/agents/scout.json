@@ -3,6 +3,7 @@
   "model": "sonnet",
   "system_prompt_file": "prompts/scout.md",
   "tools": ["Read", "Grep", "Glob", "Write"],
+  "read_only": true,
   "mcp": [],
   "skills": [],
   "effort": "medium",

@@ -33,7 +33,7 @@ import { memoryStore, seedPipeline, seedTask } from '../helpers/store.ts';
 const WORKER = 'WORKER-TEXT-ROLE-5c2a';
 
 const type = (name: string, tools: string[]): AgentType =>
-  ({ name, model: 'opus', system_prompt_file: `prompts/${name}.md`, tools, mcp: [], skills: [], scope: 'project' });
+  ({ name, model: 'opus', system_prompt_file: `prompts/${name}.md`, tools, read_only: true, mcp: [], skills: [], scope: 'project' });
 const judge = type('judge', ['Read', 'Grep', 'Glob', 'Write']);
 const factGatherer = type('fact-gatherer', ['Read', 'Grep', 'Glob', 'Write']);
 const cardWriter = type('card-writer', ['Read', 'Grep', 'Glob', 'Write']);
@@ -104,7 +104,7 @@ describe('RL2: a producer', () => {
 });
 
 describe('RL5: a local (ESA) type (2026-11-09: the same task, the same first turn)', () => {
-  const local = { name: 'scout-local', profile: 'scout', system_prompt_file: 'prompts/scout.md', tools: ['read', 'write'], mcp: [], skills: [], scope: 'project' as const };
+  const local = { name: 'scout-local', profile: 'scout', system_prompt_file: 'prompts/scout.md', tools: ['read', 'write'], read_only: true, mcp: [], skills: [], scope: 'project' as const };
   it('a producer: its outputs and fleet_handoff by ESA\'s name, never the mod\'s', () => {
     const t = roleLines({ task: row('decompose', 'produce'), node: decompose, type: local }).join('\n');
     assert.match(t, /cards\.json in your artifact dir and cited whole by your fleet_handoff/);

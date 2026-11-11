@@ -43,6 +43,8 @@ export interface AgentType {
 	profile?: string;
 	system_prompt_file: string;
 	tools: string[];
+	/** D-P19(1): the policy's read-only (writes only inside its own artifact dir, never asks); required, no default. */
+	read_only: boolean;
 	bash_prefixes?: string[];
 	diagnostics?: true;
 	network?: true;

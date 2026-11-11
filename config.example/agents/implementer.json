@@ -3,6 +3,7 @@
   "profile": "implement",
   "system_prompt_file": "prompts/implementer.md",
   "tools": ["read", "bash", "edit", "write", "grep", "find", "ls"],
+  "read_only": false,
   "home_binds": [{ "path": "~/.cargo/bin", "writable": false }],
   "mcp": [],
   "skills": [],

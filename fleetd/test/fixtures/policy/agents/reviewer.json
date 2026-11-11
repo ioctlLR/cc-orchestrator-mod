@@ -3,6 +3,7 @@
   "profile": "review",
   "system_prompt_file": "prompts/reviewer.md",
   "tools": ["read", "grep", "find", "ls", "bash"],
+  "read_only": false,
   "bash_prefixes": ["npm test", "node --test"],
   "mcp": [],
   "skills": [],

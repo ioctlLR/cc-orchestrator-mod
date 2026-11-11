@@ -3,6 +3,7 @@
   "profile": "scout",
   "system_prompt_file": "prompts/scout.md",
   "tools": ["read", "grep", "find", "ls", "write"],
+  "read_only": true,
   "mcp": [],
   "skills": [],
   "max_questions": 1,

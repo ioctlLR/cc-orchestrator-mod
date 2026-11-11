@@ -3,6 +3,7 @@
   "profile": "qa",
   "system_prompt_file": "prompts/qa-runner.md",
   "tools": ["read", "bash", "grep", "find", "ls", "write"],
+  "read_only": false,
   "mcp": [],
   "skills": [],
   "max_questions": 3,

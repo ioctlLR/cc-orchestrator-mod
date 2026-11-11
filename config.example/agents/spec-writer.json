@@ -3,6 +3,7 @@
   "model": "opus",
   "system_prompt_file": "prompts/spec-writer.md",
   "tools": ["Read", "Grep", "Glob", "Write"],
+  "read_only": true,
   "mcp": [],
   "skills": [],
   "effort": "high",

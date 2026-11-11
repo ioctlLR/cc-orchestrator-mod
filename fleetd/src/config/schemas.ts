@@ -81,6 +81,8 @@ export const AgentTypeSchema = z.strictObject({
 	profile: nonEmpty.optional(),
 	system_prompt_file: nonEmpty,
 	tools: z.array(nonEmpty),
+	// D-P19(1): required, no default: true would silently break a writable local type, false make a Claude type writable.
+	read_only: z.boolean(),
 	bash_prefixes: z.array(nonEmpty).optional(),
 	diagnostics: z.literal(true).optional(),
 	// network: false is the same as absent and is dropped (G31); only true is rejected (§15 D-P1).
@@ -108,6 +110,9 @@ export const AgentTypeSchema = z.strictObject({
 	if (hasModel === hasProfile)
 		ctx.addIssue({ code: 'custom', message: 'exactly one of model and profile is required' });
 	// 7g: an Anthropic agent's line binds only fleetd's own paths; a home_binds there would never be read.
+	// D-P19(1): writable Anthropic types need a writable worktree bind, the write freeze, resync and snapshots.
+	if (hasModel && a.read_only === false)
+		ctx.addIssue({ code: 'custom', path: ['read_only'], message: 'read_only: false is not allowed on a claude-backed type (model): writable Anthropic types are not built yet' });
 	if (hasModel && a.home_binds !== undefined)
 		ctx.addIssue({ code: 'custom', message: 'home_binds is for ESA types only: a claude-backed type (model) never reads it' });
 }).transform((a) => ({ ...a, backend: (a.model !== undefined ? 'claude' : 'esa') as Backend }));

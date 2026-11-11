@@ -310,6 +310,23 @@ describe('agents (§12, §6)', () => {
     if (!r.ok) assert.ok(r.message.includes('networked types wait on D-P1'), r.message);
   });
 
+  it('D-P19(1): read_only is required, with no default, and a missing one names the field', () => {
+    for (const t of [judge, implementer]) {
+      const r = parseFile('agents', JSON.stringify(variant(t, (v) => delete v.read_only)));
+      assert.equal(r.ok, false);
+      if (!r.ok) assert.match(r.message, /read_only/);
+    }
+    rejects(AgentTypeSchema, variant(judge, (v) => (v.read_only = 'yes')));
+    assert.equal(accepts(AgentTypeSchema, variant(implementer, (v) => (v.read_only = true))).read_only, true);
+    assert.equal(accepts(AgentTypeSchema, variant(implementer, (v) => (v.read_only = false))).read_only, false);
+  });
+
+  it('D-P19(1): a claude-backed type with read_only false is refused: writable Anthropic types are not built yet', () => {
+    const r = parseFile('agents', JSON.stringify(variant(judge, (v) => (v.read_only = false))));
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.match(r.message, /writable Anthropic types are not built yet/);
+  });
+
   it('network: false is the same as absent: only true is rejected (G31)', () => {
     const r = accepts(AgentTypeSchema, variant(reviewer, (x) => (x.network = false)));
     assert.equal(r.network, undefined); // dropped, so AgentType.network stays `true | undefined`

@@ -6,7 +6,7 @@
 // (canonical) are what the new rule reads.
 //
 // Rules pinned here:
-// W1  A read-only context on backend 'claude' whose type holds the called tool (`Write` or `Edit`) may write a path
+// W1  A read-only context whose type holds the called tool (`Write` or `Edit`; pi's `write`/`edit`, W6) may write a path
 //     whose resolved real path (P1: ctx.realpath, relative paths joined to the worktree, kernel order) is inside
 //     ctx.task.artifactDir: allow, with no ask and no approval consulted (§2 3c: "allowed (no ask)").
 // W2  Anything else such a context writes is denied `write.read-only` (the reason unchanged, "a read-only type writes
@@ -20,8 +20,9 @@
 //     not admit Edit, nor the reverse.
 // W5  `NotebookEdit` stays denied (`write.read-only`) even when the type holds it and the path is in the artifact dir
 //     (G472: "NotebookEdit is never allowed").
-// W6  An ESA type is unchanged: read-only (forced) it writes nothing, its artifact dir included (`write.read-only`);
-//     writable, its artifact-dir write is allowed as before.
+// W6  D-P19(1): an ESA type follows its read_only as a Claude one does: read-only, its `write`/`edit` (pi's names) is
+//     allowed strictly inside its artifact dir and denied `write.read-only` elsewhere (a link out included; `bash` stays
+//     the diagnostics set); writable, its artifact-dir write is allowed as before.
 // W7  Stopping (`stop.handoff-only`) still wins first. NEW for read-only types (today `write.read-only` fires before
 //     any path is looked at): the path is resolved before the write rule, so a resolution failure gets its own,
 //     more specific rule (`path.unresolved` for a symlink loop, `path.malformed`, `path.none`, `call.malformed`).
@@ -176,9 +177,18 @@ describe('W8 MultiEdit is not Edit (G515)', () => {
     assert.deepEqual(verdict(multi, E(join(A, 'notes.md'))), { v: 'allow' }));
 });
 
-describe('W6 ESA types unchanged', () => {
-  it('a read-only (forced) pi type\'s write in its artifact dir → write.read-only', () =>
-    assert.equal(ruleOf(verdict(implementer, call('write', { path: join(A, 'x.md'), content: 'x' }), { readOnly: true }, yesApprovals())), 'write.read-only'));
+describe('W6 ESA types follow read_only (D-P19(1))', () => {
+  const scout: AgentType = { ...implementer, name: 'scout-local', read_only: true };
+  it('a read-only pi type\'s write in its artifact dir → allow', () =>
+    assert.deepEqual(verdict(scout, call('write', { path: join(A, 'x.md'), content: 'x' })), { v: 'allow' }));
+  it('a read-only pi type\'s edit in its artifact dir → allow', () =>
+    assert.deepEqual(verdict(scout, call('edit', { path: join(A, 'notes.md'), edits: [] })), { v: 'allow' }));
+  it('a read-only pi type\'s write in the worktree → write.read-only, whatever the approvals', () =>
+    assert.equal(ruleOf(verdict(scout, call('write', { path: join(t.worktree, 'x.md'), content: 'x' }), {}, yesApprovals())), 'write.read-only'));
+  it('a read-only pi type\'s write through a link out of the dir → write.read-only', () =>
+    assert.equal(ruleOf(verdict(scout, call('write', { path: join(A, 'leak.md'), content: 'x' }))), 'write.read-only'));
+  it('a read-only pi type\'s bash outside the diagnostics set → bash.read-only-diagnostics', () =>
+    assert.equal(ruleOf(verdict(scout, call('bash', { command: 'npm test' }))), 'bash.read-only-diagnostics'));
   it('a writable pi type\'s write in its artifact dir → allow (as before)', () =>
     assert.deepEqual(verdict(implementer, call('write', { path: join(A, 'x.md'), content: 'x' })), { v: 'allow' }));
   it('a writable pi type\'s write through a link out of the dir is not an artifact-dir write', () =>

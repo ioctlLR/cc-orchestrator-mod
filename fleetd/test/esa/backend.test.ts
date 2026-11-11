@@ -49,7 +49,7 @@
 //      needs-input) until the next `running` snapshot (the answer delivered); 'held' from `held` until
 //      `hold_released`; 'ended' after the ending. ('waiting' is 8b's; not pinned.)
 //   P1 Every onToolCall goes to gate.check({ task, attempt: <attempts row id>, ctx }, { tool, input }, { signal }),
-//      once. ctx: backend 'esa', type = the LaunchSpec's, readOnly false, task.{id, worktree, exchangeDir,
+//      once. ctx: backend 'esa', type = the LaunchSpec's, readOnly its read_only, task.{id, worktree, exchangeDir,
 //      artifactDir} from the LaunchSpec, executableConfig = policy.executable_config, stopping false [§6; X1].
 //   P2 An allow is returned as exactly "allow"; anything else as { deny: true, reason } with the gate's reason.
 //   P3 R12: the call's signal aborting while the gate holds it (a grey-zone ask) withdraws the ask (asks row
@@ -656,6 +656,16 @@ describe('home_binds resolved at launch (7g, G566)', () => {
     const r = rig({ home });
     const l = await launchTests(r, { type: { ...r.h.cfg.agents.get('test-writer')!, home_binds: [{ path: '.cache/uv', writable: true }] } });
     assert.deepEqual(l.delegated.spec.home_binds, [{ path: '.cache/uv', rw: true }]);
+  });
+});
+
+describe('D-P19(1): the policy context follows the type\'s read_only', () => {
+  it('a read-only profile type\'s calls reach the gate read-only', async () => {
+    const r = rig();
+    const { spec } = await testsSpec(r);
+    const l = await launchTests(r, { type: { ...spec.type, read_only: true }, attemptId: spec.attemptId });
+    await r.esa.run(l.job, 'read', { path: FILE });
+    assert.equal(r.gate.checks.at(-1)!.ref.ctx.readOnly, true);
   });
 });
 

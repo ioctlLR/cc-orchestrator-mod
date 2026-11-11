@@ -3,6 +3,7 @@
   "model": "haiku",
   "system_prompt_file": "prompts/haiku.md",
   "tools": [],
+  "read_only": true,
   "mcp": [],
   "skills": [],
   "scope": "global"

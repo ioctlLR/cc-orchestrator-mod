@@ -11,7 +11,7 @@
 //   the list, a malformed step or a cite file missing or outside scripted/ rejects the launch naming the file;
 //   nothing then reaches the gate or the engine (the loop fails the attempt 'harness').
 // - launch resolves with a running handle; the answer is delivered after (the loop registers the handle first). It
-//   is a result-tool call through the gate as a claude backend's is (backend 'claude', readOnly, G11): a handoff's
+//   is a result-tool call through the gate as a claude backend's is (backend 'claude', readOnly the type's read_only): a handoff's
 //   cite files are copied byte for byte into the artifact dir (at their path under scripted/) and cited there whole;
 //   allowed, the engine gets the handoff or verdict with the gate's pinned citations; denied (or the check failing),
 //   attempt-failed 'harness'.
@@ -270,7 +270,7 @@ export class ScriptedBackend implements AgentBackend {
       ctx: {
         backend: 'claude',
         type: spec.type,
-        readOnly: true,
+        readOnly: spec.type.read_only,
         task: {
           id: spec.task.id, worktree: spec.worktree, exchangeDir: spec.exchangeDir, artifactDir: spec.artifactDir,
           namedPaths: spec.namedPaths ?? [],

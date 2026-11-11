@@ -38,7 +38,7 @@ export interface ToolCall {
 export interface CallContext {
   backend: Backend;
   type: AgentType;
-  /** G11: every claude type in v1. */
+  /** D-P19(1): the type's read_only, on either backend. */
   readOnly: boolean;
   task: {
     id: TaskId;
@@ -258,12 +258,16 @@ function writeOne(tool: string, p: string, ctx: CallContext): Outcome {
   return deny('write.outside', `${p} is outside the worktree and the artifact dir`);
 }
 
+/** The file-write tools a read-only type may use in its artifact dir, per backend (never MultiEdit or NotebookEdit). */
+const ARTIFACT_WRITERS: Record<Backend, ReadonlySet<string>> = { claude: new Set(['Write', 'Edit']), esa: new Set(['write', 'edit']) };
+
 /**
- * 3c (G471, G472, G515): a read-only Claude type holding Write or Edit (by name: never MultiEdit or NotebookEdit) may
- * write strictly inside its own task's artifact dir, judged on the resolved path; anything else is write.read-only.
+ * 3c (G471, G472, G515), D-P19(1): a read-only type of either backend holding its file-write tool (Write/Edit, pi's
+ * write/edit) may write strictly inside its own task's artifact dir, judged on the resolved path; anything else is
+ * write.read-only.
  */
 function readOnlyWrite(tool: string, real: string, ctx: CallContext): Outcome {
-  if (ctx.backend !== 'claude' || (tool !== 'Write' && tool !== 'Edit')) return deny('write.read-only', 'a read-only type writes no files');
+  if (!ARTIFACT_WRITERS[ctx.backend].has(tool)) return deny('write.read-only', 'a read-only type writes no files');
   let dir: string;
   try {
     dir = ctx.realpath(ctx.task.artifactDir);   // compared resolved, as `real` is (a symlinked state dir still matches)

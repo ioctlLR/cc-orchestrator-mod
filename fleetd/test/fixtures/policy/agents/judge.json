@@ -3,6 +3,7 @@
   "model": "opus",
   "system_prompt_file": "prompts/judge.md",
   "tools": ["Read", "Grep", "Glob"],
+  "read_only": true,
   "mcp": [],
   "skills": [],
   "git": true,

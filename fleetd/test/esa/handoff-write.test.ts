@@ -14,6 +14,8 @@
 //      attempt, with no ask; nothing else under the ESA state dir is: the job's job.json, handoff-final.md and session
 //      files, a handoff.md anywhere else under the state dir, and another job's handoff file (another live attempt's,
 //      also when named through `..`) stay denied.
+//   W2 D-P19(1): a read-only type writes its own handoff.md too (it is ESA's job file, not the worktree); its other
+//      writes outside its artifact dir stay denied.
 //
 // Left open: reads under the ESA state dir (still the read rule's: denied); a link planted at handoff.md. The job dir
 // is bound writable into the job's sandbox (ESA job.ts:1010, R8), so the worker's bash can plant one: the gate
@@ -59,5 +61,19 @@ describe('the job\'s own handoff file (W1)', () => {
     // The other attempt's job may write its own file, not this one's.
     assert.equal(await r.esa.run(other.job, 'write', { path: path.join(esaJobDir(r.p.esaState, other.job), 'handoff.md'), content: 'x' }), 'allow');
     assert.ok(denied(await r.esa.run(other.job, 'write', { path: own, content: 'x' })), 'another job\'s handoff file');
+  });
+});
+
+describe('a read-only type\'s own handoff file (W2, D-P19(1))', () => {
+  it('allowed, as for a writable type; a worktree write is still denied write.read-only', async () => {
+    const r = rig();
+    const writer = await launchTests(r);
+    const l = await launchTests(r, { type: { ...writer.spec.type, read_only: true } });
+    const own = path.join(esaJobDir(r.p.esaState, l.job), 'handoff.md');
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    assert.equal(await r.esa.run(l.job, 'write', { path: own, content: '# Handoff\n' }), 'allow');
+    const v = await r.esa.run(l.job, 'write', { path: path.join(l.spec.worktree, 'x.md'), content: 'x' });
+    assert.ok(denied(v), 'a worktree write');
+    assert.match(String((v as { reason?: unknown }).reason), /read-only/);
   });
 });

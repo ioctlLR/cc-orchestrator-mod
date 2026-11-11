@@ -3,6 +3,7 @@
   "model": "fable",
   "system_prompt_file": "prompts/fable.md",
   "tools": ["Read", "Grep", "Glob", "Write"],
+  "read_only": true,
   "mcp": [],
   "skills": [],
   "git": true,

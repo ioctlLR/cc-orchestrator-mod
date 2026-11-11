@@ -155,14 +155,14 @@ export interface CtxOptions {
   realpath?: (p: string) => string;
 }
 
-/** G11 defaults: claude types read-only, esa types writable; diagnostics only if declared. */
+/** D-P19(1): readOnly is the type's read_only unless given; diagnostics only if declared. */
 export function makeCtx(type: AgentType, o: CtxOptions = {}): CallContext {
   const t = policyTree();
   const backend = o.backend ?? backendOf(type);
   const ctx = {
     backend,
     type,
-    readOnly: o.readOnly ?? backend === 'claude',
+    readOnly: o.readOnly ?? type.read_only,
     task: {
       id: o.taskId ?? 7,
       worktree: t.worktree,

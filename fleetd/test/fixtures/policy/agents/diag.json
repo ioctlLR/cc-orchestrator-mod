@@ -3,6 +3,7 @@
   "model": "sonnet",
   "system_prompt_file": "prompts/diag.md",
   "tools": ["Read", "Grep", "Glob", "Bash"],
+  "read_only": true,
   "diagnostics": true,
   "mcp": [],
   "skills": [],
