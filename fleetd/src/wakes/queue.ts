@@ -5,7 +5,8 @@
 // new attachment gets it). Fast-forward requests ride beside the wakes, not as wakes (G88).
 // 4b: only chats with notices on are routes, except that a pipeline a chat created digests under its own key
 // (account, project, creator) and goes to that chat first while it is live (N1–N4 in the test header). A poll that
-// turns a chat's notices on skips what had no route till then (N5, 2026-11-11: /fleet on replayed hundreds of old notices).
+// turns a chat's notices on skips what had no route till then (N5, 2026-11-11: /fleet on replayed hundreds of old notices);
+// so does a new session's attach with notices on (N6).
 
 import type { Store } from '../store/store.ts';
 import type { AttachmentRow } from '../store/attachments.ts';
@@ -34,6 +35,8 @@ export type Renderer = (changes: readonly DigestChange[], key: DigestKey) => Ren
 export const APPROVE_NOTE = 'A needs-approval waits for the person in the fleet web app\'s inbox (Approve or Deny there); '
   + 'fleet_answer cannot answer it.';
 
+interface Key { project: ProjectKey | null; creator: string | null; held?: WakeRow[]; changes?: DigestChange[] }
+
 const toDigest = (w: WakeRow): DigestWake => ({ id: w.id, kind: 'digest', text: w.text, roots: w.roots });
 
 export class WakeQueue {
@@ -56,26 +59,13 @@ export class WakeQueue {
 
       const live = this.repo.liveAttachments(account);
       // Keyed by (project, creator) (4b): a creating chat's pipelines have a cursor and a held wake of their own.
-      const keys = new Map<string, { project: ProjectKey | null; creator: string | null; held?: WakeRow[]; changes?: DigestChange[] }>();
-      const entry = (project: ProjectKey | null, creator: string | null) => {
-        const k = keyOf(project, creator);
-        let e = keys.get(k);
-        if (!e) keys.set(k, e = { project, creator });
-        return e;
-      };
-      for (const w of this.repo.unacked(account)) (entry(w.project, w.creator).held ??= []).push(w);
-      for (const c of this.repo.pendingChanges(account)) (entry(c.project, c.creator).changes ??= []).push(c);
+      const keys = this.#keys(account);
 
-      // N5: the routes as they were before this poll turned the chat's notices on.
-      const before = input.fresh ? live.map((c) => (c.id === here ? { ...c, notices: false } : c)) : undefined;
+      if (input.fresh) this.#skipUnrouted(attachment, live, keys);
       const out: DigestWake[] = [];
       for (const { project, creator, held, changes } of keys.values()) {
         if (routeDigest(live, project, creator) !== here) continue;   // routed elsewhere, or waiting for a chat
-        if (before !== undefined && routeDigest(before, project, creator) === undefined) {
-          if (held) this.repo.ack(account, held.map((w) => w.id));
-          if (changes) this.repo.advance(account, project, changes.at(-1)!.event, creator);
-          continue;
-        }
+        if (!held && !changes) continue;   // skipped (N5)
         if (held) { out.push(...held.map(toDigest)); continue; }   // held until acked
         const r = this.render(changes!, { account, project, ...(creator !== null ? { creator } : {}) });
         if (r === 'wait') continue;
@@ -98,6 +88,44 @@ export class WakeQueue {
       if (ff.length > 0) reply.ff_requests = ff;
       return reply;
     });
+  }
+
+  /**
+   * N6: a chat of a NEW session (attach, notices on) skips what no chat was receiving before it attached, as N5 does
+   * for a toggle. Called by attach after the row is written.
+   */
+  skipBacklog(attachment: AttachmentRow): void {
+    this.store.tx(() => this.#skipUnrouted(attachment, this.repo.liveAttachments(attachment.account), this.#keys(attachment.account)));
+  }
+
+  /** The account's digest keys with their held wakes and pending changes. */
+  #keys(account: AccountName): Map<string, Key> {
+    const keys = new Map<string, Key>();
+    const entry = (project: ProjectKey | null, creator: string | null): Key => {
+      const k = keyOf(project, creator);
+      let e = keys.get(k);
+      if (!e) keys.set(k, e = { project, creator });
+      return e;
+    };
+    for (const w of this.repo.unacked(account)) (entry(w.project, w.creator).held ??= []).push(w);
+    for (const c of this.repo.pendingChanges(account)) (entry(c.project, c.creator).changes ??= []).push(c);
+    return keys;
+  }
+
+  /**
+   * N5/N6: each key routed to `attachment` that had no route with its notices off is skipped: held wakes acked, the
+   * cursor moved past its pending changes, and its entry emptied so the caller cuts nothing for it.
+   */
+  #skipUnrouted(attachment: AttachmentRow, live: ReturnType<WakeRepo['liveAttachments']>, keys: Map<string, Key>): void {
+    const { account, id: here } = attachment;
+    const before = live.map((c) => (c.id === here ? { ...c, notices: false } : c));
+    for (const e of keys.values()) {
+      if (routeDigest(live, e.project, e.creator) !== here || routeDigest(before, e.project, e.creator) !== undefined) continue;
+      if (e.held) this.repo.ack(account, e.held.map((w) => w.id));
+      if (e.changes) this.repo.advance(account, e.project, e.changes.at(-1)!.event, e.creator);
+      delete e.held;
+      delete e.changes;
+    }
   }
 
   /** A fast-forward request for a chat in its project (STEP-2-PLAN 6d's merge calls it). */

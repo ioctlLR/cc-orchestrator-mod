@@ -5,6 +5,8 @@
 import { posix } from 'node:path';
 import { z } from 'zod';
 
+import { WakeQueue } from '../../wakes/queue.ts';
+
 import type { ProjectKey } from '../../domain.ts';
 import type { ProjectConfig } from '../../config/types.ts';
 import {
@@ -89,11 +91,15 @@ export function attachCall(deps: BuiltinDeps): BuiltinSpec<AttachBody, AttachRes
       if (account === undefined) throw new CallError('bad_request', 'account: required (nothing resolves it for this peer)');
       const project = projectForCwd(req.cwd, cfg.projects);
       const project_target = project === null ? null : cfg.projects.get(project)?.merge?.target ?? null;
+      const resumed = deps.store.attachments.hasSession(account, req.session_id);
       const attachment = deps.store.attachments.attach({
         session_id: req.session_id, cwd: req.cwd, project, account,
         protocol: req.protocol, peer_uid: ctx.peer.uid, peer_pid: ctx.peer.pid,
         ...(req.notices !== undefined ? { notices: req.notices } : {}),
       });
+      // N6 (2026-11-11): a new session with notices on skips the backlog no chat was receiving; a re-attach (fleetd
+      // restart, /clear's same session) keeps it, so nothing of its own pipelines is lost.
+      if (!resumed && req.notices !== false) new WakeQueue(deps.store).skipBacklog(deps.store.attachments.get(attachment)!);
       return { attachment, project, project_target, protocol: PROTOCOL, poll_interval_ms: cfg.policy.poll_interval_ms };
     },
   };

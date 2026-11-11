@@ -272,7 +272,10 @@ describe('fast-forward requests', () => {
 //  N5. (2026-11-11) A poll with `fresh` (poll_wakes: the poll that turns the chat's notices on) skips each key routed
 //      to it that had no route before the toggle: its held wakes are acked and its cursor moves past its pending
 //      changes, and none is delivered. A key routed somewhere before (its creator, another chat with notices) is
-//      delivered as usual. Without `fresh` (setNotices directly, or notices on at attach) N1 holds: nothing is lost.
+//      delivered as usual. Without `fresh` (setNotices directly) N1 holds: nothing is lost.
+//  N6. (2026-11-11) skipBacklog(attachment) applies N5's skip once, outside a poll: attach calls it for a NEW session
+//      (no earlier attachment row of that session id for the account) whose notices are on. A re-attach of the same
+//      session (fleetd restart, 410) skips nothing. Pinned in test/socket/wakes.test.ts 'N6'.
 describe('4b: who gets digests', () => {
   it('N5: the poll that turns notices on skips what no chat was receiving; later changes arrive', () => {
     const old = running('owner', P);

@@ -296,6 +296,11 @@ describe('fleet project merge-json', { timeout: 180_000 }, () => {
     assertExit(await mj('set', 'target'), 2);
     assertExit(await run(c, ['local/nobody/none', 'get', ...sock(c)], { sub: 'merge-json' }), 1);
     assertExit(await mj('get', '__proto__'), 1);
+    fs.rmSync(file);
+    const none = await mj('set', 'target', 'main');
+    assertExit(none, 1);
+    assert.match(none.stderr, /has no merge\.json/);
+    assert.equal(fs.existsSync(file), false, 'set made a merge.json');
     fs.writeFileSync(file, '{');
     const corrupt = await mj('get');
     assertExit(corrupt, 1);

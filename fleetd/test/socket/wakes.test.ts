@@ -172,6 +172,24 @@ describe('notices on attach and poll_wakes (4b)', () => {
   });
 });
 
+describe('N6: a new session attaching with notices on skips the unrouted backlog (2026-11-11)', () => {
+  it('a new session gets no backlog; a re-attach of the same session keeps it; later changes arrive', async () => {
+    const h = await startTestServer();
+    const cwd = join(h.root, 'work', 'scratch');
+    const root = seedPipeline(h.store, { account: 'owner', project: P });
+    const task = seedTask(h.store, root, { node: 'implement', state: 'running' });
+    h.store.tasks.setState(task, 'done');
+    const fresh = await h.attach({ cwd, session_id: 'sess-new' });
+    assert.deepEqual((await poll(h, fresh)).json.data.wakes, [], 'skipped at attach');
+
+    const later = seedTask(h.store, root, { node: 'review', state: 'running' });
+    h.store.tasks.setState(later, 'done');
+    h.store.attachments.detach(fresh);
+    const again = await h.attach({ cwd, session_id: 'sess-new' });   // a re-attach: nothing skipped
+    assert.deepEqual((await poll(h, again)).json.data.wakes.map((w: { roots: number[] }) => w.roots), [[root]]);
+  });
+});
+
 describe('poll_wakes with a wake renderer (3j)', () => {
   it('the handler renders with deps.wakeRenderer: its key, and \'wait\' cuts no wake', async () => {
     const { h, chat, task } = await setup();

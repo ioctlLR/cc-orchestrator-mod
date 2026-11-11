@@ -63,6 +63,11 @@ export class AttachmentRepo {
     return id;
   }
 
+  /** Whether the account has any attachment row, live or not, of this session id (a re-attach, not a new session). */
+  hasSession(account: AccountName, session_id: string): boolean {
+    return row(this.store.db, 'SELECT 1 AS x FROM attachments WHERE account = ? AND session_id = ? LIMIT 1', account, session_id) !== undefined;
+  }
+
   /** 4b: the chat's notice state as it reports it; throws on an unknown attachment. */
   setNotices(id: string, on: boolean): void {
     const r = this.store.db.prepare('UPDATE attachments SET notices = ? WHERE id = ?').run(toBool(on), id);
