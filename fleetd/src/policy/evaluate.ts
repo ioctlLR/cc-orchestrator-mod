@@ -246,6 +246,8 @@ function writeOne(tool: string, p: string, ctx: CallContext): Outcome {
   if (typeof real !== 'string') return real;
   const invariant = invariantDeny(real, ctx);
   if (invariant) return invariant;
+  const out = outArtifactDeny(real, ctx);
+  if (out) return out;
   if (ctx.readOnly) return readOnlyWrite(tool, real, ctx);
   const { worktree, exchangeDir, artifactDir } = ctx.task;
   if (inside(real, exchangeDir)) return deny('write.exchange-dir', `${p} is in the exchange dir, which is read-only`);
@@ -269,12 +271,27 @@ function readOnlyWrite(tool: string, real: string, ctx: CallContext): Outcome {
     return deny('write.read-only', 'a read-only type writes no files');
   }
   if (!real.startsWith(dir + '/')) return deny('write.read-only', 'a read-only type writes no files');
-  const out = (ctx.task.outArtifacts ?? []).find((o) => !o.endsWith('[]') && real === join(dir, `${o}.json`));
-  if (out !== undefined) {
-    return deny('gate.out-artifact', `${out} is not a list output: it travels as your handoff's citations, so write no ${out}.json; `
-      + `write a file such as ${out}.md and cite it`);
-  }
   return [];
+}
+
+/**
+ * 3c, D-P19(5): a non-list output travels as the handoff's citations, so its `<o>.json` in the task's artifact dir is
+ * refused at the write, for every type and backend (the gate's handoff check is the backstop for a file put there
+ * another way, e.g. by bash).
+ */
+function outArtifactDeny(real: string, ctx: CallContext): Deny | undefined {
+  const outs = (ctx.task.outArtifacts ?? []).filter((o) => !o.endsWith('[]'));
+  if (outs.length === 0) return undefined;
+  let dir: string;
+  try {
+    dir = ctx.realpath(ctx.task.artifactDir);   // compared resolved, as `real` is (a symlinked state dir still matches)
+  } catch {
+    return undefined;
+  }
+  const out = outs.find((o) => real === join(dir, `${o}.json`));
+  if (out === undefined) return undefined;
+  return deny('gate.out-artifact', `${out} is not a list output: it travels as your handoff's citations, so write no ${out}.json; `
+    + `write a file such as ${out}.md and cite it`);
 }
 
 /** P7: fleetd's invariants (§4 Commits and snapshots), for every type and every card. */

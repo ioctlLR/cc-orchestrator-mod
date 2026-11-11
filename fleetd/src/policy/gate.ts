@@ -415,7 +415,7 @@ export class PolicyGate {
         if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue;
         return `${name}.json in your artifact dir cannot be checked`;
       }
-      // A Claude type is refused this write at the call (evaluate.ts readOnlyWrite); this catches a file planted another way.
+      // A file tool's write is refused at the call (evaluate.ts outArtifactDeny); this catches a file planted another way.
       return `remove ${name}.json from your artifact dir; non-list outputs such as ${name} travel as handoff citations`;
     }
     const round = revisionCards(this.#deps.store, task.root);

@@ -220,4 +220,13 @@ describe('G527 at write time: no <o>.json for a non-list output', () => {
     assert.equal(rule(W(join(A, 'fact-sheet.md')), ['fact-sheet']), undefined));
   it('control: fact-sheet.json under a subdir → allow (not the output\'s file)', () =>
     assert.equal(rule(W(join(A, 'sub', 'fact-sheet.json')), ['fact-sheet']), undefined));
+  // D-P19(5), owner 2026-11-11: the same refusal at the call for every backend, a writable type's included.
+  const esaRule = (c: ReturnType<typeof call>, outs: string[]) => {
+    const ctx = makeCtx(implementer);
+    return ruleOf(assertLabelled(evaluate(c, { ...ctx, task: { ...ctx.task, outArtifacts: outs } }, yesApprovals())));
+  };
+  it('a writable pi type: write fact-sheet.json on a fact-sheet task → gate.out-artifact', () =>
+    assert.equal(esaRule(call('write', { path: join(A, 'fact-sheet.json'), content: 'x' }), ['fact-sheet']), 'gate.out-artifact'));
+  it('a writable pi type: control, fact-sheet.md → allow', () =>
+    assert.equal(esaRule(call('write', { path: join(A, 'fact-sheet.md'), content: 'x' }), ['fact-sheet']), undefined));
 });
