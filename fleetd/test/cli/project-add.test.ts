@@ -296,6 +296,10 @@ describe('fleet project merge-json', { timeout: 180_000 }, () => {
     assertExit(await mj('set', 'target'), 2);
     assertExit(await run(c, ['local/nobody/none', 'get', ...sock(c)], { sub: 'merge-json' }), 1);
     assertExit(await mj('get', '__proto__'), 1);
+    fs.writeFileSync(file, '{');
+    const corrupt = await mj('get');
+    assertExit(corrupt, 1);
+    assert.match(corrupt.stderr, /not valid JSON/);
   });
 });
 

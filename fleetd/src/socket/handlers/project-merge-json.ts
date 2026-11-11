@@ -50,7 +50,7 @@ export function projectMergeJson(req: ProjectMergeJsonReq, deps: ProjectMergeJso
     doc = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      if (req.op === 'get' || !(error instanceof SyntaxError)) throw error;
+      if (!(error instanceof SyntaxError)) throw error;
       throw new CallError('bad_request', `${file} is not valid JSON (${error.message}); fix it by hand`);
     }
   }
