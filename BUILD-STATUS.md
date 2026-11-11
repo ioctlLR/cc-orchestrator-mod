@@ -110,6 +110,7 @@ STEP-2-PLAN.md §3 0f has the detail. Building uses the stopgaps the plan names.
 | R18 | Export the forwarder, the mount ordering and masks, and a session-file handoff for a job that has ended | fleetd copies the forwarder and imports `dist/handoff.js` by file URL |
 | R19 | `ask_parent` takes fleetd's citation groups (or a caller-supplied schema), and its 500-character cap is stated | fleetd maps the flat citations into one group |
 | R20 | `LeaseKeeper.renewOnce` emits `wanted` only when `wanted_by` is non-empty (confirmed, src/lease.ts:216), so a want that goes away is never cleared; emit `wanted` with `[]` when the list empties | at most one needless yield per departed waiter (cleared on `released`); 8b may refresh wants from `/status` leases |
+| R22 | A per-job turn limit (`delegate({ max_turns })`), so an agent type's `max_turns` applies to local types too (D-P19(4), 2026-11-11) | not enforced on local types; fleetd logs a warning at each launch of a profile type that sets it |
 | R21 | Security: ESA's `home_binds` (and ro/rw bind) checks are lexical only (src/config.ts:280-288, src/sandbox.ts:171): a symlinked bind source can point outside HOME (a fleetd probe got rw access to the host root this way). Realpath each source, check it, and bind the resolved path | fleetd's own bwrap lines (3b) realpath their binds; for local workers, only owner-written agent types name home binds |
 
 ### Your queue (from BUILD-PLAN.md, not on the build path until you act)

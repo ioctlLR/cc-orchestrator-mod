@@ -179,7 +179,7 @@ export const POLICY: PolicyConfig = {
   wait_classes: { urgent: { max_wait_ms: 5 * MIN }, patient: { max_wait_ms: 30 * MIN } },
   parcel_caps: { total_bytes: 1e8, file_bytes: 5e7, items: 100 }, token_expiry_warn_days: 30,
   min_release_age_days: 7, executable_config: [],
-  anthropic_levers: { slow: 0.8, steer: 0.9, cap: 1.0 }, anthropic_max_turns: 100, stop_turn_grace_ms: 30_000, handoff_deadline_ms: 120_000,
+  anthropic_levers: { slow: 0.8, steer: 0.9, cap: 1.0 }, stop_turn_grace_ms: 30_000, handoff_deadline_ms: 120_000,
 };
 
 export function view(id: string, o: Partial<ModelView> = {}): ModelView {

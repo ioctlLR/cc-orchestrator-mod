@@ -76,8 +76,8 @@ export interface BuildLineInput {
   egress: Pick<EgressProxy, 'open'>;
   /** The session's seq (1 for the attempt's first session). */
   session: number;
-  /** `--max-turns`: the type's max_turns, else policy.anthropic_max_turns (G441). */
-  maxTurns: number;
+  /** `--max-turns`: the type's max_turns; absent, no turn limit (D-P19(4), owner 2026-11-11: no default). */
+  maxTurns?: number;
   /** The sandbox's $HOME (an empty tmpfs inside); default the realpath of os.homedir(). */
   home?: string;
   /** Tests only (G443): `--debug-file <path>`; never set in production. */
@@ -163,7 +163,7 @@ function writePrompt(file: string, prompt: string): void {
 /** §11a's `claude -p` command; `pluginDir` only on an attempt's line (G449: none on a Haiku call). `settings`
  *  follows `attribution` and `totalTokensReminder` in the `--settings` object. */
 function lineCommand(o: {
-  claudeBin: string; model: string; promptFile: string; tools: string; maxTurns: number; pluginDir?: string;
+  claudeBin: string; model: string; promptFile: string; tools: string; maxTurns?: number | undefined; pluginDir?: string;
   settings?: Record<string, unknown>; effort?: string | undefined; debugFile?: string | undefined;
 }): string[] {
   return [
@@ -173,7 +173,7 @@ function lineCommand(o: {
     '--system-prompt-file', o.promptFile,
     '--tools', o.tools,
     '--permission-mode', 'dontAsk',
-    '--max-turns', String(o.maxTurns),
+    ...(o.maxTurns !== undefined ? ['--max-turns', String(o.maxTurns)] : []),
     ...(o.pluginDir !== undefined ? ['--plugin-dir', o.pluginDir] : []),
     '--strict-mcp-config',
     '--settings', JSON.stringify({ attribution: false, totalTokensReminder: 'off', ...(o.settings ?? {}) }),
@@ -245,7 +245,7 @@ export async function buildLine(i: BuildLineInput): Promise<ClaudeLine> {
   if (typeof i.token !== 'string' || i.token === '') throw new LineError('input', 'no token');
   if (typeof type.model !== 'string' || type.model === '') throw new LineError('input', `agent type ${type.name} names no model`);
   if (!isPosInt(i.session)) throw new LineError('input', 'the session seq is not a positive integer');
-  if (!isPosInt(i.maxTurns)) throw new LineError('input', 'max turns is not a positive integer');
+  if (i.maxTurns !== undefined && !isPosInt(i.maxTurns)) throw new LineError('input', 'max turns is not a positive integer');
   if (!isPosInt(spec.attemptN) || !Number.isInteger(spec.attemptId)) throw new LineError('input', 'the attempt is not a positive integer');
   if (!Array.isArray(i.tools) || i.tools.some((t) => typeof t !== 'string' || t === '' || t.includes(','))) {
     throw new LineError('input', 'a tool name is empty or holds a comma');

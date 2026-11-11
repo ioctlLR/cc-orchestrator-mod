@@ -12,6 +12,7 @@ import path from 'node:path';
 import type { DelegateSpec, HomeBind, LeaseHandle, PolicyHook } from 'external-subagents/core';
 import type { AgentType, EsaProfile } from '../config/types.ts';
 import type { Fn, TaskId } from '../domain.ts';
+import { log } from '../util/log.ts';
 import { resultTools } from './result-tools.ts';
 
 /** The part of §2.1's LaunchSpec this needs (LaunchSpec, with task: TaskRow, satisfies it structurally). */
@@ -97,6 +98,8 @@ export function buildDelegate(i: DelegateInput): DelegateSpec {
   }
   if (home_binds) d.home_binds = home_binds;
   if (t.max_questions !== undefined) d.max_questions = t.max_questions;
+  // shortcut: ESA has no per-job turn limit (BUILD-STATUS "Asks for ESA"), so a profile type's max_turns is not enforced; pass it once ESA takes one.
+  if (t.max_turns !== undefined) log('warn', `esa: agent type ${t.name}'s max_turns (${t.max_turns}) is not enforced: ESA has no turn limit yet`, { task: spec.task.id });
   if (spec.handoff !== undefined) d.handoff = spec.handoff;
   return d;
 }

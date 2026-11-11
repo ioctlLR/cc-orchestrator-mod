@@ -79,7 +79,7 @@ const EXECUTABLE_CONFIG_DEFAULT = [
 ]; // §4 Bootstrap "Executable config"; a trailing / is a directory (G16); husky's files are `.husky/`
 // Item 4's keys (4f; G438, G441, G444), pinned in anthropic-keys.test.ts; the basic fixture omits them.
 function ITEM4_POLICY_DEFAULTS() {
-  return { anthropic_levers: { slow: 0.8, steer: 0.9, cap: 1.0 }, anthropic_max_turns: 100, stop_turn_grace_ms: 30_000, handoff_deadline_ms: 120_000 };
+  return { anthropic_levers: { slow: 0.8, steer: 0.9, cap: 1.0 }, stop_turn_grace_ms: 30_000, handoff_deadline_ms: 120_000 };
 }
 const POLICY_DEFAULTS: PolicyConfig = {
   attachment_expiry_polls: 3,

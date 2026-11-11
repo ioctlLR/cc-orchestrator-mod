@@ -3,11 +3,11 @@
 // policy.json gains, each optional with its default (schemas.ts prefault, as the other policy keys):
 //   anthropic_levers { slow: 0.8, steer: 0.9, cap: 1.0 }   G438; each key defaults on its own; each a positive
 //                                                           number; strict; proposed: slow <= steer <= cap
-//   anthropic_max_turns: 100                                G441; a positive integer
+//   anthropic_max_turns: retired (D-P19(4), owner 2026-11-11: no default turn limit): a deployed file may hold it,
+//                                                           read as nothing, any value
 //   stop_turn_grace_ms: 30000                               G444; a positive integer
 //   handoff_deadline_ms: 120000                             G444; a positive integer
-// agents/<type>.json gains max_turns?: a positive integer, no default in the schema (absent stays absent; the
-//   launch falls back to policy.anthropic_max_turns, G441).
+// agents/<type>.json gains max_turns?: a positive integer, no default anywhere (absent: no --max-turns, D-P19(4)).
 // The committed fixtures still load unchanged, with the defaults in place. config.example/accounts/owner.json
 // exists (G455): the basic fixture's account, unix_user the owner's login.
 // types.ts gains the same fields (schemas.ts's Drift checks keep the two equal).
@@ -44,7 +44,7 @@ describe('policy.json: item 4 keys (G438, G441, G444)', () => {
   it('the basic fixture (none of the keys) parses with every default', () => {
     const p = accepts(PolicySchema, fixture('policy.json'));
     assert.deepEqual(p.anthropic_levers, LEVERS);
-    assert.equal(p.anthropic_max_turns, 100);
+    assert.equal(p.anthropic_max_turns, undefined, 'no default (D-P19(4))');
     assert.equal(p.stop_turn_grace_ms, 30_000);
     assert.equal(p.handoff_deadline_ms, 120_000);
   });
@@ -52,7 +52,7 @@ describe('policy.json: item 4 keys (G438, G441, G444)', () => {
   it('an empty policy.json gets the same defaults', () => {
     const p = accepts(PolicySchema, {});
     assert.deepEqual(p.anthropic_levers, LEVERS);
-    assert.equal(p.anthropic_max_turns, 100);
+    assert.equal(p.anthropic_max_turns, undefined, 'no default (D-P19(4))');
     assert.equal(p.stop_turn_grace_ms, 30_000);
     assert.equal(p.handoff_deadline_ms, 120_000);
   });
@@ -61,10 +61,9 @@ describe('policy.json: item 4 keys (G438, G441, G444)', () => {
     const p = accepts(PolicySchema, {
       ...fixture('policy.json'),
       anthropic_levers: { slow: 0.6, steer: 0.75, cap: 0.95 },
-      anthropic_max_turns: 40, stop_turn_grace_ms: 10_000, handoff_deadline_ms: 60_000,
+      stop_turn_grace_ms: 10_000, handoff_deadline_ms: 60_000,
     });
     assert.deepEqual(p.anthropic_levers, { slow: 0.6, steer: 0.75, cap: 0.95 });
-    assert.equal(p.anthropic_max_turns, 40);
     assert.equal(p.stop_turn_grace_ms, 10_000);
     assert.equal(p.handoff_deadline_ms, 60_000);
   });
@@ -92,7 +91,7 @@ describe('policy.json: item 4 keys (G438, G441, G444)', () => {
     accepts(PolicySchema, { anthropic_levers: { slow: 0.9, steer: 0.9, cap: 0.9 } });
   });
 
-  for (const key of ['anthropic_max_turns', 'stop_turn_grace_ms', 'handoff_deadline_ms']) {
+  for (const key of ['stop_turn_grace_ms', 'handoff_deadline_ms']) {
     it(`${key} must be a positive integer`, () => {
       for (const bad of [0, -1, 1.5, '100', null]) rejects(PolicySchema, { [key]: bad }, `${key}: ${JSON.stringify(bad)}`);
       assert.equal(accepts(PolicySchema, { [key]: 1 })[key], 1);
@@ -100,9 +99,13 @@ describe('policy.json: item 4 keys (G438, G441, G444)', () => {
   }
 
   it('parseFile names the offending key', () => {
-    const r = parseFile('policy', JSON.stringify({ anthropic_max_turns: 0 }));
+    const r = parseFile('policy', JSON.stringify({ stop_turn_grace_ms: 0 }));
     assert.equal(r.ok, false);
-    assert.match((r as { message: string }).message, /anthropic_max_turns/);
+    assert.match((r as { message: string }).message, /stop_turn_grace_ms/);
+  });
+
+  it('a retired anthropic_max_turns, any value, is read as nothing (D-P19(4))', () => {
+    for (const v of [100, 0, 'x']) assert.equal(accepts(PolicySchema, { anthropic_max_turns: v }).anthropic_max_turns, undefined);
   });
 });
 
@@ -133,7 +136,7 @@ describe('the fixtures still load, with the new defaults (loadConfig)', () => {
     assert.deepEqual(cfg.errors, []);
     const p = cfg.policy as Json;
     assert.deepEqual(p.anthropic_levers, LEVERS);
-    assert.equal(p.anthropic_max_turns, 100);
+    assert.equal(p.anthropic_max_turns, undefined, 'no default (D-P19(4))');
     assert.equal(p.stop_turn_grace_ms, 30_000);
     assert.equal(p.handoff_deadline_ms, 120_000);
     assert.equal((cfg.agents.get('judge') as Json).max_turns, undefined);
@@ -142,12 +145,11 @@ describe('the fixtures still load, with the new defaults (loadConfig)', () => {
   it("an agent type's max_turns and the policy keys come through the loader", () => {
     const dir = copyBasic(tmpDir('fleetd-4f-config-'), {
       agents: { judge: { ...fixture('agents/judge.json'), max_turns: 12 } },
-      policy: { ...fixture('policy.json'), anthropic_max_turns: 50, anthropic_levers: { slow: 0.5 } },
+      policy: { ...fixture('policy.json'), anthropic_levers: { slow: 0.5 } },
     });
     const cfg = loadConfig(dir, loadDeps());
     assert.deepEqual(cfg.errors, []);
     assert.equal((cfg.agents.get('judge') as Json).max_turns, 12);
-    assert.equal((cfg.policy as Json).anthropic_max_turns, 50);
     assert.deepEqual((cfg.policy as Json).anthropic_levers, { slow: 0.5, steer: 0.9, cap: 1.0 });
   });
 });

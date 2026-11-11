@@ -187,14 +187,13 @@ export class ClaudeBackend implements AgentBackend {
     }
     const performer: Performer = spec.task.fn === 'check' ? 'check' : 'produce';
     const tools = toolsFor(type, performer);
-    const maxTurns = type.max_turns ?? cfg.policy.anthropic_max_turns;
     const seq = this.#nextSeq(spec.attemptId);
 
     let line: ClaudeLine;
     try {
       line = await buildLine({
         spec, tools, prompt, token, paths: this.#d.paths, claudeBin: this.#d.claudeBin, modDir: this.#d.modDir,
-        egress: this.#d.egress, session: seq, maxTurns, home: this.#home,
+        egress: this.#d.egress, session: seq, ...(type.max_turns !== undefined ? { maxTurns: type.max_turns } : {}), home: this.#home,
         ...(this.#d.debugFiles === true
           ? { debugFile: path.join(sessionPaths(this.#d.paths, spec.task.id, spec.attemptN, seq).configDir, 'debug.log') } : {}),
       });

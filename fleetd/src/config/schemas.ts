@@ -96,7 +96,7 @@ export const AgentTypeSchema = z.strictObject({
 	git: z.literal(true).optional(),
 	active_ms: posInt.optional(),
 	max_questions: posInt.optional(),
-	max_turns: posInt.optional(),   // G441
+	max_turns: posInt.optional(),   // G441; no default (D-P19(4)); ESA has no turn limit yet, so a profile type's is not enforced
 	scope: z.enum(['project', 'global']),
 	local_equivalent: z.union([nonEmpty, z.array(nonEmpty).min(1)]).optional(),   // a list: G25
 	grey: z.array(nonEmpty).optional(),
@@ -120,8 +120,8 @@ const EXECUTABLE_CONFIG_DEFAULT = [
 	'uv.toml', 'pnpm-workspace.yaml', '.esa/config.json', '.github/workflows/', '.husky/',
 ];
 
-/** 4b: keys a deployed policy.json may still hold, read as nothing (asks raise their issue at once since 4b). */
-const RETIRED_POLICY_KEYS = ['ask_issue_after_ms'];
+/** Keys a deployed policy.json may still hold, read as nothing (4b: asks raise their issue at once; D-P19(4)). */
+const RETIRED_POLICY_KEYS = ['ask_issue_after_ms', 'anthropic_max_turns'];   // the latter: D-P19(4), no default turn limit
 const dropRetired = (v: unknown): unknown => {
 	if (v === null || typeof v !== 'object' || Array.isArray(v)) return v;
 	const o: Record<string, unknown> = { ...(v as Record<string, unknown>) };
@@ -174,7 +174,6 @@ export const PolicySchema = z.preprocess(dropRetired, z.strictObject({
 		cap: posNum.prefault(1.0),
 	}).refine((l) => l.slow <= l.steer && l.steer <= l.cap, { message: 'the levers must be ordered: slow <= steer <= cap' })
 		.prefault({}),
-	anthropic_max_turns: posInt.prefault(100),   // G441
 	stop_turn_grace_ms: posInt.prefault(30_000),   // G444
 	handoff_deadline_ms: posInt.prefault(120_000),   // G444
 }));
