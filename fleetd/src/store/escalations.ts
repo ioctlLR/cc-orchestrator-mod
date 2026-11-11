@@ -48,6 +48,13 @@ export class EscalationRepo {
     return r ? toEscalation(r) : undefined;
   }
 
+  /** How many escalations, in any state, were opened on tasks of this pipeline at this node. */
+  countAt(root: TaskId, node: string): number {
+    const r = row(this.store.db,
+      'SELECT COUNT(*) AS n FROM escalations e JOIN tasks t ON t.id = e.task WHERE t.root = ? AND t.node = ?', root, node);
+    return Number(r?.n ?? 0);
+  }
+
   /** Open escalations, all or of one task, by id. */
   open(task?: TaskId): EscalationRow[] {
     const sql = task !== undefined

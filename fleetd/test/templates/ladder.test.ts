@@ -46,7 +46,7 @@ import {
   SAM_PROJECT, answer, assertAttemptEnded, assertEffectsAfterCommit, attemptStates, handoff, hold, instances, latest, nodeNames, one, req,
   row, run, setup, step, tick, verdict, type H,
 } from './harness-4d.ts';
-import { entryRung, nextRung, userRungAccount } from '../../src/templates/ladder.ts';
+import { MAX_ESCALATIONS_PER_NODE, entryRung, nextRung, userRungAccount } from '../../src/templates/ladder.ts';
 import type { AccountName, TaskId } from '../../src/domain.ts';
 import type { TaskRow } from '../../src/store/tasks.ts';
 
@@ -140,6 +140,26 @@ describe('ladder for escalations (§4 Escalation, G19)', () => {
     assert.deepEqual(attemptStates(h.store, a.id).map((x) => x.n), [1, 2]);
     await h.engine.handle(handoff(a.id, 'done'));
     assert.deepEqual(nodeNames(h.store, root), ['a', '@escalation', 'b'], 'the rung node never walks; a does');
+  });
+
+  it('a node that escalated MAX_ESCALATIONS_PER_NODE times lands its next escalation on the user (owner, 2026-11-10)', async () => {
+    const { root, a } = await escalatedA();
+    for (let i = 1; i < MAX_ESCALATIONS_PER_NODE; i++) {   // each judge accept retries a, which blocks again
+      const j = rung(root);
+      assert.deepEqual(j.performer, { kind: 'judge' }, `escalation ${i} is still a judge's`);
+      await run(h, j.id);
+      await h.engine.handle(verdict(j.id, 'accept'));
+      await run(h, a.id);
+      await h.engine.handle(handoff(a.id, 'blocked', { summary: 'the same wall' }));
+    }
+    const j = rung(root);
+    await run(h, j.id);
+    await h.engine.handle(verdict(j.id, 'accept'));
+    await run(h, a.id);
+    await h.engine.handle(handoff(a.id, 'blocked', { summary: 'the same wall' }));
+    const [e] = h.store.escalations.open(a.id);
+    assert.equal(e?.rung, 'user');
+    assert.deepEqual(rung(root).performer, { kind: 'user' });
   });
 
   it('judge send-back to a template node: the new node supersedes the escalated task (cancelled)', async () => {

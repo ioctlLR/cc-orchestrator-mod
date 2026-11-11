@@ -29,6 +29,7 @@
 //   (offline, as above), then `deploy.command` on the net line in the same worktree with only `deploy.hosts`
 //   reachable and `deploy.env` plus CLOUDFLARE_API_TOKEN set. The token reaches only that run's env.
 
+import { isSetCommand } from '../cli/merge-starter.ts';
 import type { FleetConfig, MergeConfig } from '../config/types.ts';
 import type { Paths } from '../daemon/paths.ts';
 import crypto from 'node:crypto';
@@ -95,8 +96,8 @@ export class Land {
     const w = this.#where(task);
     if (typeof w === 'string') return this.#refuse(task, 'land-config', w);
     const cmd = w.merge.build;
-    if (cmd === undefined || cmd.trim() === '') {
-      return this.#refuse(task, 'land-config', `project ${w.key} has no build command in its merge.json, so there is nothing to build`);
+    if (!isSetCommand(cmd)) {
+      return this.#refuse(task, 'land-config', `project ${w.key} has no build command in its merge.json (or it is still the starter's placeholder), so there is nothing to build`);
     }
     const rec = await this.#d.worktrees.ensureSpec(w.root);
     const head = await headOf(this.#d.paths, w.key, rec.branch);
@@ -169,8 +170,8 @@ export class Land {
 
   async #build(task: TaskRow, w: Where): Promise<ScriptEvent> {
     const cmd = w.merge.build;
-    if (cmd === undefined || cmd.trim() === '') {
-      return this.#refuse(task, 'land-config', `project ${w.key} lands by build, but its merge.json has no build command`);
+    if (!isSetCommand(cmd)) {
+      return this.#refuse(task, 'land-config', `project ${w.key} lands by build, but its merge.json has no build command (or it is still the starter's placeholder)`);
     }
     const rec = await this.#d.worktrees.ensureSpec(w.root);
     const head = await headOf(this.#d.paths, w.key, rec.branch);
@@ -200,7 +201,7 @@ export class Land {
     const head = await headOf(p, w.key, branch);
     if (head === undefined) throw new Error(`land: the spec branch ${branch} is not in the clone of ${w.key}`);
     const cmd = w.merge.build;
-    if (cmd !== undefined && cmd.trim() !== '') {
+    if (isSetCommand(cmd)) {
       const b = await this.#runBuild(task, w, cmd, rec.worktree);
       if (typeof b === 'string') return this.#refuse(task, 'land-config', b);
       if (!b.ok) return { kind: 'script', task: task.id, ok: false, report: b.report };

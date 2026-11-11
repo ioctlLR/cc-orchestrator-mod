@@ -68,6 +68,17 @@ export function isHarness(trigger: unknown): boolean {
   return t !== null && typeof t === 'object' && t.kind === 'attempts' && t.failure === 'harness';
 }
 
+/**
+ * Owner, 2026-11-10: what the fleet cannot fix comes to the user. Once a pipeline's node has escalated this many
+ * times, its next escalation lands on the user (pipeline 45 looped through 128 judge accepts on a red pre-judge).
+ */
+export const MAX_ESCALATIONS_PER_NODE = 3;
+
+/** The rung after the per-node cap: the user once `prior` escalations of the same pipeline node exist. */
+export function cappedRung(rung: Rung, prior: number): Rung {
+  return prior >= MAX_ESCALATIONS_PER_NODE ? 'user' : rung;
+}
+
 /** The rung an escalation entering at `entry` lands on (fleetd's rules applied). */
 export function landingRung(trigger: unknown, entry: Rung = entryRung('escalation')): Rung {
   return entry === 'fleetd' ? fleetdRung(trigger) : entry;

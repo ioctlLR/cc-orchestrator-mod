@@ -40,7 +40,7 @@ import type { Clock } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import { latestDoneDeclaring, parseSpawnItems, resolveInputs } from './artifacts.ts';
 import { CARRY_KEY, planDelta, planRevision } from './delta.ts';
-import { ESCALATION_NODE, QUESTION_NODE, supersedeTask, isRungNode, landingRung, planAnswer, planQuestion, planRungEntry,
+import { ESCALATION_NODE, QUESTION_NODE, cappedRung, supersedeTask, isRungNode, landingRung, planAnswer, planQuestion, planRungEntry,
   planRungEvent } from './ladder.ts';
 import { planCancel, planEntry, type EntryFacts, type NodeCtx, type TemplateNodeCtx } from './plain.ts';
 import { ASYNC_EFFECT_OPS, isEffectOp, NotRoutedYet, rungPerformer, type AppendFields, type EffectOp, type LadderRecord,
@@ -732,7 +732,9 @@ export class TemplateEngine {
   }
 
   /** An escalations row, and the rung node unless it stays at fleetd. */
-  #ladderOpen(task: TaskId, trigger: unknown, rung: Rung): void {
+  #ladderOpen(task: TaskId, trigger: unknown, landing: Rung): void {
+    const t = this.#task(task);
+    const rung = cappedRung(landing, this.#store.escalations.countAt(t.root, t.node));
     const id = this.#store.escalations.create({ task, trigger, rung });
     if (rung !== 'fleetd') this.#rungNode(this.#task(task).root, ESCALATION_NODE, rung, { kind: 'escalation', id });
   }

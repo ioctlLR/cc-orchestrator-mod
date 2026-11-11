@@ -19,6 +19,7 @@
 // - A runner rejection (an infrastructure fault, G172) rejects run().
 // - run() delivers nothing: it returns the event for the caller (8b), as land.ts does.
 
+import { isSetCommand } from '../cli/merge-starter.ts';
 import type { FleetConfig, MergeConfig } from '../config/types.ts';
 import type { Paths } from '../daemon/paths.ts';
 import type { ProjectKey, TaskId } from '../domain.ts';
@@ -69,7 +70,9 @@ export function unitTestOf(store: Store, cfg: FleetConfig, root: TaskId): { key:
   if (project === undefined) return { key, why: `project ${key} (pipeline ${root}) is not configured, so it has no merge.json unit_test` };
   if (project.merge === undefined) return { key, why: `project ${key} has no merge.json, so pipeline ${root} has no unit_test to run` };
   const cmd = project.merge.unit_test;
-  if (typeof cmd !== 'string' || cmd.trim() === '') return { key, why: `project ${key}: its merge.json unit_test is empty, so pipeline ${root} has no unit tests to run` };
+  if (!isSetCommand(cmd)) {
+    return { key, why: `project ${key}: its merge.json unit_test is empty or still the starter's placeholder, so pipeline ${root} has no unit tests to run` };
+  }
   return { key, merge: project.merge, cmd };
 }
 

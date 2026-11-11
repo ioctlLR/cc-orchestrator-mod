@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { draftMerge } from '../../src/cli/merge-starter.ts';
+import { draftMerge, isSetCommand } from '../../src/cli/merge-starter.ts';
 import { MergeSchema } from '../../src/config/schemas.ts';
 
 function checkout(files: Record<string, string>): string {
@@ -58,5 +58,17 @@ describe('draftMerge', () => {
     const m = draft(checkout({ gradlew: '' }));
     assert.equal(m.unit_test, '"$FLEET_GRADLE" --offline testDebugUnitTest');
     assert.deepEqual(m.outputs, ['app/build/outputs/apk/debug/*.apk']);
+  });
+});
+
+describe('isSetCommand', () => {
+  it('the starter placeholder, blank and absent are unset; a real command is set', () => {
+    const m = draft(checkout({ 'README.md': '' }));
+    assert.match(String(m.unit_test), /^echo 'no unit_test yet/);
+    assert.equal(isSetCommand(m.unit_test), false);
+    assert.equal(isSetCommand(m.build), false);
+    assert.equal(isSetCommand(''), false);
+    assert.equal(isSetCommand(undefined), false);
+    assert.equal(isSetCommand('npm run build'), true);
   });
 });

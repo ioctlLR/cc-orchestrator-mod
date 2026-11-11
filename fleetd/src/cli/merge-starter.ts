@@ -37,8 +37,16 @@ function npmScripts(top: string): Record<string, unknown> {
   }
 }
 
+const todoOf = (field: string, mergeName: string): string => `echo 'no ${field} yet: set it in ${mergeName}' >&2; exit 1`;
+const TODO = /^echo 'no \w+ yet: set it in [^']*' >&2; exit 1$/;
+
+/** A merge.json command that is set: not absent, blank or still the starter's placeholder (those ask the engineer). */
+export function isSetCommand(cmd: unknown): cmd is string {
+  return typeof cmd === 'string' && cmd.trim() !== '' && !TODO.test(cmd.trim());
+}
+
 export function draftMerge(i: StarterIn): Record<string, unknown> {
-  const todo = (field: string): string => `echo 'no ${field} yet: set it in ${i.mergeName}' >&2; exit 1`;
+  const todo = (field: string): string => todoOf(field, i.mergeName);
   const has = (f: string): boolean => fs.existsSync(path.join(i.top, f));
   const ecosystems: string[] = [];
   const tests: string[] = [];
