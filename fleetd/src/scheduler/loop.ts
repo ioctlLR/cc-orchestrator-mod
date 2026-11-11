@@ -22,7 +22,7 @@
 // on under a pause, but not under a stop (G383). The
 // stop mode is 'model' only on a model the last router view shows resident, with no lease wait and no swap open
 // (stop() answers at once and cannot wait for a refresh, G411). A judge-performed task runs on whichever backend
-// config's `judge` type has (D-P19(2)); a `judge` type that lists no fleet_verdict leaves it ready with the reason.
+// config's `judge` type has (D-P19(2)); config load refuses a `judge` type that lists no fleet_verdict (config/refs.ts).
 //
 // An Anthropic launch (4k; rules B1–B4 in test/scheduler/loop-anthropic.test.ts): the pipeline's account has a token
 // (ClaudeBackend.hasToken, asked at each tick) → its down reason (G439, and a refused `claude` version, G442) waits
@@ -76,9 +76,6 @@ export const STALL_MAX_MS = 30 * 60_000;
 /** G440: an Anthropic-typed task's state_reason while its account has no token (and no --dev ScriptedBackend). */
 export const noTokenReason = (account: AccountName): string =>
   `no Anthropic token for account ${account}: run \`fleet token set ${account}\``;
-
-/** D-P19(2): a judge-performed task's state_reason when config's type `judge` does not list fleet_verdict. */
-export const JUDGE_NO_VERDICT = 'the agent type judge does not list fleet_verdict in its tools, so it cannot judge';
 
 /** The agent type a task runs as: its own, or config's type `judge` for a judge (G395). */
 const typeNameOf = (p: TaskRow['performer']): string | undefined =>
@@ -451,10 +448,6 @@ export class Scheduler {
       this.#startFailed(t.id, t);
       if (type === undefined) {
         this.#reason(t, `no agent type ${name} in the config`);
-        continue;
-      }
-      if (p?.kind === 'judge' && !type.tools.includes('fleet_verdict')) {   // D-P19(2): on either backend
-        this.#reason(t, JUDGE_NO_VERDICT);
         continue;
       }
       if (type.backend === 'claude') {

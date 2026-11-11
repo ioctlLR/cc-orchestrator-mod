@@ -120,7 +120,7 @@ describe('B1–B3 launch and the session', () => {
     await waitFor(() => ended(l.handle), 'the attempt to end');
     const rep = report(r);
     assert.equal(rep.flags.model, l.spec.type.model);
-    assert.equal(rep.flags.tools, toolsFor(l.spec.type, 'check').join(','), 'judge-tests is a check node');
+    assert.equal(rep.flags.tools, toolsFor(l.spec.type, l.task).join(','), 'judge-tests is a check node');
     assert.equal(rep.flags.maxTurns, undefined, 'no type max_turns: no --max-turns (D-P19(4))');
     const prompt = fs.readFileSync(rep.flags.systemPromptFile as string, 'utf8');
     const typePrompt = fs.readFileSync(path.join(r.p.configDir, l.spec.type.system_prompt_file), 'utf8');
@@ -142,7 +142,7 @@ describe('B1–B3 launch and the session', () => {
     const rep = report(r);
     assert.equal(rep.flags.maxTurns, 7);
     assert.equal(rep.flags.model, 'opus');
-    assert.equal(rep.flags.tools, toolsFor(type, 'produce').join(','), 'facts is a produce node');
+    assert.equal(rep.flags.tools, toolsFor(type, spec.task).join(','), 'facts is a produce node');
     tokenSweep(r);
   });
 

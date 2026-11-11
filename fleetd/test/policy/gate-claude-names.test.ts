@@ -35,6 +35,7 @@ import { PolicyGate, type AttemptRef, type GateEvent } from '../../src/policy/ga
 const t = policyTree();
 const judge = agentType('judge');            // claude, read-only, git: true
 const diag = agentType('diag');              // claude, no git
+const producer = agentType('producer');      // claude producer, git (D-P19(2): a judge lists no handoff)
 const implementer = agentType('implementer'); // esa, writable
 
 // ---------------------------------------------------------------------------------------
@@ -85,7 +86,7 @@ function seedAttempt(o: SeedOpts = {}): AttemptRef {
     .run(JSON.stringify(h.cfg.templates.get('software-like')), root);
   const task: TaskId = h.store.tasks.insert({
     template: 'software-like', node: o.node ?? 'judge-tests', fn: o.fn ?? 'check', root, seq: 1, state: 'running',
-    performer: { kind: 'agent', type: type.name }, agent_type: type.name, out_artifacts: o.out ?? [],
+    performer: type.name === 'judge' ? { kind: 'judge' } : { kind: 'agent', type: type.name }, agent_type: type.name === 'judge' ? null : type.name, out_artifacts: o.out ?? [],
     max_attempts: 2, budget_active_ms: SEED_BUDGET_MS, created_by: 'test',
   });
   const attempt = h.store.attempts.start({
@@ -153,7 +154,7 @@ describe('claude: a prefixed result tool is the bare result tool (RESULT_TOOLS, 
   });
 
   it('mcp__fleet__fleet_handoff with a citation that does not resolve: gate.citations (validated as a result tool)', async () => {
-    const ref = seedAttempt({ node: 'implement', fn: 'produce' });
+    const ref = seedAttempt({ type: producer, node: 'implement', fn: 'produce' });
     const r = await check(ref, call(P('fleet_handoff'), { outcome: 'done', summary: 's', citations: cite('x', 'src/nope.ts') }));
     assert.equal(!r.allow && r.rule, 'gate.citations');
     assert.equal(h.validator.calls, 1);
@@ -162,7 +163,7 @@ describe('claude: a prefixed result tool is the bare result tool (RESULT_TOOLS, 
 
   for (const name of ['fleet_ask', 'fleet_escalate', 'fleet_handoff']) {
     it(`mcp__fleet__${name} with no citations: allowed, validated, row holds ${name}`, async () => {
-      const ref = seedAttempt();
+      const ref = seedAttempt({ type: producer, node: 'implement', fn: 'produce' });
       const r = await check(ref, call(P(name), { question: 'q', reason: 'r', outcome: 'done', summary: 's', citations: [] }));
       assert.equal(r.allow, true, JSON.stringify(r));
       assert.equal(h.validator.calls, 1);
@@ -193,7 +194,7 @@ describe('claude: the git tools under their bare names', () => {
 
 describe('claude: stopping lets only fleet_handoff through, prefixed or not', () => {
   it('stopping: mcp__fleet__fleet_handoff is allowed; mcp__fleet__fleet_verdict and mcp__fleet__fleet_git_status are stop.handoff-only', async () => {
-    const ref = seedAttempt({ ctx: { stopping: true } });
+    const ref = seedAttempt({ type: producer, node: 'implement', fn: 'produce', ctx: { stopping: true } });
     const ok = await check(ref, call(P('fleet_handoff'), { outcome: 'gave-up', summary: 'stopped', citations: [] }));
     assert.equal(ok.allow, true, JSON.stringify(ok));
     for (const name of ['fleet_verdict', 'fleet_git_status']) {
@@ -206,7 +207,7 @@ describe('claude: stopping lets only fleet_handoff through, prefixed or not', ()
   });
 
   it('a tripped error streak (recordResult under prefixed names) still lets mcp__fleet__fleet_handoff through', async () => {
-    const ref = seedAttempt();
+    const ref = seedAttempt({ type: producer, node: 'implement', fn: 'produce' });
     for (let i = 0; i < h.cfg.loops.error_streak; i++) {
       h.gate.recordResult(ref, { tool: P('fleet_git_status'), isError: true, denied: false });
     }

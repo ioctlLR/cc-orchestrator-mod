@@ -637,7 +637,7 @@ interface G { store: Store; cfg: FleetConfig; gate: PolicyGate; root: string }
 let g: G;
 const t = policyTree();                              // the worktree: src/a.ts (one line)
 const judge = agentType('judge');
-const cardWriter: AgentType = { ...judge, name: 'card-writer', tools: [...judge.tools, 'Write', 'Edit'] };
+const cardWriter: AgentType = { ...agentType('producer'), name: 'card-writer', tools: [...agentType('producer').tools, 'Write', 'Edit'] };
 const reviserType: AgentType = { ...judge, tools: [...judge.tools, 'Write'] };
 const P = (name: string): string => `mcp__fleet__${name}`;
 const WT_GROUP: CitationGroup = { header: 'Touches', citations: [{ path: 'src/a.ts', lines: [[1, 1]] }] };

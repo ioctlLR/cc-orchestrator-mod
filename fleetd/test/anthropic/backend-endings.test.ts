@@ -17,7 +17,7 @@
 //     open and the handle 'waiting'; reply(text) writes text as a `next` turn; the next outcome ends it. One open
 //     fleet_ask at a time: a second in the same message is denied and makes no second question.
 // N4  G435: a turn that ends with no outcome and no open question gets one nudge (NUDGE_PRODUCE for a producer,
-//     NUDGE_CHECK for a check; priority 'next'; attempts.nudges + 1); a second such end is attempt-failed
+//     NUDGE_CHECK for a check: nudgeText of the run's offered tools, D-P19(2); priority 'next'; attempts.nudges + 1); a second such end is attempt-failed
 //     `no_result`. A result-tool call that was denied (a producer's fleet_verdict: outside its --tools, G459) is no outcome.
 // N5  G436 (read from is_error and the facts before it, never subtype): `error_max_turns` → attempt-failed `turns`.
 // N6  An outage (api_retry frames, then a <synthetic> server_error, result success + is_error, exit 1) → `outage`
@@ -47,7 +47,11 @@ import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { HANDOFF_HEADER } from '../../src/anthropic/handoff.ts';
-import { KILL_AFTER_TERM_MS, NUDGE_CHECK, NUDGE_PRODUCE, OUTCOME_TERM_MS } from '../../src/anthropic/backend.ts';
+import { KILL_AFTER_TERM_MS, OUTCOME_TERM_MS, nudgeText } from '../../src/anthropic/backend.ts';
+
+/** D-P19(2): the nudges built from the offered tools (nudgeText) for the basic tree's producer and judge. */
+const NUDGE_PRODUCE = 'End with mcp__fleet__fleet_handoff (or mcp__fleet__fleet_ask or mcp__fleet__fleet_escalate): your turn ended with no outcome.';
+const NUDGE_CHECK = 'End with mcp__fleet__fleet_verdict (or mcp__fleet__fleet_escalate): your turn ended with no outcome.';
 import {
   P, advance, ended, events, exited, launchAt, report, rig, rowsWithRule, scenario, sleep, tokenSweep, waitFor,
   waitReport, type Rig,
@@ -59,6 +63,16 @@ afterEach(async () => { await r?.close(); r = undefined; });
 const VERDICT = { tool: P('fleet_verdict'), input: { decision: 'accept', notes: 'fine', citations: [] }, output: 'Recorded. Stop now.', id: 'toolu_verdict' };
 const HANDOFF = { tool: P('fleet_handoff'), input: { outcome: 'done', summary: 'facts gathered', citations: [] }, output: 'Handoff recorded. Stop now.', id: 'toolu_handoff' };
 const outcomes = (rr: Rig) => rr.handled.filter((e) => ['verdict', 'handoff', 'escalate', 'attempt-failed', 'outage'].includes(e.kind));
+
+describe('D-P19(2): nudgeText names the offered ending tools', () => {
+  it('in a fixed order, the first as "End with", the rest in "(or ...)"; git tools and built-ins never', () => {
+    const P = (n: string) => `mcp__fleet__${n}`;
+    assert.equal(nudgeText(['Read', P('fleet_escalate'), P('fleet_git_log'), P('fleet_handoff')]),
+      'End with mcp__fleet__fleet_handoff (or mcp__fleet__fleet_escalate): your turn ended with no outcome.');
+    assert.equal(nudgeText([P('fleet_answer'), P('fleet_escalate')]),
+      'End with mcp__fleet__fleet_answer (or mcp__fleet__fleet_escalate): your turn ended with no outcome.');
+  });
+});
 
 describe('N1–N2 outcomes (G435)', () => {
   it('N1: a judge\'s fleet_verdict → verdict; stdin closed after the result; the handle ends', async () => {

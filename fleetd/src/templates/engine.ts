@@ -1026,6 +1026,7 @@ export class TemplateEngine {
     }
     const type = req.task as string;
     if (!cfg.agents.has(type)) throw new Error(`assign: unknown agent type ${type}`);
+    if (type === 'haiku') throw new Error('assign: the haiku type runs only fleetd\'s Haiku calls, never a task');   // D-P19(2)
     return {
       name: TASK_TEMPLATE, input: TASK_INPUT, workspace: 'git',
       nodes: [{ id: TASK_NODE, function: 'produce', by: type, in: [TASK_INPUT] }],

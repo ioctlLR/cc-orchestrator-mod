@@ -11,14 +11,14 @@
 import path from 'node:path';
 import type { DelegateSpec, HomeBind, LeaseHandle, PolicyHook } from 'external-subagents/core';
 import type { AgentType, EsaProfile } from '../config/types.ts';
-import type { Fn, TaskId } from '../domain.ts';
+import type { Fn, Performer, TaskId } from '../domain.ts';
 import { log } from '../util/log.ts';
 import { builtinTools, offeredFleetTools } from '../policy/classify.ts';
 import { resultTools } from './result-tools.ts';
 
 /** The part of §2.1's LaunchSpec this needs (LaunchSpec, with task: TaskRow, satisfies it structurally). */
 export interface DelegateAttempt {
-  task: { id: TaskId; fn: Fn | null };
+  task: { id: TaskId; fn: Fn | null; node: string; performer: Performer | null };
   attemptN: number;
   type: AgentType;
   worktree: string;
@@ -71,7 +71,7 @@ export function buildDelegate(i: DelegateInput): DelegateSpec {
     parts.push(text);
   }
 
-  const fleet = offeredFleetTools(t, spec.task.fn);
+  const fleet = offeredFleetTools(t, spec.task);
   const home_binds: HomeBind[] | undefined = t.home_binds?.length
     ? t.home_binds.map((b) => (b.writable ? { path: b.path, rw: true } : b.path))
     : undefined;

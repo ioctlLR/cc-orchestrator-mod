@@ -8,6 +8,7 @@
 import type { AgentType, NodeDef } from '../config/types.ts';
 import type { Rung } from '../domain.ts';
 import { QUESTION_NODE } from '../templates/ladder.ts';
+import { offeredFleetTools } from '../policy/classify.ts';
 import type { TaskRow } from '../store/tasks.ts';
 
 /** A declared list output (`cards[]`) travels as `<name>.json` in the artifact dir (G475); in a revision round, the one
@@ -27,8 +28,9 @@ const toolName = (type: AgentType, name: string): string => (type.model !== unde
 export function roleLines(i: { task: TaskRow; node?: NodeDef; type: AgentType; rung?: Rung; delta?: string; sendBackTo?: string }): string[] {
   const { task, node, type, rung } = i;
   const t = (name: string): string => toolName(type, name);
-  // D-P19(2): a check ends with fleet_verdict when its type lists it, else with a handoff's review (a local reviewer).
-  const verdict = type.tools.includes('fleet_verdict');
+  // D-P19(2): a check ends with fleet_verdict when its performer is offered it (a judge's check), else with a handoff's
+  // review (a reviewer): the same rule the launch and the gate apply (classify.ts roleRefusal).
+  const verdict = offeredFleetTools(type, task).includes('fleet_verdict');
   const who = `(agent type ${type.name}) of pipeline ${task.root}`;
   if (rung !== undefined) {
     if (task.node === QUESTION_NODE) {

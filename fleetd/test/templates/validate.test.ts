@@ -240,6 +240,13 @@ describe('validateTemplate', () => {
     assertCode(validateTemplate(linear, all, types), 'by-unknown');
   });
 
+  it('D-P19(2): a node by haiku is refused (by-unknown), even with haiku among the agent types', () => {
+    const all = validSet();
+    const linear = all.get('linear')!;
+    const bad = { ...linear, nodes: linear.nodes.map((n, i) => (i === 0 ? { ...n, by: 'haiku' } : n)) };
+    assertCode(validateTemplate(bad, all, new Set([...AGENT_TYPES, 'haiku'])), 'by-unknown');
+  });
+
   it('judge, user, script:<n> and external:<n> are performers without being agent types', () => {
     const all = validSet();
     const none: ReadonlySet<string> = new Set();

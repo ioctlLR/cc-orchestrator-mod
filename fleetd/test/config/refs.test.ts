@@ -105,6 +105,23 @@ describe('refs: agent type → ESA profile', () => {
   });
 });
 
+describe('refs: the ladder\'s types end their roles (D-P19(2))', () => {
+  for (const name of ['judge', 'fable']) {
+    for (const tool of ['fleet_verdict', 'fleet_answer']) {
+      it(`a ${name} type without ${tool} is a ref error and the type is absent`, () => {
+        const a = agent(name);
+        const cfg = loadWith({ agents: { [name]: { ...a, tools: a.tools.filter((t: string) => t !== tool) } } });
+        assertOneRef(cfg, `agents/${name}.json`, tool);
+        assert.equal(cfg.agents.has(name), false);
+      });
+    }
+  }
+  it('control: the basic tree\'s judge and fable load', () => {
+    const cfg = loadWith({});
+    assert.ok(cfg.agents.has('judge') && cfg.agents.has('fable'));
+  });
+});
+
 describe('refs: local_equivalent', () => {
   it('naming a local type is accepted', () => {
     const cfg = loadWith({ agents: { 'fact-gatherer': { ...agent('fact-gatherer'), local_equivalent: 'test-writer' } } });

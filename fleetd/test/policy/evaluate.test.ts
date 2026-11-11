@@ -139,8 +139,9 @@ describe('the fleet tools: a closed set per backend, each allowed only when list
   const claudeTools = ['fleet_handoff', 'fleet_ask', 'fleet_verdict', 'fleet_answer', 'fleet_escalate'];
   const piTools = ['fleet_handoff', 'fleet_escalate', 'ask_parent'];
   const gitTools = ['fleet_git_log', 'fleet_git_diff', 'fleet_git_show', 'fleet_git_status'];
+  // Each type its listed ones (a judge: verdict, answer, escalate; diag, a producer: handoff, ask, escalate).
   for (const type of [judge, diag]) {
-    for (const tool of claudeTools) it(`${type.name} ${tool} → allow`, () => void expectV(type, tool, { summary: 's', citations: [] }, 'allow'));
+    for (const tool of claudeTools.filter((x) => type.tools.includes(x))) it(`${type.name} ${tool} → allow`, () => void expectV(type, tool, { summary: 's', citations: [] }, 'allow'));
   }
   for (const type of [implementer, reviewer]) {
     for (const tool of piTools) it(`${type.name} ${tool} → allow`, () => void expectV(type, tool, { question: 'q', citations: [] }, 'allow'));
@@ -542,7 +543,7 @@ describe('stopping (§4 Loop detection)', () => {
       assert.equal(a.grantedCalls.length + a.takeCalls.length, 0);
     });
   }
-  for (const type of [implementer, judge]) {
+  for (const type of [implementer, diag]) {   // a judge lists no handoff (D-P19(2)): a producer of each backend
     it(`${type.name} fleet_handoff → allow`, () => void expectV(type, 'fleet_handoff', { summary: 's', citations: [] }, 'allow', { stopping: true }));
   }
 });
@@ -555,8 +556,8 @@ describe('4d: a prefixed claude name is evaluated as its bare name (G61, G433)',
     assert.equal(ruleOf(expectV(diag, 'fleet_git_log', { args: [] }, 'deny')), 'tool.not-among');
   });
   it('judge (claude, git) mcp__fleet__fleet_git_log → allow', () => void expectV(judge, 'mcp__fleet__fleet_git_log', { args: [] }, 'allow'));
-  it('stopping: judge mcp__fleet__fleet_handoff → allow', () =>
-    void expectV(judge, 'mcp__fleet__fleet_handoff', { summary: 's', citations: [] }, 'allow', { stopping: true }));
+  it('stopping: diag mcp__fleet__fleet_handoff → allow', () =>
+    void expectV(diag, 'mcp__fleet__fleet_handoff', { summary: 's', citations: [] }, 'allow', { stopping: true }));
   it('stopping: judge mcp__fleet__fleet_verdict → deny stop.handoff-only', () =>
     assert.equal(ruleOf(expectV(judge, 'mcp__fleet__fleet_verdict', {}, 'deny', { stopping: true })), 'stop.handoff-only'));
   for (const name of ['fleet_bogus', 'Read', 'mcp__fleet__fleet_verdict']) {

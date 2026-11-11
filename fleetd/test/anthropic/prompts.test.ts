@@ -64,6 +64,7 @@ import path from 'node:path';
 import { loadConfig } from '../../src/config/load.ts';
 import type { AgentType } from '../../src/config/types.ts';
 import { toolsFor, type Performer } from '../../src/anthropic/launch.ts';
+import type { FleetRole } from '../../src/policy/classify.ts';
 import { validateTemplates } from '../../src/templates/validate.ts';
 import { basicJson, copyBasic, loadDeps } from '../helpers/config-tree.ts';
 import { STACK_CONFIG } from '../helpers/stack-config.ts';
@@ -81,6 +82,11 @@ const ANTHROPIC = [...CHECK_TYPES, ...PRODUCE_TYPES, 'haiku'] as const;
 const performerOf = (t: string): Performer =>
   (CHECK_TYPES as readonly string[]).includes(t) ? 'check' : (PRODUCE_TYPES as readonly string[]).includes(t) ? 'produce' : 'none';
 
+/** D-P19(2): every role a type of this performer can hold (a judge or Fable also sits on the ladder's rungs). */
+const rolesOf = (p: Performer): FleetRole[] => p === 'check'
+  ? [{ node: 'judge-tests', fn: 'check', performer: { kind: 'judge' } }, { node: '@escalation', fn: 'check', performer: { kind: 'judge' } },
+    { node: '@question', fn: 'check', performer: { kind: 'judge' } }]
+  : p === 'produce' ? [{ node: 'facts', fn: 'produce', performer: { kind: 'agent' } }] : [];
 const agentJson = (t: string): AgentType => JSON.parse(fs.readFileSync(path.join(EXAMPLE, 'agents', `${t}.json`), 'utf8'));
 const read = (rel: string): string => fs.readFileSync(path.join(EXAMPLE, rel), 'utf8');
 const promptOf = (t: string): string => read(agentJson(t).system_prompt_file);
@@ -183,7 +189,7 @@ describe('P5 nothing contradicts the role lines', () => {
   });
   it('every named fleet_ tool is in the type\'s --tools (toolsFor)', () => {
     for (const t of ANTHROPIC) {
-      const allowed = toolsFor(agentJson(t), performerOf(t)).map((x) => x.replace(/^mcp__fleet__/, ''));
+      const allowed = rolesOf(performerOf(t)).flatMap((r) => toolsFor(agentJson(t), r)).map((x) => x.replace(/^mcp__fleet__/, ''));
       for (const n of fleetTools(textOf(t))) assert.ok(allowed.includes(n), `${t} names ${n}, which its --tools lack`);
     }
   });
@@ -292,7 +298,7 @@ describe('P9 each prompt reaches --system-prompt-file (fake claude)', () => {
       const end = performer === 'check'
         ? { tool: P('fleet_verdict'), input: { decision: 'accept', notes: 'fine', citations: [] } }
         : { tool: P('fleet_handoff'), input: { outcome: 'done', summary: 's', citations: [] } };
-      await launchAt(r, performer === 'check' ? 'judge-tests' : 'facts', [scenario({ turns: [{ steps: [end] }] })], { type });
+      const l = await launchAt(r, performer === 'check' ? 'judge-tests' : 'facts', [scenario({ turns: [{ steps: [end] }] })], { type });
       const rep = await waitReport(r, (x) => x.turns.length >= 1, 'the first turn');
       assert.deepEqual(rep.argvErrors, [], 'the fake accepted the line');
 
@@ -306,7 +312,7 @@ describe('P9 each prompt reaches --system-prompt-file (fake claude)', () => {
         from = at + s.trim().length;
       }
 
-      const tools = toolsFor(type, performer);
+      const tools = toolsFor(type, l.task);
       assert.equal(rep.flags.tools, tools.join(','));
       assert.equal(String(rep.flags.tools).split(',').includes('Write'), type.tools.includes('Write'), 'Write exactly where declared');
       if (type.max_turns !== undefined) assert.equal(rep.flags.maxTurns, type.max_turns, 'the type\'s max_turns');

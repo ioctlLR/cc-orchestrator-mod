@@ -26,7 +26,7 @@
 // settles (an approval beside verdict 'allow'), the gate's own gate.* ids, and null for an allow with no ask.
 //
 // 4d (G61, G433): on 'claude' the mod's tools arrive as `mcp__fleet__<name>`; check maps the name once (fleetToolName)
-// and every reader after it (the evaluator, RESULT_TOOLS, CHECK_ONLY, stopping, the tree, the row) sees the bare
+// and every reader after it (the evaluator, RESULT_TOOLS, roleRefusal, stopping, the tree, the row) sees the bare
 // name. An `mcp__fleet__` name outside the closed claude set is denied `fleet.unknown-tool` under the name as issued.
 // Nothing is stripped on 'esa'.
 //
@@ -59,7 +59,7 @@ import { ESCALATION_NODE } from '../templates/ladder.ts';
 import type { Clock } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import type { CitationValidator, TreeView } from './citations.ts';
-import { fleetToolName } from './classify.ts';
+import { fleetToolName, roleRefusal } from './classify.ts';
 import { evaluate, type Approvals, type CallContext, type RuleId, type ToolCall } from './evaluate.ts';
 
 export interface AttemptRef {
@@ -115,8 +115,6 @@ export class GateError extends Error {
 
 /** The tools whose citations are validated at the check (§4a Out). */
 const RESULT_TOOLS = new Set(['fleet_handoff', 'fleet_ask', 'fleet_verdict', 'fleet_answer', 'fleet_escalate', 'ask_parent']);
-/** Result tools only a check node (a gate or a ladder rung) may call (G19). */
-const CHECK_ONLY = new Set(['fleet_verdict', 'fleet_answer']);
 const REVISION_RUNG = 'spec-revision is decided only on a rung deciding an escalation; here, escalate with notes saying what is wrong in the card or spec';
 const REVISION_NOTES = 'a spec-revision\'s notes are { "kind": "scope-change", "text": ... } when scope or acceptance changed (the person re-approves), or { "kind": "clarification", "text": ... } when it only clarifies';
 
@@ -363,9 +361,9 @@ export class PolicyGate {
    */
   async #resultTool(ref: AttemptRef, call: ToolCall, signal: AbortSignal): Promise<CheckResult | 'aborted'> {
     const task = this.#task(ref.task);
-    if (CHECK_ONLY.has(call.tool) && task.fn !== 'check') {
-      return { allow: false, rule: 'gate.check-only', reason: `${call.tool} is for a check node only; this task's function is ${task.fn ?? 'none'}` };
-    }
+    // G19, D-P19(2): only the ending the engine routes for this task's performer (classify.ts roleRefusal).
+    const refused = roleRefusal(call.tool, task);
+    if (refused !== undefined) return { allow: false, rule: 'gate.check-only', reason: refused };
     // 3k: the engine throws on a spec-revision anywhere but an escalation rung, and reads string notes as a
     // clarification (routing.ts, delta.ts planRevision), both after the call was allowed; so deny them in-turn.
     if (call.tool === 'fleet_verdict' && call.input.decision === 'spec-revision') {

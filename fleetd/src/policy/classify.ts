@@ -17,6 +17,7 @@
 
 import type { Backend } from '../config/types.ts';
 import type { ToolCall } from './evaluate.ts';
+import { ESCALATION_NODE, QUESTION_NODE } from '../templates/ladder.ts';
 
 export type Classified =
 	| { kind: 'file-read'; paths: string[]; patterns: string[] }
@@ -53,21 +54,47 @@ function mcpOf(tool: string): { server: string; tool: string } | undefined {
 /** The closed fleet sets per backend (DESIGN §10); ask tools are 'ask', the rest 'fleet'. */
 /** The mod's git tools (Claude only: ESA has no caller-defined tool that does not end the job). */
 export const GIT_TOOLS: ReadonlySet<string> = new Set(['fleet_git_log', 'fleet_git_diff', 'fleet_git_show', 'fleet_git_status']);
-/** The tools that end a task (D-P19(2)): every type lists at least one. */
+/** The tools that end a task (D-P19(2)). */
 export const ENDING_TOOLS: ReadonlySet<string> = new Set(['fleet_handoff', 'fleet_verdict', 'fleet_answer', 'fleet_escalate']);
-/** Only a check node (a gate or a ladder rung) is offered these (G19; the gate's CHECK_ONLY denies them elsewhere). */
-const CHECK_ONLY: ReadonlySet<string> = new Set(['fleet_verdict', 'fleet_answer']);
 /** Every fleet tool a type's `tools` may list by bare name (D-P19(2)); a type is offered only those it lists. */
 export const FLEET_TOOLS: ReadonlySet<string> = new Set([...ENDING_TOOLS, 'fleet_ask', ...GIT_TOOLS]);
 const CLAUDE_FLEET = new Set([...ENDING_TOOLS, ...GIT_TOOLS]);
 const ESA_FLEET = ENDING_TOOLS;
 
+/** What decides which fleet tools a task's performer may end it with (a TaskRow satisfies it). */
+export interface FleetRole { node: string; fn: string | null; performer: { kind: string } | null }
+
 /**
- * D-P19(2): the fleet tools a type is offered for a task, by bare name, on either backend: those its `tools` lists,
- * minus fleet_verdict and fleet_answer unless the task is a check. In FLEET_TOOLS order.
+ * G19, D-P19(2): why this task's performer may not call `tool`, mirroring what the engine routes (routing.ts
+ * planHandoff/planVerdict, plain.ts planEvent, ladder.ts planRungEvent/planAnswer): fleet_verdict at a judge-performed
+ * check or on an escalation rung; fleet_answer on a question rung; fleet_handoff on an agent-performed template or
+ * plain task, never on a rung. Undefined when it may. The one place both the launch (offeredFleetTools) and the gate
+ * read.
  */
-export function offeredFleetTools(type: { tools: readonly string[] }, fn: string | null): string[] {
-  return [...FLEET_TOOLS].filter((t) => type.tools.includes(t) && (fn === 'check' || !CHECK_ONLY.has(t)));
+export function roleRefusal(tool: string, r: FleetRole): string | undefined {
+  const rung = r.node === ESCALATION_NODE || r.node === QUESTION_NODE;
+  switch (tool) {
+    case 'fleet_verdict':
+    case 'fleet_answer':
+      if (r.fn !== 'check') return `${tool} is for a check node only; this task's function is ${r.fn ?? 'none'}`;
+      if (tool === 'fleet_answer') return r.node === QUESTION_NODE ? undefined : 'fleet_answer answers a question, on a question rung only';
+      if (r.node === QUESTION_NODE) return 'a question is answered (fleet_answer) or escalated, never given a verdict';
+      return rung || r.performer?.kind === 'judge' ? undefined
+        : 'fleet_verdict is for a judge\'s check or a rung; this check ends with fleet_handoff and its review';
+    case 'fleet_handoff':
+      if (rung) return 'a rung ends with fleet_verdict, fleet_answer or fleet_escalate, never a handoff';
+      return r.performer?.kind === 'agent' ? undefined : 'fleet_handoff is for a task an agent type performs; a judge ends with fleet_verdict or fleet_escalate';
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * D-P19(2): the fleet tools a type is offered for a task, by bare name, on either backend: those its `tools` lists
+ * that the task's role allows (roleRefusal). In FLEET_TOOLS order.
+ */
+export function offeredFleetTools(type: { tools: readonly string[] }, role: FleetRole): string[] {
+  return [...FLEET_TOOLS].filter((t) => type.tools.includes(t) && roleRefusal(t, role) === undefined);
 }
 
 /** A type's tools without the fleet tools: the engine's own (Claude's built-ins, pi's tools). */

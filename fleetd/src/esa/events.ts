@@ -3,7 +3,7 @@
 // pinned in test/esa/backend-endings.test.ts (N1):
 //
 //   result + fleet_handoff   → handoff  { outcome, summary, citations, review? }  (the call's arguments)
-//   result + fleet_escalate  → escalate { reason, citations }
+//   result + fleet_escalate  → escalate { reason, citations, to? }
 //   result + fleet_verdict   → verdict  (the call's arguments, notes_kind folded into notes: verdictInput; D-P19(2))
 //   result + fleet_answer    → answer   { question, answer, by } with the caller's stored rung; none → attempt-failed
 //                              'harness' (D-P19(7))
@@ -73,7 +73,9 @@ export function endingToEvent(task: TaskId, r: JobResult, pinned?: CitationGroup
         if (args.review === 'accept' || args.review === 'changes') ev.review = args.review;
         return ev;
       }
-      if (tool === 'fleet_escalate') return { kind: 'escalate', task, reason: String(args.reason ?? ''), citations };
+      if (tool === 'fleet_escalate') {
+        return { kind: 'escalate', task, reason: String(args.reason ?? ''), citations, ...(args.to === 'fable' || args.to === 'user' ? { to: args.to } : {}) };
+      }
       if (tool === 'fleet_verdict') {
         const x = verdictInput(args);
         return {

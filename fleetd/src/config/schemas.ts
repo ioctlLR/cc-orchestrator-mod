@@ -9,7 +9,7 @@ import type {
 } from './types.ts';
 import { THINKING_LEVELS } from './types.ts';
 import { homePlaceRefusal } from './home-places.ts';
-import { ENDING_TOOLS, FLEET_TOOLS, GIT_TOOLS } from '../policy/classify.ts';
+import { FLEET_TOOLS, GIT_TOOLS } from '../policy/classify.ts';
 
 const nonEmpty = z.string().min(1);
 const posInt = z.number().int().positive();
@@ -118,9 +118,14 @@ export const AgentTypeSchema = z.strictObject({
 	const unknown = a.tools.filter((t) => t.startsWith('fleet_') && !FLEET_TOOLS.has(t));
 	if (unknown.length > 0)
 		ctx.addIssue({ code: 'custom', path: ['tools'], message: `${unknown.join(', ')}: not a fleet tool (${[...FLEET_TOOLS].join(', ')})` });
-	// The haiku type runs only fleetd's Haiku calls (anthropic/haiku.ts HAIKU_TYPE), never a task.
-	if (a.name !== 'haiku' && !a.tools.some((t) => ENDING_TOOLS.has(t)))
-		ctx.addIssue({ code: 'custom', path: ['tools'], message: `tools must list a tool that ends a task (${[...ENDING_TOOLS].join(', ')}), or a task of this type can never end` });
+	// Every role is offered fleet_handoff or fleet_escalate (classify.ts roleRefusal); the haiku type runs only fleetd's
+	// Haiku calls (anthropic/haiku.ts HAIKU_TYPE; templates/validate.ts refuses a node by haiku), never a task.
+	if (a.name !== 'haiku' && !a.tools.includes('fleet_handoff') && !a.tools.includes('fleet_escalate'))
+		ctx.addIssue({ code: 'custom', path: ['tools'], message: 'tools must list fleet_handoff or fleet_escalate: one of them ends a task in every role, or a task of this type can never end' });
+	// The engine's own names are never listed: the mod's prefix is fleetd's to add, and pi's ask is fleet_ask.
+	const engineNames = a.tools.filter((t) => t.startsWith('mcp__fleet__') || t === 'ask_parent');
+	if (engineNames.length > 0)
+		ctx.addIssue({ code: 'custom', path: ['tools'], message: `${engineNames.join(', ')}: list the fleet tools by bare name (fleet_ask for ESA's ask_parent)` });
 	const git = a.tools.filter((t) => GIT_TOOLS.has(t));
 	if (hasProfile && git.length > 0)
 		ctx.addIssue({ code: 'custom', path: ['tools'], message: `${git.join(', ')}: the git tools are for claude-backed types only: ESA offers no caller-defined tool that does not end the job` });

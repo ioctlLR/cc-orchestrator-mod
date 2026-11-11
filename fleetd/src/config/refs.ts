@@ -16,6 +16,15 @@ export function checkAgents(agents: Map<string, Agent>, profiles: Record<string,
 			agents.delete(name);
 		}
 	}
+	// D-P19(2): the ladder's types must end their roles: the judge gives verdicts at gates and on escalations and answers
+	// questions (its rung is the first for both); Fable does both on its rung (templates/plan.ts rungPerformer).
+	for (const name of ['judge', 'fable']) {
+		const a = agents.get(name);
+		const missing = a === undefined ? [] : ['fleet_verdict', 'fleet_answer'].filter((t) => !a.tools.includes(t));
+		if (missing.length === 0) continue;
+		err(`agents/${name}.json`, 'ref', `the ${name} type must list ${missing.join(' and ')}: it sits on the escalation ladder, which ends with a verdict or an answer`);
+		agents.delete(name);
+	}
 	// 7g: a home bind under or over a writable one (any type's, or its own) is refused: whoever can write there can
 	// plant a link between the launch check and the bind. The same path twice is the same dir, not a race.
 	const norm = (p: string): string => (p.startsWith('~/') ? p.slice(2) : p).split('/').filter((s) => s !== '' && s !== '.').join('/');

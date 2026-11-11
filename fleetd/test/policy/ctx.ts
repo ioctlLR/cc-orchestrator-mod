@@ -83,7 +83,7 @@ export const NOT_AMONG = /not among this type's tools/;
 export const GIT_REASON = 'fleetd commits; the git dir is read-only';
 export const STOP_REASON = 'stop and hand off now';
 
-export type TypeName = 'implementer' | 'reviewer' | 'judge' | 'diag';
+export type TypeName = 'implementer' | 'reviewer' | 'judge' | 'diag' | 'producer';   // producer: a Claude producer (D-P19(2))
 
 export function agentType(name: TypeName): AgentType {
   return JSON.parse(readFileSync(join(agentsDir, `${name}.json`), 'utf8')) as AgentType;

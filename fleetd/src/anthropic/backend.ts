@@ -94,9 +94,14 @@ export const KILL_AFTER_TERM_MS = 5_000;
 export const MAX_FRAMES = 2000;
 /** G458: stderr kept per session (redacted) for the attempt's log on a crash. */
 export const STDERR_KEEP = 64 * 1024;
-/** G435: the nudge turn's text for a producer and for a check. */
-export const NUDGE_PRODUCE = 'End with mcp__fleet__fleet_handoff (or mcp__fleet__fleet_ask or mcp__fleet__fleet_escalate): your turn ended with no outcome.';
-export const NUDGE_CHECK = 'End with mcp__fleet__fleet_verdict (or mcp__fleet__fleet_answer or mcp__fleet__fleet_escalate): your turn ended with no outcome.';
+/** G435, D-P19(2): the nudge turn's text, naming the run's offered tools that end a task (or ask), in this order. */
+const NUDGE_ORDER = ['fleet_handoff', 'fleet_verdict', 'fleet_answer', 'fleet_ask', 'fleet_escalate'];
+export function nudgeText(tools: Iterable<string>): string {
+  const offered = new Set(tools);
+  const names = NUDGE_ORDER.map((n) => FLEET_PREFIX + n).filter((n) => offered.has(n));
+  const [first, ...rest] = names;
+  return `End with ${first ?? 'your outcome tool'}${rest.length > 0 ? ` (or ${rest.join(' or ')})` : ''}: your turn ended with no outcome.`;
+}
 /** G444: the handoff request written at priority "now", and the reason a pending call is denied with. */
 export const STOP_TURN = 'Stop now and call mcp__fleet__fleet_handoff with what you have done and what is left.';
 export const STOP_DENY = 'stop now and call mcp__fleet__fleet_handoff';
@@ -186,7 +191,7 @@ export class ClaudeBackend implements AgentBackend {
       throw new ClaudeLaunchError('line', account, redact(`agent type ${type.name}: its prompt or a skill could not be read (${errCode(e)})`, secrets));
     }
     const performer: Performer = spec.task.fn === 'check' ? 'check' : 'produce';
-    const tools = toolsFor(type, performer);
+    const tools = toolsFor(type, spec.task);
     const seq = this.#nextSeq(spec.attemptId);
 
     let line: ClaudeLine;
@@ -842,7 +847,7 @@ export class ClaudeBackend implements AgentBackend {
       try { this.#d.store.attempts.addNudge(run.spec.attemptId); } catch (e) {
         run.log('error', 'claude: counting the nudge failed', { attempt: run.spec.attemptId, error: errText(e) });
       }
-      try { run.host.turn(run.performer === 'check' ? NUDGE_CHECK : NUDGE_PRODUCE, 'next'); } catch (e) {
+      try { run.host.turn(nudgeText(run.tools), 'next'); } catch (e) {
         run.log('error', 'claude: writing the nudge failed', { attempt: run.spec.attemptId, error: errText(e) });
       }
       return;

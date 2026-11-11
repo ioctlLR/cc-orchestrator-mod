@@ -56,7 +56,7 @@ import { PolicyGate, type AttemptRef, type GateEvent } from '../../src/policy/ga
 
 const t = policyTree();                       // the worktree: src/a.ts (one line)
 const judge = agentType('judge');
-const cardWriter: AgentType = { ...judge, name: 'card-writer', tools: [...judge.tools, 'Write', 'Edit'] };
+const cardWriter: AgentType = { ...agentType('producer'), name: 'card-writer', tools: [...agentType('producer').tools, 'Write', 'Edit'] };
 const P = (name: string): string => `mcp__fleet__${name}`;
 
 interface H { store: Store; cfg: FleetConfig; gate: PolicyGate; root: string }

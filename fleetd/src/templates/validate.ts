@@ -37,6 +37,8 @@ function checkByUnknown(t: TemplateDef, agentTypes: ReadonlySet<string>): string
 		const ok = agentTypes.has(n.by) || n.by === 'judge' || n.by === 'user'
 			|| /^script:.+$/.test(n.by) || /^external:.+$/.test(n.by);
 		if (!ok) return fail('by-unknown', `node ${n.id} is performed by unknown ${n.by}`);
+		// D-P19(2): the haiku type runs only fleetd's Haiku calls and lists no tool that ends a task.
+		if (n.by === 'haiku') return fail('by-unknown', `node ${n.id} is performed by haiku, which runs only fleetd's Haiku calls, never a task`);
 	}
 	return null;
 }

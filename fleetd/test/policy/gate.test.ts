@@ -185,7 +185,7 @@ function seedAttempt(x: H, o: SeedOpts = {}): AttemptRef {
     .run(JSON.stringify(x.cfg.templates.get('software-like')), root);
   const task = x.store.tasks.insert({
     template: 'software-like', node: o.node ?? 'implement', fn: o.fn ?? 'produce', root, seq: 1, state: 'running',
-    performer: { kind: 'agent', type: type.name }, agent_type: type.name, out_artifacts: o.out ?? [],
+    performer: type.name === 'judge' ? { kind: 'judge' } : { kind: 'agent', type: type.name }, agent_type: type.name === 'judge' ? null : type.name, out_artifacts: o.out ?? [],
     max_attempts: 2, budget_active_ms: SEED_BUDGET_MS, created_by: 'test',
   });
   const attempt = x.store.attempts.start({
@@ -360,15 +360,33 @@ describe('fleet result tools: citations validated at the check (§4a Out, G26)',
   it('every result tool on its backend is validated: fleet_ask, fleet_verdict, fleet_answer, fleet_escalate (claude); fleet_handoff, fleet_escalate, ask_parent (esa)', async () => {
     const bad = cite(LONG_HEADER);
     const reason = (expected(bad) as { reason: string }).reason;
+    // D-P19(2): each where its performer is offered it (classify.ts roleRefusal).
     const j = seedAttempt(h, { type: judge, node: 'judge-tests', fn: 'check' });
-    for (const tool of ['fleet_ask', 'fleet_verdict', 'fleet_answer', 'fleet_escalate', 'fleet_handoff']) {
-      assert.deepEqual(await check(j, call(tool, { citations: bad })), { allow: false, rule: 'gate.citations', reason }, tool);
+    const q = seedAttempt(h, { type: judge, node: '@question', fn: 'check', root: rootOf(j) });
+    const p = seedAttempt(h, { type: agentType('producer'), node: 'facts', fn: 'produce' });
+    for (const [ref, tool] of [[j, 'fleet_verdict'], [j, 'fleet_escalate'], [q, 'fleet_answer'], [p, 'fleet_ask'], [p, 'fleet_handoff']] as const) {
+      assert.deepEqual(await check(ref, call(tool, { citations: bad })), { allow: false, rule: 'gate.citations', reason }, tool);
     }
     const w = seedAttempt(h);
     for (const tool of ['fleet_handoff', 'fleet_escalate', 'ask_parent']) {
       assert.deepEqual(await check(w, call(tool, { citations: bad })), { allow: false, rule: 'gate.citations', reason }, tool);
     }
     assert.equal(h.validator.calls.length, 8);
+  });
+
+  it('D-P19(2): the ending follows who performs the task (classify.ts roleRefusal, as the engine routes it)', async () => {
+    const ok = cite('the failing assertion');
+    const reviewer = { ...h.cfg.agents.get('reviewer')!, tools: [...h.cfg.agents.get('reviewer')!.tools, 'fleet_verdict'] };
+    const review = seedAttempt(h, { type: reviewer, node: 'review', fn: 'check' });
+    const v = await check(review, call('fleet_verdict', { decision: 'accept', notes: 'n', citations: ok }));
+    assert.equal(!v.allow && v.rule, 'gate.check-only', 'an agent-performed check ends with a handoff, never a verdict');
+    const judgeWithHandoff = { ...judge, tools: [...judge.tools, 'fleet_handoff'] };
+    const gate = seedAttempt(h, { type: judgeWithHandoff, node: 'judge-tests', fn: 'check' });
+    const hd = await check(gate, call('fleet_handoff', { outcome: 'done', summary: 's', review: 'accept', citations: ok }));
+    assert.equal(!hd.allow && hd.rule, 'gate.check-only', 'a judge\'s check never takes a handoff');
+    const rung = seedAttempt(h, { type: judgeWithHandoff, node: '@escalation', fn: 'check', root: rootOf(gate) });
+    const rh = await check(rung, call('fleet_handoff', { outcome: 'done', summary: 's', citations: ok }));
+    assert.equal(!rh.allow && rh.rule, 'gate.check-only', 'nor does a rung');
   });
 
   it('fleet_verdict and fleet_answer only on a check node: a gate or a ladder rung (G19)', async () => {
@@ -1141,15 +1159,18 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
 
     // 3k: spec-revision is planned only on an escalation rung, and string notes would read as a clarification.
     const REVISION_NOTES_OBJ = { kind: 'scope-change', text: 'acceptance 2 changes' };
-    it('gate.revision-rung: spec-revision at a gate, check-cards or a question rung is denied in-turn', async () => {
+    it('gate.revision-rung: spec-revision at a gate or check-cards is denied in-turn (a question rung: no verdict at all)', async () => {
       const reason = 'spec-revision is decided only on a rung deciding an escalation; here, escalate with notes saying what is wrong in the card or spec';
       const c = call('fleet_verdict', { decision: 'spec-revision', notes: REVISION_NOTES_OBJ, citations: [] });
       const gate = seedAttempt(h, { type: judge, node: 'judge-tests', fn: 'check' });
-      for (const ref of [gate, seedAttempt(h, { type: judge, node: 'check-cards', fn: 'check' }), seedAttempt(h, { type: judge, node: '@question', fn: 'check', root: rootOf(gate) })]) {
+      for (const ref of [gate, seedAttempt(h, { type: judge, node: 'check-cards', fn: 'check' })]) {
         assert.deepEqual(await check(ref, c), { allow: false, rule: 'gate.revision-rung', reason });
         const row = lastRow(ref);
         assert.deepEqual([row.verdict, row.rule, row.reason], ['deny', 'gate.revision-rung', reason]);
       }
+      // D-P19(2): a question rung is answered or escalated; any verdict there is refused first (classify.ts roleRefusal).
+      const question = seedAttempt(h, { type: judge, node: '@question', fn: 'check', root: rootOf(gate) });
+      assert.equal((await check(question, c) as { rule?: string }).rule, 'gate.check-only');
       // control: other decisions at a gate are untouched
       assert.equal((await check(gate, call('fleet_verdict', { decision: 'escalate', notes: 'the card is wrong', citations: [] }))).allow, true);
     });
@@ -1332,7 +1353,8 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
   });
 
   it('completeness: every gate.* id in RULES fires above; a row\'s rule is always one of RULES', async () => {
-    const ref = seedAttempt(h, { type: judge, node: 'facts', fn: 'produce' });
+    // An agent type listing both (D-P19(2)), on a produce node: its verdict is refused by role, its handoff validated.
+    const ref = seedAttempt(h, { type: { ...judge, name: 'mixed', tools: [...judge.tools, 'fleet_handoff'] }, node: 'facts', fn: 'produce' });
     const ac = new AbortController();
     await check(ref, call('fleet_verdict', { citations: [] }));
     await check(ref, call('fleet_handoff', { citations: cite(LONG_HEADER) }));

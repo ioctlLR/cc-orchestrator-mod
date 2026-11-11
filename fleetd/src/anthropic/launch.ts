@@ -23,7 +23,7 @@ import type { Paths } from '../daemon/paths.ts';
 import type { EgressBox, EgressProxy } from '../egress/proxy.ts';
 import type { TaskId } from '../domain.ts';
 import { netLineSecret, type SecretNetSpec } from '../sandbox/bwrap.ts';
-import { builtinTools, offeredFleetTools } from '../policy/classify.ts';
+import { builtinTools, offeredFleetTools, type FleetRole } from '../policy/classify.ts';
 
 /** The fd bwrap reads the secret `--setenv` list from (`--args 3`, SPIKE §14 item 4). */
 export const SECRET_FD = 3;
@@ -95,11 +95,11 @@ export function sessionPaths(p: Pick<Paths, 'workers'>, task: TaskId, n: number,
   return { configDir: path.join(base, String(seq)), promptFile: path.join(base, `${seq}.prompt.md`) };
 }
 
-/** G434, D-P19(2): the type's built-ins, then the fleet tools it lists that its performer's role allows
+/** G434, D-P19(2): the type's built-ins, then the fleet tools it lists that the task's role allows
  *  (offeredFleetTools), each as `mcp__fleet__<name>`; 'none' (Haiku) is []. No duplicates. */
-export function toolsFor(type: AgentType, performer: Performer): string[] {
-  if (performer === 'none') return [];
-  const fleet = offeredFleetTools(type, performer === 'check' ? 'check' : 'produce');
+export function toolsFor(type: AgentType, role: FleetRole | 'none'): string[] {
+  if (role === 'none') return [];
+  const fleet = offeredFleetTools(type, role);
   return [...new Set([...builtinTools(type), ...fleet.map((s) => FLEET_PREFIX + s)])];
 }
 

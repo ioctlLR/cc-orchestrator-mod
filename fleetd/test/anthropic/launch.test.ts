@@ -6,7 +6,8 @@
 // <cwd> --clearenv`, the plain `--setenv`s, `--args <fd>`, the forwarder, `--`, the command), so these tests run
 // with no bwrap. The rules:
 //
-// L1  toolsFor (G434): the type's built-ins, then the performer's stubs as `mcp__fleet__<name>` (check: fleet_verdict,
+// L1  toolsFor (G434; D-P19(2): the fleet tools the type lists that classify.ts roleRefusal allows for the task, not
+//     the fixed sets below): the type's built-ins, then the performer's stubs as `mcp__fleet__<name>` (check: fleet_verdict,
 //     fleet_answer, fleet_escalate; produce: fleet_handoff, fleet_ask, fleet_escalate), then with `type.git` the four
 //     git tools; 'none' (Haiku) is []. No name twice.
 // L2  The command is `<claudeBin> -p` and exactly §11a's flags: `--setting-sources ""`, `--model <type.model>`,
@@ -44,6 +45,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildLine, toolsFor, sessionPaths, LineError, SECRET_FD, type ClaudeLine } from '../../src/anthropic/launch.ts';
+import type { FleetRole } from '../../src/policy/classify.ts';
 import { secretForms } from '../../src/anthropic/redact.ts';
 import { SANDBOX_PROXY_SOCKET } from '../../src/sandbox/bwrap.ts';
 import type { LaunchSpec } from '../../src/backends/types.ts';
@@ -112,7 +114,7 @@ const PROMPT = 'You are the judge.\n\n# Skill: review\nRead carefully.\n';
 
 function build(t: AgentType, o: { session?: number; maxTurns?: number; debugFile?: string; tools?: string[] } = {}): Promise<ClaudeLine> {
   return buildLine({
-    spec: spec(t), tools: o.tools ?? toolsFor(t, 'check'), prompt: PROMPT, token: FAKE_TOKEN, paths: w.p,
+    spec: spec(t), tools: o.tools ?? toolsFor(t, JUDGE_CHECK), prompt: PROMPT, token: FAKE_TOKEN, paths: w.p,
     claudeBin: w.claudeBin, modDir: w.modDir, egress: w.egress, session: o.session ?? 1, maxTurns: o.maxTurns ?? 100,
     home: w.home, ...(o.debugFile !== undefined ? { debugFile: o.debugFile } : {}),
   });
@@ -159,43 +161,52 @@ function tmpfsOf(argv: string[]): string[] {
 beforeEach(() => { w = world(); });
 afterEach(() => { fs.rmSync(w.root, { recursive: true, force: true }); });
 
+/** D-P19(2): a judge's check and an agent's produce task (classify.ts FleetRole). */
+const JUDGE_CHECK: FleetRole = { node: 'judge-tests', fn: 'check', performer: { kind: 'judge' } };
+const PRODUCE: FleetRole = { node: 'facts', fn: 'produce', performer: { kind: 'agent' } };
+
 describe('L1 toolsFor (G434; D-P19(2): from the type\'s list)', () => {
   const fleet = (names: string[]) => names.map((n) => `mcp__fleet__${n}`);
   const GIT = ['fleet_git_log', 'fleet_git_diff', 'fleet_git_show', 'fleet_git_status'];
 
   it('a judge (check, git): Read/Grep/Glob, the check stubs, the git tools', () => {
-    const tools = toolsFor(type('judge'), 'check');
-    assert.deepEqual([...tools].sort(), ['Read', 'Grep', 'Glob', ...fleet(['fleet_verdict', 'fleet_answer', 'fleet_escalate', ...GIT])].sort());
+    const tools = toolsFor(type('judge'), JUDGE_CHECK);
+    assert.deepEqual([...tools].sort(), ['Read', 'Grep', 'Glob', ...fleet(['fleet_verdict', 'fleet_escalate', ...GIT])].sort());
     assert.deepEqual(tools.slice(0, 3), ['Read', 'Grep', 'Glob'], 'the built-ins first, in the type\'s order');
     assert.equal(new Set(tools).size, tools.length, 'no name twice');
   });
 
   it('a producer (fact-gatherer, git): the produce stubs, never fleet_verdict or fleet_answer', () => {
-    const tools = toolsFor(type('fact-gatherer'), 'produce');
+    const tools = toolsFor(type('fact-gatherer'), PRODUCE);
     assert.deepEqual([...tools].sort(), ['Read', 'Grep', 'Glob', ...fleet(['fleet_handoff', 'fleet_ask', 'fleet_escalate', ...GIT])].sort());
   });
 
   it('D-P19(2): only the fleet tools the type lists, never a bare fleet name among the built-ins', () => {
     const t = type('judge');
     t.tools = t.tools.filter((n) => !GIT.includes(n));
-    const tools = toolsFor(t, 'check');
-    assert.deepEqual([...tools].sort(), ['Read', 'Grep', 'Glob', ...fleet(['fleet_verdict', 'fleet_answer', 'fleet_escalate'])].sort());
+    const tools = toolsFor(t, JUDGE_CHECK);
+    assert.deepEqual([...tools].sort(), ['Read', 'Grep', 'Glob', ...fleet(['fleet_verdict', 'fleet_escalate'])].sort());
     assert.ok(!tools.some((n) => n.startsWith('fleet_')), tools.join(','));
   });
 
-  it('D-P19(2): the role filters the list: a producer is never offered fleet_verdict or fleet_answer; a check may hand off and ask', () => {
+  it('D-P19(2): the role filters the list as the engine routes it (classify.ts roleRefusal)', () => {
     const t = type('judge');
     t.tools = [...t.tools, 'fleet_handoff', 'fleet_ask'];
-    assert.deepEqual(toolsFor(t, 'produce').filter((n) => n.startsWith('mcp__')).sort(),
-      fleet(['fleet_handoff', 'fleet_ask', 'fleet_escalate', ...GIT]).sort());
-    assert.deepEqual(toolsFor(t, 'check').filter((n) => n.startsWith('mcp__')).sort(),
-      fleet(['fleet_verdict', 'fleet_answer', 'fleet_handoff', 'fleet_ask', 'fleet_escalate', ...GIT]).sort());
+    const offered = (r: FleetRole) => toolsFor(t, r).filter((n) => n.startsWith('mcp__') && !n.includes('_git_')).sort();
+    assert.deepEqual(offered(PRODUCE), fleet(['fleet_handoff', 'fleet_ask', 'fleet_escalate']).sort(), 'a producer: never verdict or answer');
+    assert.deepEqual(offered(JUDGE_CHECK), fleet(['fleet_verdict', 'fleet_ask', 'fleet_escalate']).sort(), 'a judge\'s check: no handoff, no answer');
+    assert.deepEqual(offered({ node: 'review', fn: 'check', performer: { kind: 'agent' } }),
+      fleet(['fleet_handoff', 'fleet_ask', 'fleet_escalate']).sort(), 'an agent\'s check (a reviewer): handoff with review, never verdict');
+    assert.deepEqual(offered({ node: '@escalation', fn: 'check', performer: { kind: 'agent' } }),
+      fleet(['fleet_verdict', 'fleet_ask', 'fleet_escalate']).sort(), 'an escalation rung (Fable): verdict, no handoff');
+    assert.deepEqual(offered({ node: '@question', fn: 'check', performer: { kind: 'judge' } }),
+      fleet(['fleet_answer', 'fleet_ask', 'fleet_escalate']).sort(), 'a question rung: answer, no verdict');
   });
 
   it('D-P19(2): fleet_ask is offered only when listed', () => {
     const t = type('fact-gatherer');
     t.tools = t.tools.filter((n) => n !== 'fleet_ask');
-    assert.ok(!toolsFor(t, 'produce').includes('mcp__fleet__fleet_ask'));
+    assert.ok(!toolsFor(t, PRODUCE).includes('mcp__fleet__fleet_ask'));
   });
 
   it("'none' (Haiku) is []", () => {
@@ -214,7 +225,7 @@ describe('L2 the command and its flags (§11a)', () => {
     const f = flagsOf(tr.command.slice(1));
     const want: [string, string | true][] = [
       ['--setting-sources', ''], ['--model', 'opus'], ['--system-prompt-file', line.promptFile],
-      ['--tools', toolsFor(t, 'check').join(',')], ['--permission-mode', 'dontAsk'], ['--max-turns', '100'],
+      ['--tools', toolsFor(t, JUDGE_CHECK).join(',')], ['--permission-mode', 'dontAsk'], ['--max-turns', '100'],
       ['--plugin-dir', w.modDir], ['--strict-mcp-config', true], ['--input-format', 'stream-json'],
       ['--output-format', 'stream-json'], ['--include-partial-messages', true], ['--verbose', true], ['--effort', 'high'],
     ];
@@ -226,7 +237,7 @@ describe('L2 the command and its flags (§11a)', () => {
       attribution: false, totalTokensReminder: 'off',
       pluginConfigs: { fleet: { options: { role: 'agent', task: '7', attempt: 2, git: true } } },
     });
-    assert.deepEqual(line.tools, toolsFor(t, 'check'));
+    assert.deepEqual(line.tools, toolsFor(t, JUDGE_CHECK));
   });
 
   it('never --bare, --resume, --dangerously-skip-permissions, --debug-file, --mcp-config or a system prompt flag', async () => {
@@ -241,7 +252,7 @@ describe('L2 the command and its flags (§11a)', () => {
   it('no --effort when the type declares none; git false in the settings without type.git; maxTurns passes through', async () => {
     const t = type('fable');
     delete t.git;
-    const line = await build(t, { maxTurns: 7, tools: toolsFor(t, 'check') });
+    const line = await build(t, { maxTurns: 7, tools: toolsFor(t, JUDGE_CHECK) });
     const f = flagsOf(translateLine(line.argv, line.payload).command.slice(1));
     assert.equal(f.has('--effort'), false);
     assert.equal(f.get('--model'), 'fable');
@@ -312,7 +323,7 @@ describe('L3 the environment and the token (§11a, G443, SPIKE §14 item 4)', ()
   it('without type.git: no GIT_DIR, no GIT_WORK_TREE', async () => {
     const t = type('judge');
     delete t.git;
-    const line = await build(t, { tools: toolsFor(t, 'check') });
+    const line = await build(t, { tools: toolsFor(t, JUDGE_CHECK) });
     const env = translateLine(line.argv, line.payload).env;
     assert.equal('GIT_DIR' in env, false);
     assert.equal('GIT_WORK_TREE' in env, false);

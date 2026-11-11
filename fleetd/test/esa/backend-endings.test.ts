@@ -63,6 +63,9 @@ describe('endingToEvent: the ending map, one test per row (N1)', () => {
     ['result + fleet_escalate → escalate',
       res({ result_tool: 'fleet_escalate', result: { reason: 'The card contradicts the facts.', citations: G } }),
       { kind: 'escalate', task: TASK, reason: 'The card contradicts the facts.', citations: G }],
+    ['result + fleet_escalate with to → escalate with to (as Claude\'s)',
+      res({ result_tool: 'fleet_escalate', result: { reason: 'Needs the person.', to: 'user', citations: G } }),
+      { kind: 'escalate', task: TASK, reason: 'Needs the person.', to: 'user', citations: G }],
     ['no_result → attempt-failed no_result with the handoff',
       res({ ended_by: 'no_result', handoff: 'h-no-result' }),
       { kind: 'attempt-failed', task: TASK, failure: 'no_result', handoff: 'h-no-result' }],
@@ -125,8 +128,9 @@ describe('endings into the engine (N2–N8)', () => {
     const r = rig();
     const { spec } = await testsSpec(r);
     const type = { ...spec.type, tools: [...spec.type.tools, 'fleet_verdict'] };
-    r.h.store.tasks.update(spec.task.id, { fn: 'check' });   // the gate reads the stored row (CHECK_ONLY)
-    const l = await launchTests(r, { task: { ...spec.task, fn: 'check' }, attemptId: spec.attemptId, type });
+    // A judge-performed check (classify.ts roleRefusal); the gate reads the stored row.
+    r.h.store.tasks.update(spec.task.id, { fn: 'check', performer: { kind: 'judge' } });
+    const l = await launchTests(r, { task: { ...spec.task, fn: 'check', performer: { kind: 'judge' } }, attemptId: spec.attemptId, type });
     const args = { decision: 'escalate', notes: 'Out of scope.', notes_kind: 'clarification', citations: G };
     assert.equal(await r.esa.run(l.job, 'fleet_verdict', args), 'allow');
     assert.deepEqual(r.gate.checks.at(-1)!.call.input.notes, { kind: 'clarification', text: 'Out of scope.' }, 'the gate reads notes as the engine will');
@@ -143,8 +147,8 @@ describe('endings into the engine (N2–N8)', () => {
       const { spec } = await testsSpec(r);
       const q = r.h.store.questions.create({ task: spec.task.id, question: 'Cover the empty input?', citations: [], rung });
       const type = { ...spec.type, tools: [...spec.type.tools, 'fleet_answer'] };
-      const l = await launchTests(r, { task: { ...spec.task, fn: 'check', trigger: { question: q } }, attemptId: spec.attemptId, type });
-      assert.deepEqual(l.delegated.spec.result_tools!.map((t) => t.name).includes('fleet_answer'), true, 'offered to a check that lists it');
+      const l = await launchTests(r, { task: { ...spec.task, node: '@question', fn: 'check', performer: { kind: 'judge' }, trigger: { question: q } }, attemptId: spec.attemptId, type });
+      assert.deepEqual(l.delegated.spec.result_tools!.map((t) => t.name).includes('fleet_answer'), true, 'offered on a question rung to a type that lists it');
       r.esa.end(l.job, 'done', { ended_by: 'result', result_tool: 'fleet_answer', result: { answer: 'Yes.', citations: [] } });
       await settle();
       const ev = r.handled.find((e) => e.kind === 'answer' || (e.kind === 'attempt-failed' && e.task === l.task.id));

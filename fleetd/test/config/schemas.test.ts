@@ -334,12 +334,19 @@ describe('agents (§12, §6)', () => {
   };
   const noFleet = (t: string[]): string[] => t.filter((x) => !x.startsWith('fleet_'));
 
-  it('D-P19(2): a type must list a tool that ends a task; haiku, which runs no task, is exempt', () => {
-    refusal(variant(judge, (v) => (v.tools = noFleet(v.tools))), /a tool that ends a task/);
-    refusal(variant(implementer, (v) => (v.tools = [...noFleet(v.tools), 'fleet_ask'])), /a tool that ends a task/);
-    for (const end of ['fleet_handoff', 'fleet_verdict', 'fleet_answer', 'fleet_escalate'])
+  it('D-P19(2): a type must list fleet_handoff or fleet_escalate (one ends a task in every role); haiku, which runs no task, is exempt', () => {
+    refusal(variant(judge, (v) => (v.tools = noFleet(v.tools))), /fleet_handoff or fleet_escalate/);
+    refusal(variant(implementer, (v) => (v.tools = [...noFleet(v.tools), 'fleet_ask'])), /fleet_handoff or fleet_escalate/);
+    for (const only of ['fleet_verdict', 'fleet_answer'])   // offered on a check only, so a produce task could never end
+      refusal(variant(implementer, (v) => (v.tools = [...noFleet(v.tools), only])), /fleet_handoff or fleet_escalate/);
+    for (const end of ['fleet_handoff', 'fleet_escalate'])
       accepts(AgentTypeSchema, variant(implementer, (v) => (v.tools = [...noFleet(v.tools), end])));
     accepts(AgentTypeSchema, { name: 'haiku', model: 'haiku', system_prompt_file: 'prompts/haiku.md', tools: [], read_only: true, mcp: [], skills: [], scope: 'global' });
+  });
+
+  it('D-P19(2): the engine\'s own names (mcp__fleet__*, ask_parent) are refused in tools', () => {
+    refusal(variant(judge, (v) => (v.tools = [...v.tools, 'mcp__fleet__fleet_verdict'])), /mcp__fleet__fleet_verdict: list the fleet tools by bare name/);
+    refusal(variant(implementer, (v) => (v.tools = [...v.tools, 'ask_parent'])), /ask_parent: list the fleet tools by bare name/);
   });
 
   it('D-P19(2): the git tools are refused on a profile type, and on a claude type without git: true', () => {

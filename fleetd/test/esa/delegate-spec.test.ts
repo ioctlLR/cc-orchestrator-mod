@@ -65,7 +65,7 @@ function type(over: Partial<AgentType> = {}): AgentType {
 
 function attempt(over: Partial<DelegateAttempt> = {}): DelegateAttempt {
   return {
-    task: { id: 42, fn: 'produce' }, attemptN: 1, type: type(),
+    task: { id: 42, fn: 'produce', node: 'tests', performer: { kind: 'agent', type: 'implementer' } }, attemptN: 1, type: type(),
     worktree: `${ROOT}/worktrees/7`, artifactDir: `${ROOT}/tasks/42/artifacts`, exchangeDir: `${ROOT}/tasks/42/exchange/1`,
     firstTurn: 'TASK-MANIFEST: card src/card.md lines 1-40', ...over,
   };
@@ -104,17 +104,17 @@ test('no cwd, base, dep_dirs or on_busy; the lease and the policy hook are passe
 
 test('result tools: fleetd\'s two, with review required only for a check (review) task (X6, §10)', () => {
   assert.deepEqual(buildDelegate(input()).result_tools, resultTools({ review: false }));
-  const review = buildDelegate(input({ spec: attempt({ task: { id: 42, fn: 'check' } }) }));
+  const review = buildDelegate(input({ spec: attempt({ task: { id: 42, fn: 'check', node: 'review', performer: { kind: 'agent', type: 'reviewer' } } }) }));
   assert.deepEqual(review.result_tools, resultTools({ review: true }));
 });
 
-test('D-P19(2): the result tools are the type\'s listed fleet tools its role allows', () => {
-  const judge = type({ tools: ['read', 'fleet_verdict', 'fleet_answer', 'fleet_escalate'] });
-  const names = (fn: 'check' | 'produce') => buildDelegate(input({ spec: attempt({ type: judge, task: { id: 42, fn } }) })).result_tools!.map((t) => t.name);
-  assert.deepEqual(names('check'), ['fleet_escalate', 'fleet_verdict', 'fleet_answer']);
-  assert.deepEqual(names('produce'), ['fleet_escalate'], 'a producer is never offered fleet_verdict or fleet_answer');
-  const noEscalate = type({ tools: ['read', 'fleet_handoff'] });
-  assert.deepEqual(buildDelegate(input({ spec: attempt({ type: noEscalate }) })).result_tools!.map((t) => t.name), ['fleet_handoff']);
+test('D-P19(2): the result tools are the type\'s listed fleet tools its role allows (classify.ts roleRefusal)', () => {
+  const judge = type({ tools: ['read', 'fleet_handoff', 'fleet_verdict', 'fleet_answer', 'fleet_escalate'] });
+  const names = (task: DelegateAttempt['task']) => buildDelegate(input({ spec: attempt({ type: judge, task }) })).result_tools!.map((t) => t.name);
+  assert.deepEqual(names({ id: 42, fn: 'check', node: 'judge-tests', performer: { kind: 'judge' } }), ['fleet_escalate', 'fleet_verdict'], 'a judge\'s check');
+  assert.deepEqual(names({ id: 42, fn: 'check', node: '@question', performer: { kind: 'judge' } }), ['fleet_escalate', 'fleet_answer'], 'a question rung');
+  assert.deepEqual(names({ id: 42, fn: 'check', node: 'review', performer: { kind: 'agent', type: 'reviewer' } }), ['fleet_handoff', 'fleet_escalate'], 'an agent\'s check');
+  assert.deepEqual(names({ id: 42, fn: 'produce', node: 'tests', performer: { kind: 'agent', type: 'x' } }), ['fleet_handoff', 'fleet_escalate'], 'a producer');
 });
 
 test('tools are the type\'s; system_append is its prompt then its declared skills in order, never the first turn', () => {
