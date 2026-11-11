@@ -5,6 +5,7 @@ import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { seal } from '../src/app.ts';
 import type { Env } from '../src/env.ts';
+import { esc } from '../src/util.ts';
 import { chatUrl, inboxBody, itemBody, parseAct } from '../src/inbox.ts';
 
 const env = testEnv as unknown as Env;
@@ -60,6 +61,22 @@ describe('the inbox pages', () => {
     expect(page).toContain('href="/app/item/3"');
     expect(page).toContain('2 waiting on you');
     expect(page).not.toContain('<img');
+    ws.close();
+  });
+
+  it('the fleet page shows status on the web channel, escaped, with a Cancel per pipeline', async () => {
+    const { ws, frames } = await fleetd(() => ({ ok: true, data: {
+      counts: { running: 1, queued: 2, done: 0 }, asks_pending: 1, endpoint: { state: 'up' },
+      anthropic: [{ account: 'owner', down: { kind: 'rate_limit', reason: '<b>x</b>' } }],
+      pipelines: [{ root: 7, template: 'software', project: 'local/a/b', active: [{ task: 9, node: '<script>', state: 'running' }] }],
+    } }));
+    const page = await (await get('/app/fleet')).text();
+    expect(frames[0]).toMatchObject({ channel: 'web', call: 'status', body: {} });
+    expect(page).toContain('Pipeline 7');
+    expect(page).toContain('running 1 · queued 2');
+    expect(page).toContain(esc(JSON.stringify({ call: 'cancel', task: 7 })));
+    expect(page).toContain('&#60;script&#62; <span class="mute">task 9');
+    expect(page).not.toContain('<b>x');
     ws.close();
   });
 
@@ -131,6 +148,9 @@ describe('helpers', () => {
     expect(parseAct({ call: 'dismiss', id: 4 })).toEqual({ call: 'issue_dismiss', body: { id: 4 } });
     expect(parseAct({ call: 'dismiss', id: '4' })).toBeNull();
     expect(parseAct({ call: 'issue_dismiss', id: 4 })).toBeNull();
+    expect(parseAct({ call: 'cancel', task: 7 })).toEqual({ call: 'cancel', body: { task: 7 } });
+    expect(parseAct({ call: 'cancel', task: '7' })).toBeNull();
+    expect(parseAct({ call: 'retry', task: 7 })).toBeNull();
   });
 
   it('chatUrl carries the nonce in both tags and stays short', () => {

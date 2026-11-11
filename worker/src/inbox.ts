@@ -42,7 +42,7 @@ export function inboxBody(email: string, items: unknown[], showResolved = false)
     return `<li><a class="${i.unseen ? 'new' : ''}" href="/app/item/${Number(i.id)}">${s(i.title)}</a>${pend}${res}
 <div class="mute">${when(i.updated_at)}${typeof i.project === 'string' ? ` · ${s(i.project)}` : ''} · ${s(i.last)}</div></li>`;
   });
-  return `<h1>Fleet</h1><p class="mute">Signed in as ${esc(email)}. <a href="/app/notifications">Notifications</a></p>
+  return `<h1>Fleet</h1><p class="mute">Signed in as ${esc(email)}. <a href="/app/fleet">What's running</a> · <a href="/app/notifications">Notifications</a></p>
 ${rows.length ? `<ul class="items">${rows.join('')}</ul>` : '<p>Nothing here yet.</p>'}
 ${hidden ? `<p class="mute"><a href="/app?resolved=1">Show resolved (${hidden})</a></p>` : showResolved ? '<p class="mute"><a href="/app">Hide resolved</a></p>' : ''}`;
 }
@@ -75,6 +75,7 @@ document.addEventListener('click', (e) => {
   const ta = b.closest('.box').querySelector('textarea');
   if (body.call === 'answer') { if (!ta.value.trim()) return; body.text = ta.value; }
   if (body.call === 'deny' && ta && ta.value.trim()) body.notes = ta.value;
+  if (body.call === 'cancel' && !confirm('Cancel pipeline ' + body.task + '? This cannot be undone.')) return;
   act(b, body);
 });
 </script>`;
@@ -132,8 +133,27 @@ ${report !== undefined ? reportBox(report) : ''}
 ${pending.length || i.state === 'open' ? ACT_SCRIPT : ''}`;
 }
 
+/** The fleet page (owner, 2026-11-10): fleetd's `status` for this account, with a Cancel button on each open pipeline. */
+export function fleetBody(data: unknown): string {
+  if (!isPlainObject(data)) return '<p class="err">fleetd sent a status this page cannot read.</p>';
+  const counts = isPlainObject(data.counts) ? Object.entries(data.counts).filter(([, n]) => typeof n === 'number' && n > 0) : [];
+  const down = Array.isArray(data.anthropic) ? data.anthropic.filter((a) => isPlainObject(a) && isPlainObject(a.down)) as Record<string, any>[] : [];
+  const pipes = Array.isArray(data.pipelines) ? data.pipelines.filter(isPlainObject) : [];
+  const rows = pipes.map((p) => {
+    const active = Array.isArray(p.active) ? p.active.filter(isPlainObject) : [];
+    return `<div class="box"><b>Pipeline ${Number(p.root)}</b> · ${s(p.template)}${typeof p.project === 'string' ? ` · ${s(p.project)}` : ''}${p.parent_task ? ` <span class="mute">(spawned by task ${Number(p.parent_task)})</span>` : ''}
+<ul>${active.map((t) => `<li>${s(t.node)} <span class="mute">task ${Number(t.task)}</span> <span class="badge">${s(t.state)}</span></li>`).join('') || '<li class="mute">no unfinished node</li>'}</ul>
+${button('Cancel pipeline', { call: 'cancel', task: Number(p.root) })}<div class="out mute" role="status"></div></div>`;
+  });
+  return `<p><a href="/app">← Inbox</a> · <a href="/app/fleet">Refresh</a></p><h1>What's running</h1>
+<p class="mute">Local endpoint: ${s(isPlainObject(data.endpoint) ? data.endpoint.state : undefined)}${Number(data.asks_pending) > 0 ? ` · ${Number(data.asks_pending)} permission asks waiting (in the <a href="/app">inbox</a>)` : ''}</p>
+${down.map((a) => `<p class="err">Anthropic launches for ${s(a.account)} are held: ${s(a.down.kind)}, ${s(a.down.reason)}${a.down.until ? ` until ${when(a.down.until)}` : ''}</p>`).join('')}
+<p class="mute">Tasks (open pipelines, and the last 24 h): ${counts.map(([k, n]) => `${esc(k)} ${Number(n)}`).join(' · ') || 'none'}</p>
+${rows.join('') || '<p>No open pipelines.</p>'}${rows.length ? ACT_SCRIPT : ''}`;
+}
+
 /** A POST /app/act body, checked: only these shapes reach fleetd (and fleetd checks them again). */
-export function parseAct(b: unknown): { call: 'approve' | 'deny' | 'answer' | 'issue_dismiss'; body: Record<string, unknown> } | null {
+export function parseAct(b: unknown): { call: 'approve' | 'deny' | 'answer' | 'issue_dismiss' | 'cancel'; body: Record<string, unknown> } | null {
   if (!isPlainObject(b)) return null;
   const id = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : undefined);
   const ask = id(b.ask), check = id(b.check), question = id(b.question);
@@ -149,6 +169,7 @@ export function parseAct(b: unknown): { call: 'approve' | 'deny' | 'answer' | 'i
     if ((ask === undefined) === (check === undefined)) return null;
     return { call: 'deny', body: { ...(ask !== undefined ? { ask } : { check }), ...(notes ? { notes } : {}) } };
   }
+  if (b.call === 'cancel' && id(b.task) !== undefined) return { call: 'cancel', body: { task: b.task } };
   if (b.call === 'dismiss' && id(b.id) !== undefined) return { call: 'issue_dismiss', body: { id: b.id } };
   if (b.call === 'answer' && question !== undefined && typeof b.text === 'string' && b.text.trim() && b.text.length <= 8000) {
     return { call: 'answer', body: { question, text: b.text } };

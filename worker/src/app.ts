@@ -3,7 +3,7 @@
 import { googleAuthUrl, googleIdentity, html, problem } from './auth.ts';
 import type { Env, Props } from './env.ts';
 import { parseSub, vapidPublicKey } from './push.ts';
-import { chatUrl, failText, inboxBody, itemBody, parseAct, reportText, shell, webCall } from './inbox.ts';
+import { chatUrl, failText, fleetBody, inboxBody, itemBody, parseAct, reportText, shell, webCall } from './inbox.ts';
 import { allowed, esc } from './util.ts';
 
 const SESSION = 'fleet_session';
@@ -107,6 +107,10 @@ export async function appFetch(req: Request, env: Env): Promise<Response | null>
     const items = r.ok && typeof r.data === 'object' && r.data !== null ? (r.data as { items?: unknown }).items : undefined;
     return shell('Fleet inbox', r.ok ? inboxBody(who.email, Array.isArray(items) ? items : [], url.searchParams.get('resolved') === '1')
       : `<h1>Fleet</h1><p class="err">${esc(failText(r))}</p><p><a href="/app/notifications">Notifications</a></p>`);
+  }
+  if (path === '/app/fleet') {
+    const r = await webCall(env, who.google_sub, 'status', {});
+    return shell('Fleet: running', r.ok ? fleetBody(r.data) : `<p><a href="/app">← Inbox</a></p><p class="err">${esc(failText(r))}</p>`);
   }
   // Opening marks the item seen and mints its link nonce. shortcut: a GET, so a cross-site top-level link can mark an
   // item seen (nothing more); move the marking to a POST from the page if that ever matters.

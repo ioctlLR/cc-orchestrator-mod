@@ -76,6 +76,8 @@ describe('U1–U4 the dispatcher', () => {
     }
     assert.equal((await send(frame('create_task', { template: 'linear', input: 'x' }, 'web'))).error.code, 'forbidden_peer');
     assert.equal((await send(frame('issues', {}, 'web'))).ok, true);
+    assert.equal((await send(frame('status', {}, 'web'))).ok, true, 'the web app\'s fleet page');
+    assert.equal((await send(frame('cancel', { task: root }, 'web'))).ok, true);
     for (const call of ['issue_open', 'issues', 'issue_link']) {
       assert.equal((await send(frame(call, { id: 1 }))).error.code, 'forbidden_peer', `${call} is the web app's only`);
     }
