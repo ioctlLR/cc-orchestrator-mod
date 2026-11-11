@@ -366,6 +366,18 @@ describe('X: script acts (G380)', () => {
     assert.equal(seen.length, 3, 'delivered: no further run');
   });
 
+  it('an act that requeues its task (an outage) runs again when it is ready, never left assigned', async () => {
+    let n = 0;
+    const fn: ScriptAct = async (t) => (++n === 1 ? { kind: 'outage', task: t.id, reason: 'waiting' } : { kind: 'script', task: t.id, ok: true });
+    const r = setup({ scripts: { noop: fn } });
+    await r.s.start();
+    const t = pipelineOf(r, ACT_ONLY.name);
+    await tick(r);
+    await tick(r);
+    assert.equal(n, 2);
+    assert.equal(task(r, t).state, 'done');
+  });
+
   it('a stalled act whose task was cancelled is dropped, not run again', async () => {
     const noop = act(null);
     const r = setup({ scripts: { noop: noop.fn } });

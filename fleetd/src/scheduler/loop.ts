@@ -861,7 +861,9 @@ export class Scheduler {
         this.#reason(t, `no runner for script:${name}`);
         continue;
       }
-      if (this.#state === 'stopped') continue;
+      // Before the claim: an act that requeued its task (an outage) may not have settled yet, and a claim the guard in
+      // #runAct then refused would leave the task assigned with no act.
+      if (this.#state === 'stopped' || this.#actTasks.has(t.id)) continue;
       this.#claimAct(t, name, act);
     }
   }
