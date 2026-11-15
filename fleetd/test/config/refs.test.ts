@@ -144,6 +144,13 @@ describe('refs: every agent- or judge-performed node can complete (D-P19(2))', (
     assertOneRef(cfg, 'templates/linear.json', 'script:nosuch');
     assert.equal(cfg.templates.has('linear'), false);
   });
+  it('a check by an external fleetd does not poll (only external:ci, 2026-11-15) drops the template with a ref error', () => {
+    const t = linear();
+    t.nodes[2] = { ...t.nodes[2], function: 'check', by: 'external:dependabot' };
+    const cfg = loadWith({ templates: { linear: t } });
+    assertOneRef(cfg, 'templates/linear.json', 'external:dependabot');
+    assert.equal(cfg.templates.has('linear'), false);
+  });
   it('control: the basic tree\'s templates load', () => {
     assert.ok(loadWith({}).templates.has('linear'));
   });

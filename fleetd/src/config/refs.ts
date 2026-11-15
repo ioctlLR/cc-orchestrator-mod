@@ -8,6 +8,9 @@ import type { AgentType, Backend, EsaProfile, ProjectConfig, ResolvedAccount, Co
 /** The script acts fleetd has a runner for (daemon/wire.ts registers exactly these); a `script:<n>` node names one. */
 export const SCRIPT_NAMES = ['test', 'integrate', 'land', 'build', 'deploy', 'merge'] as const;
 export type ScriptName = typeof SCRIPT_NAMES[number];
+/** The outside statuses fleetd polls (an `external:<n>` check): CI only for now (owner, 2026-11-15; dependabot-like
+ * sources may join later). */
+export const EXTERNAL_NAMES = ['ci'] as const;
 
 export type ErrFn = (file: string, kind: ConfigError['kind'], message: string) => void;
 type Agent = AgentType & { backend: Backend };
@@ -109,10 +112,12 @@ export function checkProjects(projects: Map<string, ProjectConfig>, accounts: Re
  */
 export function checkTemplatePerformers(templates: Map<string, TemplateDef>, agents: Map<string, Agent>, err: ErrFn): void {
 	for (const [name, t] of [...templates]) {
-		// a script fleetd has no runner for would leave the node ready forever
-		const unknown = t.nodes.find((n) => n.by?.startsWith('script:') && !(SCRIPT_NAMES as readonly string[]).includes(n.by.slice(7)));
+		// a script fleetd has no runner for would leave the node ready forever; an unknown external would poll CI under another name
+		const unknown = t.nodes.find((n) => (n.by?.startsWith('script:') && !(SCRIPT_NAMES as readonly string[]).includes(n.by.slice(7)))
+			|| (n.by?.startsWith('external:') && !(EXTERNAL_NAMES as readonly string[]).includes(n.by.slice(9))));
 		if (unknown !== undefined) {
-			err(`templates/${name}.json`, 'ref', `node ${unknown.id}: fleetd has no runner for ${unknown.by} (known: ${SCRIPT_NAMES.join(', ')})`);
+			const known = unknown.by!.startsWith('script:') ? SCRIPT_NAMES : EXTERNAL_NAMES;
+			err(`templates/${name}.json`, 'ref', `node ${unknown.id}: fleetd has no runner for ${unknown.by} (known: ${known.join(', ')})`);
 			templates.delete(name);
 			continue;
 		}
