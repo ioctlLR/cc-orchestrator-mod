@@ -46,7 +46,7 @@ export function approveCall(deps: HandlerDeps): CallSpec<Req, Record<string, nev
         return {};
       }
 
-      const task = assertPendingUserCheck(deps.store, req.check!, by);
+      const task = assertPendingUserCheck(deps.store, req.check!, by, deps.config());
       await guard(() => deps.engine.handle({ kind: 'user-check', task: task.id, decision: 'accept', by }));
       return {};
     },

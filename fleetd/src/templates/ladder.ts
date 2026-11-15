@@ -193,7 +193,7 @@ function resolveAccept(v: View, node: TaskRow, rec: LadderRecord, rung: Rung, ro
  * Owner, 2026-11-15: a retry of a rounds-exhausted escalation grants exactly one more round of that kind to the escalated
  * task's pipeline, so the retried check or join proceeds as a normal round instead of hitting the same limit and climbing
  * the ladder again. Recorded on the pipeline root's notes (`round_grants`, for the merge report); D-P17's per-node
- * escalation cap bounds repeated grants.
+ * escalation cap (D-P17) sends a node's 4th and later escalations to the user rung, so past three only the person grants.
  */
 function grantRound(v: View, e: TaskRow, trigger: { kind?: string; round?: unknown } | null, rung: Rung, rec: LadderRecord): Op[] {
   if (trigger?.kind !== 'rounds' || !ROUNDS.includes(trigger.round as RoundName)) return [];

@@ -129,6 +129,8 @@ import { RETRYABLE_STATES } from '../../src/templates/states.ts';
 import { AnthropicDowns } from '../../src/anthropic/down.ts';
 import { FakeClock } from '../helpers/clock.ts';
 import { T0, memoryStore } from '../helpers/store.ts';
+import type { Store } from '../../src/store/store.ts';
+import type { TaskId } from '../../src/domain.ts';
 import { removeTree } from '../helpers/tmp.ts';
 import { FLEET_UID, OWNER_UID, PEERS, loadHarnessConfig, staticSource, type Reply } from '../helpers/socket-client.ts';
 import {
@@ -834,9 +836,41 @@ describe('deny (deny.ts)', () => {
     assert.equal(h.gate.denied.length, 0);
   });
 
+  /** A user-rung check of an escalation on `root`'s pipeline; with `qa`, the spec is in an open QA defect round. */
+  function escalationRung(store: Store, root: TaskId, qa: boolean): TaskId {
+    const subject = node(store, root, { node: 'decompose', state: 'needs-input' });
+    const esc = store.escalations.create({ task: subject, trigger: { kind: 'rounds' }, rung: 'user' });
+    const c = node(store, root, { fn: 'check', performer: { kind: 'user' }, state: 'needs-approval', node: '@escalation' });
+    store.db.prepare('UPDATE tasks SET trigger = ? WHERE id = ?').run(JSON.stringify({ escalation: esc }), c);
+    if (qa) store.db.prepare('UPDATE tasks SET notes = ? WHERE id = ?').run(JSON.stringify({ revision: { phase: 'cards', carry_snapshot: false, qa: [999] } }), root);
+    return c;
+  }
+
+  it("2026-11-15: the engineer may answer the ladder's user rung on the second account's pipeline; her own user checks stay hers", async () => {
+    const h = await start();
+    const theirs = pipeline(h.store, 'second', NESTED);
+    const rung = escalationRung(h.store, theirs, false);
+    const approval = userCheck(h.store, theirs);
+    const a = await h.attach();
+    ok(await h.callAs(a, 'deny', { check: rung, notes: 'try the other API' }));
+    refused(await h.callAs(a, 'deny', { check: approval, notes: 'no' }), 403, 'forbidden_peer');
+    assert.deepEqual(h.engine.events.map((e) => (e as { task?: number }).task), [rung]);
+  });
+
+  it('G81: a dismissal outside an open QA defect round is 409 with the reason, and nothing reaches the engine', async () => {
+    const h = await start();
+    const a = await h.attach();
+    for (const c of [userCheck(h.store, pipeline(h.store)), escalationRung(h.store, pipeline(h.store), false)]) {
+      const r = await h.callAs(a, 'deny', { check: c, notes: 'already fixed', dismiss_defects: true });
+      refused(r, 409, 'conflict');
+      assert.match(r.text, /no kept defects to dismiss/);
+    }
+    assert.equal(h.engine.events.length, 0);
+  });
+
   it('G81 (owner, 2026-11-15): { check, notes, dismiss_defects: true } sends a dismissal of the kept defects, its notes the reason', async () => {
     const h = await start();
-    const c = userCheck(h.store, pipeline(h.store));
+    const c = escalationRung(h.store, pipeline(h.store), true);
     const a = await h.attach();
     ok(await h.callAs(a, 'deny', { check: c, notes: 'already fixed', dismiss_defects: true }));
     assert.deepEqual(h.engine.events, [

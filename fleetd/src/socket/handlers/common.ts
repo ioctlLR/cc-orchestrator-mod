@@ -32,6 +32,7 @@ import type { PipelineRow } from '../../store/pipelines.ts';
 import type { Store } from '../../store/store.ts';
 import type { TaskRow } from '../../store/tasks.ts';
 import { log } from '../../util/log.ts';
+import { ESCALATION_NODE, QUESTION_NODE } from '../../templates/ladder.ts';
 import { CallError, type HandlerCtx } from '../protocol.ts';
 
 // ---------------------------------------------------------------------------------------------
@@ -146,9 +147,12 @@ export function assertRoutedTo(cfg: FleetConfig, pipeline: PipelineRow, account:
  * { check }: unknown task → 404; its pipeline's account ≠ `account` → 403; not performed by
  * user, not a check, or not needs-approval → 409.
  */
-export function assertPendingUserCheck(store: Store, id: TaskId, account: AccountName): TaskRow {
+export function assertPendingUserCheck(store: Store, id: TaskId, account: AccountName, cfg: FleetConfig): TaskRow {
   const { task, pipeline } = taskAndPipeline(store, id);
-  assertPipelineAccount(pipeline, account);
+  // The ladder's user rung reaches the engineer (userRungAccount), so the engineer may answer it on any pipeline
+  // (2026-11-15: it was raised to the engineer and refused to them); every other user check stays the pipeline's (G35).
+  if (task.node === ESCALATION_NODE || task.node === QUESTION_NODE) assertPipelineOrEngineer(cfg, pipeline, account);
+  else assertPipelineAccount(pipeline, account);
   if (task.performer?.kind !== 'user' || task.fn !== 'check') throw conflict(`task ${id} is not a user check`);
   if (task.state !== 'needs-approval') throw conflict(`task ${id} is ${task.state}, not waiting for a person`);
   return task;
