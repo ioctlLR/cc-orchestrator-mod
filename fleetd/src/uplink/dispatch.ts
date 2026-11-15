@@ -13,7 +13,7 @@ import type { AttachmentRow } from '../store/attachments.ts';
 import { routeOf, runRoute, type Route } from '../socket/server.ts';
 import type { CallSpec, Err, HandlerCtx, Ok } from '../socket/protocol.ts';
 import { fenceAnswer } from './fence.ts';
-import type { ProjectInference } from './project.ts';
+import { resolveProjectName, type ProjectInference } from './project.ts';
 
 export type Channel = 'connector' | 'web';
 
@@ -74,15 +74,15 @@ export function makeDispatcher(deps: DispatchDeps): (raw: unknown) => Promise<Re
     const ctx: HandlerCtx = { peer: { pid: 0, uid: -1, gid: -1 }, attachment: uplinkAttachment(account, deps.now()), actingAccount: account };
     let picked: { project: string; base_ref: string; base_commit: string | null } | undefined;
     let args = body;
-    if (channel === 'connector' && call === 'create_task' && typeof body.project === 'string' && deps.project !== undefined) {
-      // A short name from a phone (owner, 2026-11-06): the account's one key that is it or ends in /<it>, any case.
-      const want = body.project.toLowerCase().replace(/^\/+|\/+$/g, '');
+    // A short name from a phone (owner, 2026-11-06), for an assignment and an import (2026-11-15).
+    if (channel === 'connector' && (call === 'create_task' || call === 'parcel_import') && typeof body.project === 'string' && deps.project !== undefined) {
+      const r = resolveProjectName(deps.project.keys(account), body.project);
+      if ('error' in r) return fail(id, 'bad_request', r.error);
+      args = { ...body, project: r.key };
+    }
+    if (channel === 'connector' && call === 'parcel_import' && body.project === undefined && deps.project !== undefined) {
       const keys = deps.project.keys(account);
-      if (!keys.includes(body.project) && want !== '') {
-        const hits = keys.filter((k) => k.toLowerCase() === want || k.toLowerCase().endsWith(`/${want}`));
-        if (hits.length > 1) return fail(id, 'bad_request', `${body.project} matches several projects; name one of: ${hits.join(', ')}`);
-        if (hits.length === 1) args = { ...body, project: hits[0]! };
-      }
+      return fail(id, 'bad_request', keys.length === 0 ? 'this account has no projects' : `which project should it go into? Name one of: ${keys.join(', ')}`);
     }
     if (channel === 'connector' && call === 'create_task' && body.project === undefined && deps.project !== undefined) {
       const key = await deps.project.infer(account, body.input);

@@ -1039,6 +1039,17 @@ describe('status (status.ts)', () => {
     assert.equal(data.queued, 2);
   });
 
+  it("lists the account's own project keys, sorted, and no other account's (2026-11-15)", async () => {
+    const h = await start();
+    const mine = ok(await h.callAs(await h.attach(), 'status', {})).projects as string[];
+    const cfg = h.deps.config();
+    const want = [...cfg.projects.values()].filter((p) => p.account === 'owner').map((p) => p.key).sort();
+    assert.ok(want.length > 0, 'the harness gives the owner projects');
+    assert.deepEqual(mine, want);
+    const theirs = ok(await h.callAs(await h.attach({ account: 'second' }, PEERS.second), 'status', {}, PEERS.second)).projects as string[];
+    assert.equal(theirs.some((k) => want.includes(k)), false);
+  });
+
   it("lists the account's open pipelines with their project and unfinished node tasks; closed ones and other accounts' never", async () => {
     const h = await start();
     const s = h.store;

@@ -14,6 +14,7 @@ import { z } from 'zod';
 
 import type { ConfigError } from '../../config/types.ts';
 import { TASK_STATES, TERMINAL, type AccountName, type Fn, type TaskId, type TaskState } from '../../domain.ts';
+import { accountProjectKeys } from '../../uplink/project.ts';
 import { SeenRepo } from '../../store/seen.ts';
 import type { CallSpec } from '../protocol.ts';
 import { attachmentAccount, strict, visibleHealth, type VisibleHealth } from './common.ts';
@@ -35,6 +36,8 @@ export interface StatusRes {
   asks_pending: number;
   /** G101: how many items `unseen` would list for the account (all pages); marks nothing seen. */
   unseen: number;
+  /** The account's project keys, sorted (2026-11-15: a claude.ai chat has no other way to learn them). */
+  projects: string[];
   /** Open pipelines by root; `parent_task` only on a spawned one; `active` its unfinished node tasks in pipeline order. */
   pipelines: { root: TaskId; template: string; project: string | null; parent_task?: TaskId;
     active: { task: TaskId; node: string; state: TaskState; fn: Fn | null; state_reason?: string }[] }[];
@@ -68,6 +71,7 @@ export function statusCall(deps: HandlerDeps): CallSpec<Req, StatusRes> {
         queued: counts.queued,
         asks_pending: deps.store.asks.pending(account).length,
         unseen: new SeenRepo(deps.store).count(account),
+        projects: accountProjectKeys(deps.config(), account),
         pipelines: deps.store.pipelines.open(account).map((p) => ({
           root: p.root, template: p.template, project: deps.store.tasks.get(p.root)?.project ?? null,
           ...(p.parent_task == null ? {} : { parent_task: p.parent_task }),

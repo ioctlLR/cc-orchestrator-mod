@@ -28,12 +28,29 @@ export interface ProjectDeps {
   head?: (key: ProjectKey, ref: string) => Promise<string | undefined>;
 }
 
+/** The account's project keys, sorted (status lists them, G101 follow-up 2026-11-15; the connector resolves names among them). */
+export function accountProjectKeys(config: FleetConfig, account: AccountName): ProjectKey[] {
+  return [...config.projects.values()].filter((p) => p.account === account).map((p) => p.key).sort();
+}
+
+/**
+ * A short name from a phone (owner, 2026-11-06): the account's one key that is it or ends in /<it>, any case. The key
+ * itself, or the name unchanged when nothing matches (the handler then answers for it), or an error naming the matches.
+ */
+export function resolveProjectName(keys: readonly ProjectKey[], name: string): { key: string } | { error: string } {
+  const want = name.toLowerCase().replace(/^\/+|\/+$/g, '');
+  if (keys.includes(name as ProjectKey) || want === '') return { key: name };
+  const hits = keys.filter((k) => k.toLowerCase() === want || k.toLowerCase().endsWith(`/${want}`));
+  if (hits.length > 1) return { error: `${name} matches several projects; name one of: ${hits.join(', ')}` };
+  return { key: hits[0] ?? name };
+}
+
 export class ProjectInference {
   readonly #d: ProjectDeps;
   constructor(d: ProjectDeps) { this.#d = d; }
 
   keys(account: AccountName): ProjectKey[] {
-    return [...this.#d.config().projects.values()].filter((p) => p.account === account).map((p) => p.key).sort();
+    return accountProjectKeys(this.#d.config(), account);
   }
 
   /** The project for this request, or undefined when there is no clear answer. */

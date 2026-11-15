@@ -56,7 +56,7 @@ const DESCRIPTIONS: Record<FleetTool, string> = {
     '`input` carries the goal and what done looks like (text or an object). `project` defaults to this chat\'s project; `deps`, `priority`, `judge`, `max_attempts`, `rounds` and `active_ms` are optional. ' +
     'Returns the root task id, which fleet_status, fleet_result, fleet_cancel and fleet_retry take.',
   fleet_status:
-    'Shows the fleet for this person\'s account: tasks running and queued, the open pipelines with their project, permission asks waiting for approval (in the fleet web app), the counts by state and the local endpoint\'s health.',
+    'Shows the fleet for this person\'s account: tasks running and queued, the open pipelines with their project, permission asks waiting for approval (in the fleet web app), the counts by state, the local endpoint\'s health and the person\'s project keys.',
   fleet_result:
     'Shows what a task produced: its state and outcome, its summary and handoff, its history, its latest tool calls and the artifacts it wrote. Takes the task id (a root id from fleet_assign, or a node\'s id from a digest); ' +
     'for a pipeline\'s root it also lists the nodes. `artifact`, optional, names one of the task\'s artifacts to read (its first 64 KiB).',
@@ -213,6 +213,9 @@ async function status($: EngineInterface, options: FleetOptions): Promise<Answer
     const until = typeof dn.until === 'number' && Number.isFinite(dn.until) ? ` until ${new Date(dn.until).toISOString()}` : ''
     lines.push(`Anthropic account ${one(a.account)} is down (${one(dn.kind)}): ${one(dn.reason)}${until}.`)
   }
+  // 2026-11-15: the account's project keys, so a chat can name one.
+  const projects = Array.isArray(d.projects) ? d.projects.filter((k): k is string => typeof k === 'string').map(one) : []
+  if (projects.length > 0) lines.push(`Projects: ${projects.join(', ')}.`)
   const endpoint = isObject(d.endpoint) && typeof d.endpoint.state === 'string' ? d.endpoint.state : undefined
   if (endpoint !== undefined) lines.push(`Local endpoint: ${endpoint}.`)
   if (d.dev === true) lines.push('This is a dev fleetd.')

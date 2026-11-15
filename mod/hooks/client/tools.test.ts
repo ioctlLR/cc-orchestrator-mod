@@ -623,6 +623,15 @@ describe('fleet_status (G107)', () => {
     await w.start()
     expect(successText(await w.tool('fleet_status'))).toContain('3 unseen notices (fleet_unseen lists them).')
   })
+
+  test('2026-11-15: the account\'s project keys get a Projects line; none, no line', { options: CHAT }, async ($, on) => {
+    const w = world($, on)
+    w.fleetd.queue('status', ok({ account: 'owner', counts: {}, running: 0, queued: 0, projects: ['GitHub/Acme/widget', 'local/afward/scratch'] }))
+    w.fleetd.queue('status', ok({ account: 'owner', counts: {}, running: 0, queued: 0, projects: [] }))
+    await w.start()
+    expect(successText(await w.tool('fleet_status'))).toContain('Projects: GitHub/Acme/widget, local/afward/scratch.')
+    expect(successText(await w.tool('fleet_status'))).not.toMatch(/Projects:/)
+  })
 })
 
 describe('fleet_result (T6; G140)', () => {

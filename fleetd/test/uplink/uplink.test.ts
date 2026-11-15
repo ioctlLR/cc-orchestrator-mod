@@ -29,6 +29,7 @@ import { buildCalls } from '../../src/socket/handlers/index.ts';
 import { issueCall, issueDismissCall, issueLinkCall, issueOpenCall, issuesCall } from '../../src/socket/handlers/issue.ts';
 import { parcelImportCall } from '../../src/socket/handlers/parcel-import.ts';
 import { parcelCalls } from '../../src/socket/handlers/parcels.ts';
+import { accountProjectKeys } from '../../src/uplink/project.ts';
 import { makeDispatcher } from '../../src/uplink/dispatch.ts';
 import { fence } from '../../src/uplink/fence.ts';
 import {
@@ -263,7 +264,13 @@ describe('U11 parcels from claude.ai', () => {
         second: { ...basicJson('accounts/second.json'), google_sub: SECOND_SUB },
       } },
     });
-    return { h, send: makeDispatcher({ config: h.deps.config, server: h.server, own: [], now: () => h.clock.now() }) as (f: unknown) => Promise<any> };
+    const project = { keys: (a: string) => accountProjectKeys(h.deps.config(), a as never) } as never;
+    return {
+      h,
+      send: makeDispatcher({ config: h.deps.config, server: h.server, own: [], now: () => h.clock.now() }) as (f: unknown) => Promise<any>,
+      // with project resolution, as wire.ts gives it (2026-11-15: short names and the key list for an import)
+      sendP: makeDispatcher({ config: h.deps.config, server: h.server, own: [], now: () => h.clock.now(), project }) as (f: unknown) => Promise<any>,
+    };
   }
   const file = { kind: 'file', name: 'page.html', base64: Buffer.from('<p>hi</p>').toString('base64') };
 
@@ -294,6 +301,14 @@ describe('U11 parcels from claude.ai', () => {
     assert.match(r.error.message, /no clone yet/, 'past the account checks, at the clone');
     const q = (await send(frame('parcel_send', { note: 'n', items: [file] }))).data.data.parcel;
     assert.match((await send(frame('parcel_import', { parcel: q }, 'connector', SECOND_SUB))).error.message, /none given/, 'the second account as recipient');
+  });
+
+  it('with project resolution: a short name resolves as for an assignment; no project lists the keys', async () => {
+    const { sendP } = await parcelWorld();
+    const p = (await sendP(frame('parcel_send', { note: 'n', items: [file] }, 'connector', SECOND_SUB))).data.data.parcel;
+    assert.match((await sendP(frame('parcel_import', { parcel: p }))).error.message, /Name one of: .*local\/afward\/scratch\b/);
+    const r = await sendP(frame('parcel_import', { parcel: p, project: 'Scratch' }));
+    assert.match(r.error.message, /no clone yet/, 'resolved to local/afward/scratch and past the account checks');
   });
 });
 
