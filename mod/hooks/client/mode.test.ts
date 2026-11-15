@@ -64,7 +64,7 @@
 // nothing (step 6 adds the other subcommands, G111).
 import { test, expect, describe, mock, type Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { fakeFleetd, recordState, type FakeFleetd, type StateLog } from './fixtures/fake-fleetd.ts'
+import { err, fakeFleetd, ok, recordState, type FakeFleetd, type StateLog } from './fixtures/fake-fleetd.ts'
 import { CHAT_ALLOWLIST, DELEGATED, FLEET_TOOL_PREFIX, MODE_SECTION_ID } from './mode.ts'
 
 const SOCK = '/home/fleet/run/fleetd.sock'
@@ -596,5 +596,87 @@ describe('/fleet notify (4b)', () => {
     expect((await w.fleet('notify maybe')).text).toMatch(/notify on/)
     expect(w.writes).toEqual([])
     expect(w.state.last('notify')).toBeUndefined()
+  })
+})
+
+// Step 6's subcommands (commands.ts, 2026-11-15). S1 each sends one call with the body shown (the envelope aside) and
+// answers text from fleetd's reply; S2 malformed arguments are usage with no call; S3 a refusal is fleetd's message;
+// S4 status, answer, cancel, retry and parcels run the chat's tools (the same calls and bodies those send).
+describe('/fleet subcommands (S1–S4)', () => {
+  const body = (w: World, call: string) => w.fleetd.of(call).map(r => { const { attachment: _a, ...b } = r.body ?? {}; return b })
+
+  test('S1 approve, deny, grants, revoke: bodies and answers', { options: CHAT }, async ($, on) => {
+    const w = world($, on)
+    await w.start()
+    expect((await w.fleet('approve 5 type')).text).toMatch(/Ask 5 approved \(for every task of its agent type, until \/fleet revoke\)/)
+    expect((await w.fleet('approve 6')).text).toMatch(/Ask 6 approved \(this call only\)/)
+    expect((await w.fleet('approve spec 7')).text).toBe('Spec 7 approved.')
+    expect((await w.fleet('approve check 8')).text).toBe('Check 8 approved.')
+    expect(body(w, 'approve')).toEqual([{ ask: 5, scope: 'type' }, { ask: 6, scope: 'once' }, { spec: 7 }, { check: 8 }])
+    await w.fleet('deny 9')
+    await w.fleet('deny check 10 the spec   misses the API')
+    expect(body(w, 'deny')).toEqual([{ ask: 9 }, { check: 10, notes: 'the spec   misses the API' }])
+    w.fleetd.answer('grants', ok({ grants: [{ id: 3, agent_type: 'implementer', tool: 'Bash', scope_key: 'npm test', created_by: 'owner', created_at: 0 }] }))
+    expect((await w.fleet('grants')).text).toMatch(/- 3: implementer may Bash npm test \(by owner, 1970-01-01T00:00:00\.000Z\)/)
+    w.fleetd.answer('grants', ok({ grants: [] }))
+    expect((await w.fleet('grants judge')).text).toBe('No standing grants for judge.')
+    expect(body(w, 'grants')).toEqual([{}, { type: 'judge' }])
+    expect((await w.fleet('revoke 3')).text).toBe('Grant 3 revoked.')
+    expect(body(w, 'revoke')).toEqual([{ grant: 3 }])
+  })
+
+  test('S1 pause, resume, stop, gc, endpoints, token: empty bodies, answers from the reply', { options: CHAT }, async ($, on) => {
+    const w = world($, on)
+    await w.start()
+    w.fleetd.answer('pause', ok({ state: 'paused' }))
+    expect((await w.fleet('pause')).text).toMatch(/paused: no new launches.*fleetd restart/)
+    w.fleetd.answer('stop', ok({ state: 'stopped', stopping: 2 }))
+    expect((await w.fleet('stop')).text).toMatch(/stopped: no new launches; 2 local job\(s\) stopping/)
+    w.fleetd.answer('resume', ok({ state: 'running' }))
+    expect((await w.fleet('resume')).text).toBe('The fleet is running.')
+    w.fleetd.answer('gc', ok({ retention: 1, stale: { marked: 2, cancelled: 0 }, incoming: 0 }))
+    expect((await w.fleet('gc')).text).toBe('gc: 1 artifact dir(s) past retention removed; 2 pipeline(s) marked stale, 0 cancelled; 0 push quarantine dir(s) pruned.')
+    w.fleetd.answer('endpoints', ok({ health: { state: 'up' }, since: 0, models: { 'flash-next': { state: 'ready' } }, key: { ok: true } }))
+    expect((await w.fleet('endpoints')).text).toBe('llama-router: up since 1970-01-01T00:00:00.000Z; router key ok.\nModels: flash-next (ready).')
+    w.fleetd.answer('endpoints', ok({ health: { state: 'down', reason: 'unreachable', message: 'connect ECONNREFUSED' }, since: 0, models: {} }))
+    expect((await w.fleet('endpoints')).text).toBe('llama-router: down (connect ECONNREFUSED) since 1970-01-01T00:00:00.000Z.')
+    w.fleetd.answer('token', ok({ accounts: [{ account: 'owner', present: true, expiresAt: 0, expiring: true }, { account: 'second', present: false, refused: 'mode', expiring: false }] }))
+    expect((await w.fleet('token')).text).toBe('owner: token present, expires 1970-01-01T00:00:00.000Z (soon: fleet token set at the fleet host)\nsecond: no usable token (mode)')
+    for (const c of ['pause', 'stop', 'resume', 'gc', 'token']) expect(body(w, c)).toEqual([{}])
+    expect(body(w, 'endpoints')).toEqual([{}, {}])
+  })
+
+  test('S2 malformed arguments are usage, and nothing is sent', { options: CHAT }, async ($, on) => {
+    const w = world($, on)
+    await w.start()
+    for (const a of ['approve', 'approve x', 'approve 5 forever', 'approve spec', 'deny', 'deny 1 2', 'revoke', 'revoke 0',
+      'grants a b', 'pause now', 'cancel', 'cancel 1 2', 'retry -1', 'cancel 1234567890123456', 'answer 4', 'answer x hi', 'parcels sideways', 'status now']) {
+      expect((await w.fleet(a)).text).toMatch(/^fleet: .*\nUsage:\n/)
+    }
+    for (const c of ['approve', 'deny', 'revoke', 'grants', 'pause', 'cancel', 'retry', 'answer', 'parcel_list', 'status']) expect(w.fleetd.of(c)).toEqual([])
+  })
+
+  test("S3 a refusal is fleetd's message", { options: CHAT }, async ($, on) => {
+    const w = world($, on)
+    await w.start()
+    w.fleetd.answer('pause', err('forbidden_peer', "pause is the engineer's"))
+    expect((await w.fleet('pause')).text).toMatch(/pause is the engineer's/)
+  })
+
+  test('S4 status, answer, cancel, retry and parcels send what the tools send', { options: CHAT }, async ($, on) => {
+    const w = world($, on)
+    await w.start()
+    w.fleetd.answer('status', ok({ running: 1, queued: 0 }))
+    expect((await w.fleet('status')).text).toMatch(/^Fleet status: 1 running, 0 queued\./)
+    expect((await w.fleet('answer 4 use   the second one')).text).toMatch(/Question 4 is answered/)
+    expect(body(w, 'answer')).toEqual([{ question: 4, text: 'use   the second one' }])
+    await w.fleet('cancel 12')
+    await w.fleet('retry 13')
+    expect(body(w, 'cancel')).toEqual([{ task: 12 }])
+    expect(body(w, 'retry')).toEqual([{ task: 13 }])
+    w.fleetd.answer('parcel_list', ok({ parcels: [] }))
+    await w.fleet('parcels')
+    await w.fleet('parcels out')
+    expect(body(w, 'parcel_list').map(b => b.box)).toEqual(['in', 'out'])
   })
 })

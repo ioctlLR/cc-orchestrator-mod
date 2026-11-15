@@ -208,7 +208,8 @@ export interface ParcelListReq { box: 'in' | 'out' }
 export interface ParcelListEntry { id: number; from: AccountName; to: AccountName; note_preview: string; items: number; at: number; imported: boolean }
 export interface ParcelListRes { parcels: ParcelListEntry[] }
 
-const listSchema = strict({ box: z.enum(['in', 'out']) });
+// box defaults to 'in' (2026-11-15): the connector's tool documents that default and passes the arguments as given.
+const listSchema = strict({ box: z.enum(['in', 'out']).default('in') });
 
 /** The note's first line, whole when ≤ 80 chars, else its first 80 chars + '…'. */
 function notePreview(note: string): string {

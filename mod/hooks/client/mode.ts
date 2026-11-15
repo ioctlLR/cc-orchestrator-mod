@@ -13,6 +13,7 @@ import type { EngineInterface, On, PromptComposeSection } from 'claude-code'
 import type { FleetOptions } from '../options.ts'
 import { modeKey } from '../lib/mode-key.ts'
 import { TOOL_SCHEMAS } from '../lib/schemas.ts'
+import { COMMANDS_USAGE, SUBCOMMANDS, runCommand } from './commands.ts'
 
 export const FLEET_TOOL_PREFIX = 'mcp__fleet__'
 /** The built-ins a chat keeps in orchestrator mode, besides the fleet's own tools (DESIGN §10). */
@@ -104,7 +105,7 @@ async function setMode($: EngineInterface, on: boolean): Promise<void> {
   } catch { /* the mirror is the band's; the mode stands */ }
 }
 
-const USAGE = 'Usage: /fleet on | /fleet off | /fleet notify on | /fleet notify off'
+const USAGE = `Usage: /fleet on | /fleet off | /fleet notify on | /fleet notify off\n${COMMANDS_USAGE}`
 
 /** `/fleet notify on|off` (4b): this chat's notices, whatever the mode; nothing is stored. */
 async function runNotify($: EngineInterface, arg: string): Promise<{ text: string }> {
@@ -121,11 +122,12 @@ async function runNotify($: EngineInterface, arg: string): Promise<{ text: strin
   }
 }
 
-/** `/fleet on|off` and `/fleet notify on|off`; other arguments change nothing (step 6 adds the other subcommands, G111). */
+/** `/fleet on|off`, `/fleet notify on|off`, and step 6's subcommands (commands.ts); other arguments change nothing. */
 async function runFleet($: EngineInterface, options: FleetOptions, args: string): Promise<{ text: string }> {
   const arg = args.trim()
   const words = arg.split(/\s+/)
   if (words[0] === 'notify') return runNotify($, words.slice(1).join(' '))
+  if (SUBCOMMANDS.includes(words[0]!)) return runCommand($, options, words, arg)
   if (arg !== 'on' && arg !== 'off') {
     return { text: `fleet: orchestrator mode is ${modeOn ? 'on' : 'off'} here. ${USAGE}` }
   }
@@ -190,11 +192,11 @@ export async function startMode($: EngineInterface, options: FleetOptions): Prom
   modeOn = false
   notifyOn = false
   try {
-    // Step 6 extends this one registration with the other subcommands (G111).
+    // One registration for every subcommand (G111).
     await $.command.register({
       name: 'fleet',
-      description: 'Orchestrator mode for this project (/fleet on|off), or fleet notices for this chat only (/fleet notify on|off)',
-      argumentHint: 'on|off|notify on|notify off',
+      description: 'Orchestrator mode (/fleet on|off), notices for this chat (/fleet notify on|off), and the fleet\'s levers: status, approve, deny, grants, revoke, pause, resume, stop, gc, endpoints, token, parcels, answer, cancel, retry',
+      argumentHint: 'on|off|notify|status|approve|deny|grants|revoke|pause|resume|stop|gc|endpoints|token|parcels|answer|cancel|retry',
     })
   } catch { /* the guard and the stored mode do not depend on it */ }
   try {

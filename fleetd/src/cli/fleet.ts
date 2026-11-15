@@ -53,6 +53,7 @@ const USAGE = [
   '       fleet project add <checkout> --account <a> [--source local|GitHub --org <o>] [--socket <path>]',
   '       fleet project remove <source>/<org>/<repo> [--purge] [--socket <path>]',
   '       fleet project merge-json <source>/<org>/<repo> get [<field>] | set <field> <value> | clear <field> [--socket <path>]',
+  '       fleet pause | resume | stop | gc [--socket <path>]',
 ].join('\n');
 
 async function routerKeySet(args: string[]): Promise<void> {
@@ -298,6 +299,42 @@ async function projectMergeJsonCmd(args: string[]): Promise<void> {
   }
 }
 
+// pause, resume, stop, gc (2026-11-15; DESIGN §5 Paused, §4 Cleanup): the engineer's household-wide levers, by peer uid.
+const OWNER_CALLS = ['pause', 'resume', 'stop', 'gc'] as const;
+
+function ownerCallText(call: string, d: Record<string, any>): string {
+  // G385: the scheduler's state is in memory only, so a restart (and `fleet deploy`) runs again.
+  const lasts = 'until fleet resume or a fleetd restart (fleet deploy restarts it)';
+  if (call === 'pause') return d.state === 'stopped' ? 'fleet is stopped; pause changes nothing (fleet resume to run again)'
+    : `fleet paused: no new launches, local jobs hold at their next tool boundary, ${lasts}`;
+  if (call === 'resume') return `fleet ${d.state === 'running' ? 'running' : String(d.state)}`;
+  if (call === 'stop') return `fleet stopped: no new launches; stopping ${Number(d.stopping)} local job(s) with a handoff, ${lasts}`;
+  return `gc: ${Number(d.retention)} artifact dir(s) past retention removed; ${Number(d.stale?.marked)} pipeline(s) marked stale, `
+    + `${Number(d.stale?.cancelled)} cancelled; ${Number(d.incoming)} push quarantine dir(s) pruned`;
+}
+
+async function ownerCallCmd(call: string, args: string[]): Promise<void> {
+  let socketFlag: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--socket' || a.startsWith('--socket=')) {
+      const v = a === '--socket' ? args[++i] : a.slice('--socket='.length);
+      if (v === undefined || v === '') throw new UsageError('--socket needs a value');
+      socketFlag = v;
+    } else throw new UsageError(`unknown argument ${a}`);
+  }
+  const socket = socketFlag !== undefined ? path.resolve(socketFlag) : fleetSocket();
+  let reply;
+  try {
+    reply = await callFleetd(socket, call, {});
+  } catch (error) {
+    if (error instanceof SocketError) throw new Refusal(error.message);
+    throw error;
+  }
+  if (reply.status !== 200 || reply.json?.ok !== true) throw new Refusal(replyMessage(reply));
+  process.stdout.write(`${ownerCallText(call, reply.json.data as Record<string, any>)}\n`);
+}
+
 async function main(argv: string[]): Promise<number> {
   const [cmd, sub, ...rest] = argv;
   try {
@@ -340,6 +377,10 @@ async function main(argv: string[]): Promise<number> {
     }
     if (cmd === 'project' && sub === 'remove') {
       await projectRemoveCmd(rest);
+      return 0;
+    }
+    if ((OWNER_CALLS as readonly string[]).includes(cmd ?? '')) {
+      await ownerCallCmd(cmd!, sub === undefined ? rest : [sub, ...rest]);
       return 0;
     }
     throw new UsageError(cmd === undefined ? 'no command' : `unknown command ${[cmd, sub].filter(Boolean).join(' ')}`);

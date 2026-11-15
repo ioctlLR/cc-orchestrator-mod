@@ -44,7 +44,7 @@
 // - Arrival (G69): in the same transaction, store.issues.raise({ account: recipient, kind:
 //   'parcel', standalone_key: 'parcel:<id>', title, text }); title and text name the sender (its
 //   account key or one of its names) and hold none of the note, text, URLs or item names.
-// - list { box: 'in' | 'out' } (required) → { parcels: [{ id, from, to, note_preview, items, at,
+// - list { box?: 'in' | 'out' } (default 'in', 2026-11-15: the connector's documented default) → { parcels: [{ id, from, to, note_preview, items, at,
 //   imported }] }: in = recipient is me, out = sender is me; by id ascending; items = the item
 //   count; at = created_at; imported = imported_at !== null; note_preview = the note's first line,
 //   whole when ≤ 80 chars, else its first 80 chars + '…'.
@@ -299,7 +299,8 @@ describe('parcel_list', () => {
     assert.deepEqual(ok(await e.as('owner', 'parcel_list', { box: 'out' })).parcels.map((p: { id: number }) => p.id), [a, b]);
     assert.deepEqual(ok(await e.as('owner', 'parcel_list', { box: 'in' })).parcels.map((p: { id: number }) => p.id), [c]);
     assert.deepEqual(ok(await e.as('second', 'parcel_list', { box: 'out' })).parcels.map((p: { id: number }) => p.id), [c]);
-    for (const body of [{}, { box: 'all' }, { box: 'in', extra: 1 }]) refused(await e.as('owner', 'parcel_list', body), 400, 'bad_request', JSON.stringify(body));
+    assert.deepEqual(ok(await e.as('owner', 'parcel_list', {})).parcels.map((p: { id: number }) => p.id), [c], 'no box is the inbox');
+    for (const body of [{ box: 'all' }, { box: 'in', extra: 1 }]) refused(await e.as('owner', 'parcel_list', body), 400, 'bad_request', JSON.stringify(body));
   });
 });
 

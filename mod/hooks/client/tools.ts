@@ -114,6 +114,11 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 const isId = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
 
+/** A tool run from `/fleet` (commands.ts): its arguments as the tool takes them. */
+export async function runChatTool($: EngineInterface, options: FleetOptions, name: FleetTool, args: Args): Promise<Answer> {
+  return runTool($, options, name, args)
+}
+
 async function runTool($: EngineInterface, options: FleetOptions, name: FleetTool, e: object): Promise<Answer> {
   try {
     const args = argsOf(e)

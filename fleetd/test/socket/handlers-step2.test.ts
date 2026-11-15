@@ -509,11 +509,20 @@ describe('guide (guide.ts)', () => {
 describe('gc (gc.ts)', () => {
   const f = factoryOf('gc.ts', 'gcCall');
 
-  it('is registered as gc, not acting', async () => {
+  it('is registered as gc, acting, with no envelope (2026-11-15: `fleet gc` from a terminal)', async () => {
     const { h, cleanup, tasks } = await start(f);
     const spec = f()(Object.assign(h.deps, { paths: { tasks }, cleanup }));
     assert.equal(spec.name, 'gc');
-    assert.equal(spec.acting, false);
+    assert.equal(spec.acting, true);
+    assert.equal(spec.envelope, false);
+  });
+
+  it("the engineer's uid needs no attachment; fleetd's own uid is 403 and no pass runs", async () => {
+    const { h, cleanup } = await start(f);
+    refused(await h.call('gc', {}, PEERS.fleet), 403, 'forbidden_peer');
+    assert.deepEqual(cleanup.calls, []);
+    ok(await h.call('gc', {}, PEERS.owner));
+    assert.equal(cleanup.calls.filter((c) => c === 'retention').length, 1);
   });
 
   it("runs retention and stale once each, now, and answers their counts (§4 Cleanup)", async () => {

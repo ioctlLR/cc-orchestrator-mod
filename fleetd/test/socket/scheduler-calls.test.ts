@@ -14,9 +14,10 @@
 // handlers-step2.test.ts:551 (pause, resume and stop leave LATER_CALLS; token stays) (G393).
 //
 // Rules pinned here [sources]:
-//   C1 Each is registered under its name, acting: false, body strict {} (any key 400).
-//   C2 The ATTACHMENT's account must be the engineer, as gc (G343): the engineer's chat
-//      may; any other account's chat is 403 forbidden_peer and the scheduler is not called. (G394:
+//   C1 Each is registered under its name, acting: true with no envelope (2026-11-15, so `fleet pause|resume|stop`
+//      works from a terminal), body strict {} (any key 400).
+//   C2 The PEER's account must be the engineer, as gc (G343): the engineer's uid may, attached or not; any other
+//      account, fleetd's uid or a non-account uid is 403 forbidden_peer and the scheduler is not called. (G394:
 //      §9 calls them the owner's tools; they act household-wide.)
 //   C3 pause → scheduler.pause(), answers { state: scheduler.state() } after it; resume likewise; stop →
 //      scheduler.stop(), answers { state, stopping: <its return> } at once (it never waits for a handoff: a
@@ -94,11 +95,12 @@ for (const [name, file, exportName] of CALLS) {
   describe(`${name} (${file})`, () => {
     const f = factoryOf(file, exportName);
 
-    it(`C1 is registered as ${name}, not acting, and leaves LATER_CALLS`, async () => {
+    it(`C1 is registered as ${name}, acting with no envelope, and leaves LATER_CALLS`, async () => {
       const { h, sched } = await start(f);
       const spec = f()(Object.assign(h.deps, { scheduler: sched }));
       assert.equal(spec.name, name);
-      assert.equal(spec.acting, false);
+      assert.equal(spec.acting, true);
+      assert.equal(spec.envelope, false);
       assert.equal(Object.hasOwn(LATER_CALLS, name), false);
       assert.equal(Object.hasOwn(LATER_CALLS, 'token'), false, 'token left LATER_CALLS too (4k)');
     });
@@ -108,6 +110,16 @@ for (const [name, file, exportName] of CALLS) {
       refused(await h.callAs(await h.attach({ account: 'second' }, PEERS.second), name, {}, PEERS.second), 403, 'forbidden_peer');
       assert.deepEqual(sched.calls, []);
       ok(await h.callAs(await h.attach(), name, {}));
+      assert.deepEqual(sched.calls, [name]);
+    });
+
+    it(`C2 the engineer's uid needs no attachment (fleet ${name}); fleetd's uid and a non-account uid are 403`, async () => {
+      const { h, sched } = await start(f);
+      refused(await h.call(name, {}, PEERS.fleet), 403, 'forbidden_peer');
+      refused(await h.call(name, {}, PEERS.other), 403, 'forbidden_peer');
+      refused(await h.call(name, {}, PEERS.second), 403, 'forbidden_peer');
+      assert.deepEqual(sched.calls, []);
+      ok(await h.call(name, {}, PEERS.owner));
       assert.deepEqual(sched.calls, [name]);
     });
 

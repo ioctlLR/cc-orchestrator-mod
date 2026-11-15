@@ -127,6 +127,11 @@ function argsOf(e: object): Args {
 /** What a tool answers when its hook fails (the `.catch`): the call never falls through to core. */
 const failed = (name: ParcelTool): Answer => deny(withStance(`fleet: ${name} could not complete in the mod`, 'retrying may help'))
 
+/** A tool run from `/fleet` (commands.ts): its arguments as the tool takes them. */
+export async function runParcelTool($: EngineInterface, options: FleetOptions, name: ParcelTool, args: Record<string, unknown>): Promise<Answer> {
+  return runTool($, options, name, args)
+}
+
 async function runTool($: EngineInterface, options: FleetOptions, name: ParcelTool, e: object): Promise<Answer> {
   try {
     const args = argsOf(e)
