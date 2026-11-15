@@ -37,7 +37,7 @@ export function deliverResult(engine: { handle(ev: EngineEvent): Promise<void> }
 }
 
 /**
- * Owner, 2026-11-09 (a scout's answers.md): when an attempt ends `done`, each regular file directly in its artifact dir
+ * Owner, 2026-11-09 (a scout's answers.md): when an attempt ends `done` (or `returned`, D-P7: a returned.md), each regular file directly in its artifact dir
  * is indexed as an `output` artifact named by its file name, so fleet_result and download links reach it; the file
  * itself already stays with the task. Checked as esa/events.ts checks a spill (a worker can plant anything there): no
  * link, no FIFO, at most ARTIFACT_MAX_BYTES, the opened file the one listed. A name fleetd already indexed as another

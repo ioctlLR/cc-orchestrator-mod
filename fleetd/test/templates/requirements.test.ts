@@ -181,6 +181,24 @@ describe('D-P7: §4 Revisions\' line is the requirements and done criteria', () 
     assert.equal((notes(spec).revision as { phase?: string }).phase, 'spent');
   });
 
+  it('a spec-change while a re-approval waits joins it: it parks too, and the person\'s accept lifts the pause', async () => {
+    const { spec, c1, esc } = await blockedCard();
+    // card 2 escalates too; after card 1's scope change, its rung answers with a spec change while the re-approval waits
+    const c2 = h.store.tasks.children(spec).find((r) => r !== c1)!;
+    await drain(h, { implement: [{ outcome: 'blocked' }] }, { defaults: true, only: (t) => t.root === c2 && t.node !== '@escalation' });
+    const esc2 = one(h.store, c2, '@escalation');
+    await run(h, esc2.id);
+    await h.engine.handle(verdict(esc, 'spec-revision', { notes: { kind: 'scope-change', text: 'requirement 2 cannot hold' }, revised: [group('spec v2')] }));
+    await h.engine.handle(verdict(esc2.id, 'spec-revision', { notes: { kind: 'spec-change', text: 'split acceptance 2' }, revised: [group('spec v3')] }));
+    h.engine.promote();
+    const again = latest(h.store, spec, 'approve');
+    assert.equal(row(h.store, again.id).state, 'needs-approval');
+    assert.equal((notes(spec).revision as { phase?: string }).phase, 'reapproval');
+    await answer(h, again.id, { user: 'accept', by: 'owner' });
+    assert.equal(h.store.pipelines.get(c1)?.waiting_reapproval, false);
+    assert.equal(h.store.pipelines.get(c2)?.waiting_reapproval, false);
+  });
+
   it('scope-change (the requirements change): the person re-approves, even in notice mode', async () => {
     const { spec, c1, esc } = await blockedCard();
     await h.engine.handle(verdict(esc, 'spec-revision', { notes: { kind: 'scope-change', text: 'requirement 2 cannot hold' }, revised: [group('spec v2')] }));

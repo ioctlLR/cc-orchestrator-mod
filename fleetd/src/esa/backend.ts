@@ -633,7 +633,7 @@ export class EsaBackend implements AgentBackend {
 
   #toEngine(a: Attempt, ev: EngineEvent): void {
     // A refused result fails the attempt (harness) rather than leaving it running (backends/ending.ts).
-    if (ev.kind === 'handoff' && ev.outcome === 'done') keepOutputs(this.#d.store.artifacts, a.spec.task.id, a.spec.artifactDir);
+    if (ev.kind === 'handoff' && (ev.outcome === 'done' || ev.outcome === 'returned')) keepOutputs(this.#d.store.artifacts, a.spec.task.id, a.spec.artifactDir);
     deliverResult(this.#d.engine, ev, (stage, err) => log('error', stage === 'event' ? 'esa: engine event failed'
       : 'esa: failing the attempt after a refused result failed too', { ev, attempt: a.spec.attemptId, err }));
   }

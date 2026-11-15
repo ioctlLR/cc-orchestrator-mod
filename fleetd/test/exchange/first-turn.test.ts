@@ -683,6 +683,23 @@ const TRIGGERS: { name: string; shape: string; trigger: Record<string, unknown> 
 ];
 
 describe('3f RT4: an escalation\'s rung', () => {
+  it('D-P7: a rung over a card task gets its spec pipeline\'s input (the requirements), delivered; a question rung does not', async () => {
+    const { f, rung, attempt, exch } = rungFixture('escalation');
+    const spec = seedPipeline(f.store, { template: 'spec' });
+    f.store.db.prepare('UPDATE pipelines SET template_def = ? WHERE root = ?').run(JSON.stringify({ name: 'spec', input: 'requirements', nodes: [] }), spec);
+    const spawn = seedTask(f.store, spec, { node: 'spawn-cards', fn: 'spawn', state: 'done' });
+    f.store.db.prepare('UPDATE pipelines SET parent_task = ? WHERE root = ?').run(spawn, f.card);
+    new DiskArtifacts({ store: f.store, paths: f.p }).writeArtifact(f.store.tasks.get(spec)!, 'requirements', 'Dates are UTC. Done when the widget shows them.');
+    const t = await buildWith(f, rung, attempt, exch, { role: { type: JUDGE } });
+    assert.ok(t.text.includes(`The spec pipeline's input "requirements" (pipeline ${spec}`), t.text);
+    const delivered = t.groups.flatMap((g) => g.citations.map((c) => c.path)).filter((p) => p.startsWith(path.join(exch, String(spec))));
+    assert.equal(delivered.length, 1, JSON.stringify(t.groups));
+    assert.match(fs.readFileSync(delivered[0]!, 'utf8'), /Dates are UTC/);
+    const q = rungFixture('question');
+    const tq = await buildWith(q.f, q.rung, q.attempt, q.exch, { role: { type: JUDGE } });
+    assert.ok(!tq.text.includes('pipeline\'s input'), tq.text);
+  });
+
   it('the trigger kind and reason, its citations, the task\'s inputs, handoff, send-back notes and round counters', async () => {
     const { f, rung, attempt, exch, own } = rungFixture('escalation');
     f.store.tasks.update(f.task, { notes: { send_back: `${HOSTILE} send-back notes`, from: 99 } });

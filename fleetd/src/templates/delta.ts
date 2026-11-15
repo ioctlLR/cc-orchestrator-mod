@@ -192,6 +192,8 @@ function scopeChange(v: View, spec: TaskId, e: TaskRow, ev: Verdict, rung: TaskI
   // G81 (owner, 2026-11-15): a scope change inside an open QA defect round keeps its `qa`: the kept defects still need
   // cards after the re-approval. A spent round's `qa` is not carried (its defects already became cards).
   const prior = revision(v, spec);
+  // A spec change while a re-approval is pending joins it: the person's accept is what lifts the cards' pause.
+  if (prior?.phase === 'reapproval') kept = undefined;
   const qa = prior?.qa !== undefined && prior.phase !== 'spent' ? { qa: prior.qa } : {};
   if (kept !== undefined && (specName === undefined || ev.revised === undefined)) throw new Error(`spec change on ${spec}: it needs the revised spec as \`revised\``);
   const rev: RevisionRecord = { phase: kept !== undefined ? 'cards' : 'reapproval', carry_snapshot: ev.carry_snapshot ?? false, ...qa };

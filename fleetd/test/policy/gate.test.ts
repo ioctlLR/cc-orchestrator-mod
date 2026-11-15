@@ -1205,8 +1205,11 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
 
     it('D-P7 gate.returned: only a node reading the input of a pipeline a person started may return it', async () => {
       const returned = call('fleet_handoff', { outcome: 'returned', summary: '1. no done criteria', citations: [] });
-      const facts = seedAttempt(h, { node: 'facts' });                  // software-like facts reads `card`, its input
+      // software-like facts reads `card`, its input, and declares an output, as the spec's draft does: a returned
+      // handoff with no citations is allowed there (a missing done criterion has nothing to cite); a done one is not.
+      const facts = seedAttempt(h, { node: 'facts', out: ['fact-sheet'] });
       assert.equal((await check(facts, returned)).allow, true);
+      assert.equal((await check(facts, call('fleet_handoff', { outcome: 'done', summary: 's', citations: [] })) as { rule?: string }).rule, 'gate.citations');
       const review = seedAttempt(h, { node: 'review' });                // reads nothing of the person's
       const r = await check(review, returned) as { allow: boolean; rule?: string; reason?: string };
       assert.deepEqual([r.allow, r.rule], [false, 'gate.returned']);

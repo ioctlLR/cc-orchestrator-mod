@@ -1091,7 +1091,7 @@ export class ClaudeBackend implements AgentBackend {
 
   #toEngine(run: Run, ev: EngineEvent): void {
     // A refused result fails the attempt (harness) rather than leaving it running (backends/ending.ts).
-    if (ev.kind === 'handoff' && ev.outcome === 'done') keepOutputs(this.#d.store.artifacts, run.spec.task.id, run.spec.artifactDir);
+    if (ev.kind === 'handoff' && (ev.outcome === 'done' || ev.outcome === 'returned')) keepOutputs(this.#d.store.artifacts, run.spec.task.id, run.spec.artifactDir);
     deliverResult(this.#d.engine, ev, (stage, e) => run.log('error', stage === 'event' ? 'claude: engine event failed'
       : 'claude: failing the attempt after a refused result failed too', { kind: ev.kind, attempt: run.spec.attemptId, error: errText(e) }));
   }

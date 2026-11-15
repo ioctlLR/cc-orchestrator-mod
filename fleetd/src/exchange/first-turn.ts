@@ -218,6 +218,13 @@ export async function buildFirstTurn(d: FirstTurnDeps, o: { task: TaskId; attemp
     if (s !== undefined) sections.push(s);
   }
 
+  // D-P7 (owner, 2026-11-15): a rung deciding an escalation tells a spec change from a scope change by the person's
+  // requirements and done criteria, so it gets the spec pipeline's input, unless its subject already reads it.
+  if (task.node === ESCALATION_NODE) {
+    const s = specInput(d, subject, deliver);
+    if (s !== undefined) sections.push(s);
+  }
+
   const back = sendBack(subject.notes);
   if (back !== undefined) {
     const q = quote(back.text, 'send-back notes');
@@ -269,6 +276,20 @@ export async function buildFirstTurn(d: FirstTurnDeps, o: { task: TaskId; attemp
     manifest,
     undelivered: sections.flatMap((s) => s.undelivered),
   };
+}
+
+/** The input of the subject's spec pipeline (its parent's pipeline, or its own at the top), as the input loop cites one. */
+function specInput(d: FirstTurnDeps, subject: TaskRow, deliver: (sender: TaskId, groups: CitationGroup[]) => Delivery): Section | undefined {
+  const parent = d.store.pipelines.get(subject.root)?.parent_task;
+  const spec = parent === null || parent === undefined ? subject.root : d.store.tasks.get(parent)?.root;
+  const p = spec === undefined ? undefined : d.store.pipelines.get(spec);
+  const root = spec === undefined ? undefined : d.store.tasks.get(spec);
+  const name = (p?.template_def as { input?: unknown } | undefined)?.input;
+  if (p === undefined || root === undefined || typeof name !== 'string' || (spec === subject.root && subject.in_artifacts.includes(name))) return undefined;
+  const value = d.artifacts.readArtifact(root, name);
+  if (value === undefined) return undefined;
+  const groups = isGroups(value) ? value : [{ header: `${name}: the input of ${p.template} pipeline ${root.id}`, citations: [{ path: artifactFile(d.paths, root.id, name) }] }];
+  return { intro: [`The ${p.template} pipeline's input "${name}" (pipeline ${root.id}; for a spec, the person's requirements and done criteria):`], ...deliver(root.id, groups) };
 }
 
 /**

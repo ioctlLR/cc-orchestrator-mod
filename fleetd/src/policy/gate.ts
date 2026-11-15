@@ -422,7 +422,8 @@ export class PolicyGate {
       tree,
       artifactDir: ref.ctx.task.artifactDir, exchangeDir: ref.ctx.task.exchangeDir,
       headerWords: this.#deps.config().policy.citation_header_words,
-      required: task.out_artifacts.length > 0,
+      // D-P7: a returned handoff carries no output, and a missing done criterion has nothing to cite.
+      required: task.out_artifacts.length > 0 && !(call.tool === 'fleet_handoff' && call.input.outcome === 'returned'),
     });
     if (!r.ok) return { allow: false, rule: 'gate.citations', reason: r.reason };
     if (revised.length > 0) {
