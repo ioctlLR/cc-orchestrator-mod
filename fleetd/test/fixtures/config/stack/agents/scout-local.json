@@ -5,6 +5,5 @@
   "tools": ["read", "grep", "find", "ls", "write", "fleet_handoff", "fleet_escalate", "fleet_ask"],
   "read_only": true,
   "skills": [],
-  "max_questions": 1,
-  "scope": "project"
+  "max_questions": 1
 }

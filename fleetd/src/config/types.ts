@@ -55,7 +55,6 @@ export interface AgentType {
 	active_ms?: number;
 	max_questions?: number;
 	max_turns?: number; /* G441; absent: no turn limit (D-P19(4)) */
-	scope: 'project' | 'global';
 	local_equivalent?: string | string[]; /* a list is G25's future form (chooseType picks) */
 	grey?: string[]; /* G12 */
 }
@@ -113,7 +112,6 @@ export interface MergeConfig {
 	network_exceptions: { package: string; hosts: string[] }[];
 	land: 'pr' | 'build';
 	build?: string;
-	remote?: string;
 	ci_checks?: string[];
 	approval: 'standing' | 'report';
 	gradle?: { root: string; tasks: string[] };

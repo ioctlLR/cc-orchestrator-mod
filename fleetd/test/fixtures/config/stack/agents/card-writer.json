@@ -6,6 +6,5 @@
   "read_only": true,
   "skills": ["card-scoping"],
   "effort": "high",
-  "git": true,
-  "scope": "project"
+  "git": true
 }

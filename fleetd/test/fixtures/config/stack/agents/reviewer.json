@@ -5,6 +5,5 @@
   "tools": ["read", "bash", "grep", "find", "ls", "fleet_handoff", "fleet_escalate", "fleet_ask"],
   "read_only": false,
   "bash_prefixes": ["npm test", "node --test"],
-  "skills": ["review"],
-  "scope": "project"
+  "skills": ["review"]
 }

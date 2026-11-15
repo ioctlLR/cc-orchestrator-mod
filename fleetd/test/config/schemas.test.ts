@@ -377,6 +377,11 @@ describe('agents (§12, §6)', () => {
     }
   });
 
+  it('a retired scope key (removed 2026-11-15) is read as nothing, and is no longer required', () => {
+    for (const scope of ['project', 'global', 'junk']) assert.equal('scope' in accepts(AgentTypeSchema, variant(judge, (v) => (v.scope = scope))), false);
+    accepts(AgentTypeSchema, variant(judge, (v) => delete v.scope));
+  });
+
   it('home_binds paths are relative to home or ~/..., never absolute or escaping', () => {
     accepts(AgentTypeSchema, variant(implementer, (v) => (v.home_binds = [{ path: '.cache/uv', writable: true }, { path: '~/.rustup' }])));   // 7g G567: a writable ~/.rustup is refused (hardening.test.ts)
     for (const bad of ['/home/afward/.ssh', '/etc', '../other', '~/../other', 'a/../../b', '', '~',
@@ -386,12 +391,6 @@ describe('agents (§12, §6)', () => {
     rejects(AgentTypeSchema, variant(implementer, (v) => (v.home_binds = [{ path: '.cache', writable: 'yes' }])));
     rejects(AgentTypeSchema, variant(implementer, (v) => (v.home_binds = [{ path: '.cache', rw: true }])));
     rejects(AgentTypeSchema, variant(implementer, (v) => (v.home_binds = ['.cache'])));
-  });
-
-  it('scope is project or global', () => {
-    accepts(AgentTypeSchema, variant(judge, (v) => (v.scope = 'global')));
-    rejects(AgentTypeSchema, variant(judge, (v) => (v.scope = 'repo')));
-    rejects(AgentTypeSchema, variant(judge, (v) => delete v.scope));
   });
 
   it('grey entries are non-empty strings (G12)', () => {
@@ -579,6 +578,7 @@ describe('merge (§12, §4 Merge, §4 Bootstrap, G18)', () => {
 
   it('land is pr or build', () => {
     rejects(MergeSchema, variant(merge, (v) => (v.land = 'push')));
+    assert.equal('remote' in MergeSchema.parse(variant(merge, (v) => (v.remote = 'origin'))), false, 'remote is retired (2026-11-15)');
     rejects(MergeSchema, variant(merge, (v) => delete v.land));
   });
 

@@ -84,8 +84,9 @@ const dropRetired = (keys: readonly string[]) => (v: unknown): unknown => {
 	return o;
 };
 
-/** Keys a deployed agents/*.json may still hold, read as nothing: `mcp` (removed 2026-11-15, owner: no MCP servers for agent types). */
-const RETIRED_AGENT_KEYS = ['mcp'];
+/** Keys a deployed agents/*.json may still hold, read as nothing: `mcp` (removed 2026-11-15, owner: no MCP servers for agent types)
+ * and `scope` (removed 2026-11-15, owner: nothing read it). */
+const RETIRED_AGENT_KEYS = ['mcp', 'scope'];
 
 export const AgentTypeSchema = z.preprocess(dropRetired(RETIRED_AGENT_KEYS), z.strictObject({
 	name: nonEmpty,
@@ -110,7 +111,6 @@ export const AgentTypeSchema = z.preprocess(dropRetired(RETIRED_AGENT_KEYS), z.s
 	active_ms: posInt.optional(),
 	max_questions: posInt.optional(),
 	max_turns: posInt.optional(),   // G441; no default (D-P19(4)); ESA has no turn limit yet, so a profile type's is not enforced
-	scope: z.enum(['project', 'global']),
 	local_equivalent: z.union([nonEmpty, z.array(nonEmpty).min(1)]).optional(),   // a list: G25
 	grey: z.array(nonEmpty).optional(),
 }).superRefine((a, ctx) => {
@@ -222,7 +222,10 @@ export const LoopsSchema = z.strictObject({
 
 // ---- merge (§12, §4 Merge, §4 Bootstrap; G18) ----
 
-export const MergeSchema = z.strictObject({
+/** Keys a deployed merge.json may still hold, read as nothing: `remote` (removed 2026-11-15, owner: landing uses the project's `forge_remote`). */
+const RETIRED_MERGE_KEYS = ['remote'];
+
+export const MergeSchema = z.preprocess(dropRetired(RETIRED_MERGE_KEYS), z.strictObject({
 	target: nonEmpty,
 	unit_test: nonEmpty,
 	ecosystems: z.array(nonEmpty),
@@ -231,7 +234,6 @@ export const MergeSchema = z.strictObject({
 	network_exceptions: z.array(z.strictObject({ package: nonEmpty, hosts: z.array(nonEmpty) })),
 	land: z.enum(['pr', 'build']),
 	build: nonEmpty.optional(),
-	remote: nonEmpty.optional(),
 	ci_checks: z.array(nonEmpty).optional(),
 	approval: z.enum(['standing', 'report']),
 	// D-P10: the Gradle root (the dir with settings.gradle*, repo-relative) and the tasks the bootstrap warms.
@@ -244,7 +246,7 @@ export const MergeSchema = z.strictObject({
 }).superRefine((m, ctx) => {
 	if (m.land === 'build' && m.build === undefined)
 		ctx.addIssue({ code: 'custom', path: ['build'], message: 'build is required when land is build' });
-});
+}));
 
 // ---- esa-profiles (§12; ESA validateProfiles) ----
 

@@ -59,7 +59,7 @@ const PROFILES: Record<string, EsaProfile> = { implement: { model: 'qwen-27b', k
 function type(over: Partial<AgentType> = {}): AgentType {
   return {
     name: 'implementer', profile: 'implement', system_prompt_file: 'prompts/implementer.md',
-    tools: ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'fleet_handoff', 'fleet_escalate', 'fleet_ask'], read_only: false, skills: [], scope: 'project', ...over,
+    tools: ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'fleet_handoff', 'fleet_escalate', 'fleet_ask'], read_only: false, skills: [], ...over,
   };
 }
 

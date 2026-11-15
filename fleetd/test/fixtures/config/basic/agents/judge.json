@@ -6,6 +6,5 @@
   "read_only": true,
   "skills": ["review"],
   "effort": "high",
-  "git": true,
-  "scope": "project"
+  "git": true
 }

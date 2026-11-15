@@ -8,6 +8,5 @@
   "skills": [],
   "active_ms": 2700000,
   "max_questions": 2,
-  "scope": "project",
   "grey": ["Bash:npm publish", "Bash:git push"]
 }

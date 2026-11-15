@@ -7,6 +7,5 @@
   "skills": ["review", "card-scoping"],
   "effort": "high",
   "git": true,
-  "scope": "project",
   "max_turns": 50
 }

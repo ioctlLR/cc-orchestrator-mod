@@ -4,6 +4,5 @@
   "system_prompt_file": "prompts/haiku.md",
   "tools": [],
   "read_only": true,
-  "skills": [],
-  "scope": "global"
+  "skills": []
 }

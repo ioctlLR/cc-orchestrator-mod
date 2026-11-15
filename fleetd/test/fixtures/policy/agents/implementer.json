@@ -6,6 +6,5 @@
   "read_only": false,
   "home_binds": [{ "path": ".cache/uv", "writable": true }, { "path": "~/.cargo/bin" }],
   "skills": [],
-  "scope": "project",
   "grey": ["Bash:npm publish", "Bash:git push"]
 }

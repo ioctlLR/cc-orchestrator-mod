@@ -6,6 +6,5 @@
   "read_only": true,
   "skills": [],
   "git": true,
-  "scope": "project",
   "max_turns": 50
 }
