@@ -30,10 +30,16 @@ describe('closePort completion (D-P7)', () => {
     const questions = '1. No done criteria.\n2. Requirement 2 conflicts with DESIGN §4 Merge.';
     w.store.tasks.update(returned, { notes: { returned: { task: 9, summary: questions } } });
     w.store.db.prepare("UPDATE pipelines SET state = 'cancelled' WHERE root IN (?, ?)").run(returned, plain);
+    // Owner, 2026-11-15: a direct task (a scout) may return its input too; its completion says "input".
+    const task = seedPipeline(w.store, { template: '@task' });
+    w.store.tasks.update(task, { notes: { returned: { task: 11, summary: 'Which project do you mean?' } } });
+    w.store.db.prepare("UPDATE pipelines SET state = 'cancelled' WHERE root = ?").run(task);
     w.port.cleanup(returned);
     w.port.cleanup(plain);
+    w.port.cleanup(task);
     await w.port.settled();
-    assert.equal(w.raised.length, 2);
+    assert.equal(w.raised.length, 3);
+    assert.match(w.raised[2]?.text ?? '', /^task \d+ returned your input with questions[\s\S]*Which project do you mean\?$/);
     assert.equal(w.raised[0]?.kind, 'completion');
     assert.ok(w.raised[0]?.text.endsWith(questions), w.raised[0]?.text);
     assert.match(w.raised[0]?.text ?? '', /returned your requirements with questions/);

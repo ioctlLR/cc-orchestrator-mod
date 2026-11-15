@@ -64,7 +64,9 @@ export function planDelta(v: View, ev: Extract<EngineEvent, { kind: 'delta' }>):
   if (rev?.phase !== 'delta') throw new Error(`delta for ${spec}: no revision round awaits one (${rev?.phase ?? 'none open'})`);
   const why = deltaRefusal(ev.delta, cardPipelines(v, spec), rev.qa !== undefined);
   if (why !== null) throw new Error(`delta refused: ${why}`);
-  const ops: Op[] = [{ op: 'patch-notes', task: spec, patch: { revision: { ...rev, phase: 'spent' } } }];
+  const ops: Op[] = [{ op: 'patch-notes', task: spec, patch: { revision: { ...rev, phase: 'spent' } } },
+    // D-P7: a spec change held its escalated card until the delta decided it; a re-approval has already lifted the rest.
+    ...cardPipelines(v, spec).filter((p) => p.state === 'open' && p.waiting_reapproval).map((p): Op => ({ op: 'set-reapproval', root: p.root, on: false }))];
   for (const r of ev.delta.cancelled) ops.push({ op: 'cancel-pipeline', root: r });
   if (ev.delta.added.length > 0) ops.push(...spawnAdded(v, spec, ev.delta.added));
   // 3h (G476): a revised card's files are copied from the delta's writer into the card root's own dir.
@@ -179,13 +181,16 @@ function clarification(v: View, spec: TaskId, e: TaskRow, text: string, ev: Verd
 /**
  * A scope change, or with `kept` (D-P7, owner 2026-11-15: a revision that keeps the requirements and done criteria needs
  * no re-approval, whatever it does to the spec) a spec change: the approval instance carrying the revised spec is marked
- * REQUIREMENTS_KEPT, so the engine accepts it at entry and decompose follows; the cards are not paused, the round starts
- * at phase cards, and the change is listed with the clarifications for the merge report.
+ * REQUIREMENTS_KEPT, so the engine accepts it at entry and decompose follows; the round starts at phase cards and records
+ * `spec_change`, so its check-cards judge confirms the requirements are kept with them in hand (owner, 2026-11-15) before
+ * the change goes in the merge report (routing.ts specChangeCheck), or turns it into a scope change (planSpecChangeRefused).
+ * Only the escalated card is held (paused) until the delta decides it. Either kind supersedes what an earlier round left
+ * open between the approval and the card spawn (a waiting approval, a decompose or check-cards), so exactly one approval
+ * is open and it carries the newest spec.
  */
 function scopeChange(v: View, spec: TaskId, e: TaskRow, ev: Verdict, rung: TaskId, kept?: string): Op[] {
   const def = v.def(spec);
-  const approve = def.nodes.find((n) => n.function === 'check' && n.by === 'user' && n.approval === 'spec')
-    ?? def.nodes.find((n) => n.function === 'check' && n.by === 'user' && n.approval !== 'merge');
+  const approve = specApproval(def);
   if (approve === undefined) throw new Error(`scope change on ${spec}: template ${def.name} has no approval to re-run`);
   const specName = approve.in?.[0];
   const carriesSpec = specName !== undefined && ev.revised !== undefined;
@@ -196,27 +201,70 @@ function scopeChange(v: View, spec: TaskId, e: TaskRow, ev: Verdict, rung: TaskI
   if (prior?.phase === 'reapproval') kept = undefined;
   const qa = prior?.qa !== undefined && prior.phase !== 'spent' ? { qa: prior.qa } : {};
   if (kept !== undefined && (specName === undefined || ev.revised === undefined)) throw new Error(`spec change on ${spec}: it needs the revised spec as \`revised\``);
-  const rev: RevisionRecord = { phase: kept !== undefined ? 'cards' : 'reapproval', carry_snapshot: ev.carry_snapshot ?? false, ...qa };
+  const rev: RevisionRecord = kept !== undefined
+    ? { phase: 'cards', carry_snapshot: ev.carry_snapshot ?? false, ...qa, spec_change: { text: kept, task: e.id } }
+    : { phase: 'reapproval', carry_snapshot: ev.carry_snapshot ?? false, ...qa };
   // An escalated card task waits under the pause; one of the spec's own nodes is superseded,
   // since decompose and check-cards run again after the re-approval.
   const first: Op[] = e.root === spec
     ? (TERMINAL.has(e.state) ? [] : [{ op: 'state', task: e.id, to: 'cancelled', reason: 'superseded by the scope change (§4 Revisions)' }])
     : retry(e, 'scope change: waits for the re-approval');
+  const stale = staleRoundNodes(v, spec, approve.id, e.id);
   if (kept !== undefined && specName !== undefined) {
     return [
-      ...(e.root === spec ? first : retry(e, 'spec change recorded')),
+      ...first, ...stale,
+      ...(e.root !== spec ? [{ op: 'set-reapproval', root: e.root, on: true } as Op] : []),
       { op: 'create-node', root: spec, node: approve.id, deps: [],
         fields: { out_artifacts: [specName], notes: { [REQUIREMENTS_KEPT]: true } }, write: [{ name: specName, value: ev.revised, from: rung }] },
       { op: 'patch-notes', task: spec, patch: { revision: rev } },
-      { op: 'append-note', task: spec, key: 'clarifications', value: { text: kept, task: e.id, spec_change: true } },
     ];
   }
   return [
-    ...first,
+    ...first, ...stale,
     ...cardPipelines(v, spec).filter((p) => p.state === 'open').map((p): Op => ({ op: 'set-reapproval', root: p.root, on: true })),
     { op: 'create-node', root: spec, node: approve.id, deps: [],
       ...(carriesSpec ? { fields: { out_artifacts: [specName] }, write: [{ name: specName, value: ev.revised, from: rung }] } : {}) },
     { op: 'patch-notes', task: spec, patch: { revision: rev } },
+  ];
+}
+
+/** The spec approval node: the one marked `approval: spec`, else the first non-merge user check. */
+function specApproval(def: TemplateDef) {
+  return def.nodes.find((n) => n.function === 'check' && n.by === 'user' && n.approval === 'spec')
+    ?? def.nodes.find((n) => n.function === 'check' && n.by === 'user' && n.approval !== 'merge');
+}
+
+/** Open spec nodes from the approval up to the card spawn (an earlier round's approval, decompose, check-cards), superseded. */
+function staleRoundNodes(v: View, spec: TaskId, approve: string, except: TaskId): Op[] {
+  const nodes = v.def(spec).nodes;
+  const from = nodes.findIndex((n) => n.id === approve);
+  const to = nodes.findIndex((n, i) => i > from && n.function === 'spawn');
+  const ids = new Set(nodes.slice(from, to < 0 ? undefined : to).map((n) => n.id));
+  return v.nodes(spec).filter((t) => t.id !== except && ids.has(t.node))
+    .flatMap((t) => supersedeTask(t, 'superseded by a newer revision of the spec (§4 Revisions)'));
+}
+
+/**
+ * D-P7 (owner, 2026-11-15): the judge at a spec change's check-cards found a requirement or done criterion that does not
+ * hold under the revised spec (its spec-revision of kind scope-change): the round's delta is dropped, every open card is
+ * paused, and the person re-approves the revised spec (the auto-accepted approval instance still holds it), as after a
+ * scope change; decompose and check-cards run again after the accept.
+ */
+export function planSpecChangeRefused(v: View, c: NodeCtx, ev: Verdict): Plan {
+  if (c.task.state !== 'running') throw new Error(`verdict for task ${c.task.id}, which is ${c.task.state}`);
+  const spec = c.pipeline.root;
+  const rev = revision(v, spec);
+  const approve = specApproval(c.def);
+  if (approve === undefined || rev?.spec_change === undefined) throw new Error(`spec-revision at ${c.task.id}: no spec change to refuse`);
+  const text = notesText(ev.notes);
+  const { spec_change: _, ...rest } = rev;
+  return [
+    { op: 'end-attempt', task: c.task.id, end: { state: 'done' } },
+    { op: 'state', task: c.task.id, to: 'done', reason: `the spec change does not keep the requirements: ${text}` },
+    ...cardPipelines(v, spec).filter((p) => p.state === 'open').map((p): Op => ({ op: 'set-reapproval', root: p.root, on: true })),
+    { op: 'create-node', root: spec, node: approve.id, deps: [] },
+    { op: 'patch-notes', task: spec, patch: { revision: { ...rest, phase: 'reapproval' } } },
+    { op: 'append-note', task: spec, key: 'spec_approvals', value: { check: c.task.id, decision: 'judge-requirements-changed', by: 'judge', notes: text } },
   ];
 }
 

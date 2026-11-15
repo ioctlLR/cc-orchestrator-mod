@@ -1219,6 +1219,21 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
       assert.equal((await check(spawned, returned) as { rule?: string }).rule, 'gate.returned');
     });
 
+    it('D-P7 (owner, 2026-11-15): check-cards in a spec change\'s round may answer spec-revision, kind scope-change only', async () => {
+      const cc = seedAttempt(h, { type: judge, node: 'check-cards', fn: 'check' });
+      const spec = rootOf(cc);
+      h.store.db.prepare('UPDATE pipelines SET template_def = ? WHERE root = ?').run(JSON.stringify(h.cfg.templates.get('spec-like')), spec);
+      const rev = (n: unknown) => call('fleet_verdict', { decision: 'spec-revision', notes: n, citations: [] });
+      const scope = { kind: 'scope-change', text: 'done criterion 3 no longer holds' };
+      // no spec change open: the rung rule as before
+      assert.equal((await check(cc, rev(scope)) as { rule?: string }).rule, 'gate.revision-rung');
+      h.store.tasks.update(spec, { notes: { revision: { phase: 'cards', carry_snapshot: false, spec_change: { text: 'split 2', task: 1 } } } });
+      assert.equal((await check(cc, rev(scope))).allow, true, 'no revised file needed: the revised spec stands');
+      const r = await check(cc, rev({ kind: 'spec-change', text: 'x' })) as { rule?: string; reason?: string };
+      assert.equal(r.rule, 'gate.revision-notes');
+      assert.match(r.reason ?? '', /re-approves/);
+    });
+
     it('gate.revision-notes: spec-revision on an escalation rung needs { kind, text } notes', async () => {
       const reason = 'a spec-revision\'s notes are { "kind": "scope-change", "text": ... } when the person\'s requirements or done criteria change (the person re-approves), { "kind": "spec-change", "text": ... } when the spec changes but they do not, or { "kind": "clarification", "text": ... } when it only clarifies';
       const gate = seedAttempt(h, { type: judge, node: 'judge-tests', fn: 'check' });

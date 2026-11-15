@@ -49,6 +49,7 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 function specDecisionText(a: Record<string, unknown>): string {
   if (a.decision === 'notice') return 'went on with a notice (not asked)';
   if (a.decision === 'not-asked') return `not asked: ${str(a.reason)}`;
+  if (a.decision === 'judge-requirements-changed') return `a judge found the spec change does not keep your requirements, so it came to you: ${str(a.notes)}`;
   const how = a.decision === 'accept' ? 'accepted' : 'sent back';
   return `${how} by ${str(a.by) || '?'}${typeof a.notes === 'string' ? `: ${a.notes}` : ''}`;
 }
@@ -82,7 +83,7 @@ export class CheckReports {
     if (!merge) return out.join('\n');
 
     const clar = arr(rec(root?.notes).clarifications).map(rec);
-    if (clar.length > 0) out.push('', '== Clarifications ==', ...clar.map((c) => `- ${str(c.text)}${c.spec_change === true ? ' (the spec was revised; your requirements kept)' : ''}`));
+    if (clar.length > 0) out.push('', '== Clarifications ==', ...clar.map((c) => `- ${str(c.text)}${c.spec_change === true ? (c.judge_confirmed !== undefined ? ' (the spec was revised; a judge confirmed your requirements are kept)' : ' (the spec was revised)') : ''}`));
     // D-P7's trial (owner, 2026-11-15): each decision at the spec approval, with the person's notes.
     const decided = arr(rec(root?.notes).spec_approvals).map(rec);
     if (decided.length > 0) {

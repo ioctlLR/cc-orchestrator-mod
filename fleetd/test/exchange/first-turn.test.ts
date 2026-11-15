@@ -843,6 +843,28 @@ describe('3h RV1–RV3: decompose in a revision round sees the existing cards (G
   });
 });
 
+describe('D-P7 (owner, 2026-11-15): check-cards in a spec change\'s round', () => {
+  it('gets the requirements, the reviser\'s notes fenced and the role line; outside such a round, none of them', async () => {
+    const { f, spec } = revisionFixture({ phase: 'cards', spawned: true });
+    new DiskArtifacts({ store: f.store, paths: f.p }).writeArtifact(f.store.tasks.get(spec)!, 'requirements', 'Dates are UTC. Done when SC-REQ shows.');
+    const check = seedTask(f.store, spec, { node: 'check-cards', fn: 'check', state: 'running', seq: 10 });
+    f.store.tasks.update(check, { in_artifacts: ['spec', 'cards[]'] });
+    f.store.db.prepare('UPDATE tasks SET performer = ? WHERE id = ?').run(JSON.stringify({ kind: 'judge' }), check);
+    const attempt = f.store.attempts.start({ task: check, endpoint: 'anthropic', model: 'opus', account: 'owner', agent_type_def: {}, template_def: {} });
+    const exch = ensureExchangeDir(f.p, check, attempt, 1);
+    const judge = claudeType('judge', ['Read', 'Grep', 'Glob', 'fleet_verdict']);
+    const plain = await buildWith(f, check, attempt, exch, { role: { type: judge } });
+    assert.ok(!plain.text.includes('spec change'), plain.text);
+    f.store.tasks.update(spec, { notes: { revision: { phase: 'cards', carry_snapshot: false, spec_change: { text: `${HOSTILE} split acceptance 2`, task: 4 } } } });
+    const t = await buildWith(f, check, attempt, exch, { role: { type: judge } });
+    assert.ok(outsideFences(t.text).some((l) => l.startsWith('This round comes from a spec change: the reviser says')), t.text);
+    assert.ok(t.text.includes(`The spec pipeline's input "requirements" (pipeline ${spec}`), t.text);
+    assert.ok(allFenced(t.text, HOSTILE), t.text);
+    const delivered = t.groups.flatMap((g) => g.citations).filter((c) => inDir(c.path, exch)).map((c) => fs.readFileSync(c.path, 'utf8'));
+    assert.ok(delivered.some((x) => x.includes('SC-REQ')), JSON.stringify(delivered));
+  });
+});
+
 describe('3h RV4 (G595): check-cards in a round sees delta.json and its card files', () => {
   async function rv4(o: { cardsJson?: boolean; rev?: boolean } = {}) {
     const { f, spec, cards, dec } = revisionFixture({ phase: 'cards', spawned: true });

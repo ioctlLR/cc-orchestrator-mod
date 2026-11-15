@@ -56,7 +56,7 @@ import { DEFECTS, revisionCards } from '../templates/artifacts.ts';
 import { checkCards, checkDefects, checkDelta, REASON_MAX } from '../templates/cards.ts';
 import { deltaRefusal, dismissRefusal } from '../templates/delta.ts';
 import { ESCALATION_NODE, notesText } from '../templates/ladder.ts';
-import { returnRefusal, type RevisionRecord } from '../templates/routing.ts';
+import { returnRefusal, specChangeCheck, type RevisionRecord } from '../templates/routing.ts';
 import type { Clock } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import type { CitationValidator, TreeView } from './citations.ts';
@@ -116,6 +116,7 @@ export class GateError extends Error {
 
 /** The tools whose citations are validated at the check (§4a Out). */
 const RESULT_TOOLS = new Set(['fleet_handoff', 'fleet_ask', 'fleet_verdict', 'fleet_answer', 'fleet_escalate', 'ask_parent']);
+const SPEC_CHANGE_NOTES = 'here a spec-revision says the spec change does not keep the person\'s requirements and done criteria: notes { "kind": "scope-change", "text": ... } naming the requirement or done criterion; the person then re-approves';
 const REVISION_RUNG = 'spec-revision is decided only on a rung deciding an escalation; here, escalate with notes saying what is wrong in the card or spec';
 const REVISION_NOTES = 'a spec-revision\'s notes are { "kind": "scope-change", "text": ... } when the person\'s requirements or done criteria change (the person re-approves), { "kind": "spec-change", "text": ... } when the spec changes but they do not, or { "kind": "clarification", "text": ... } when it only clarifies';
 
@@ -356,6 +357,13 @@ export class PolicyGate {
     };
   }
 
+  /** D-P7: whether the task is the judge check confirming a spec change (routing.ts specChangeCheck over the stored records). */
+  #specChangeCheck(task: TaskRow): boolean {
+    const rev = (this.#deps.store.tasks.get(task.root)?.notes as { revision?: RevisionRecord } | null)?.revision;
+    const def = this.#deps.store.pipelines.get(task.root)?.template_def as TemplateDef | undefined;
+    return def !== undefined && Array.isArray(def.nodes) && specChangeCheck(rev, def, task.node);
+  }
+
   /** Why this rung's dismiss-defects verdict cannot be routed, or null (delta.ts dismissRefusal over the stored records). */
   #dismissRefusal(task: TaskRow, notes: unknown): string | null {
     if (task.node !== ESCALATION_NODE) return 'dismiss-defects is decided only on an escalation rung; here, escalate with notes saying why the kept defects should be dismissed';
@@ -384,7 +392,11 @@ export class PolicyGate {
     }
     // 3k: the engine throws on a spec-revision anywhere but an escalation rung, and reads string notes as a
     // clarification (routing.ts, delta.ts planRevision), both after the call was allowed; so deny them in-turn.
-    if (call.tool === 'fleet_verdict' && call.input.decision === 'spec-revision') {
+    if (call.tool === 'fleet_verdict' && call.input.decision === 'spec-revision' && this.#specChangeCheck(task)) {
+      // D-P7 (owner, 2026-11-15): the judge confirming a spec change answers "the requirements change" this way only.
+      const n = call.input.notes as { kind?: unknown } | undefined;
+      if (typeof n !== 'object' || n === null || n.kind !== 'scope-change') return { allow: false, rule: 'gate.revision-notes', reason: SPEC_CHANGE_NOTES };
+    } else if (call.tool === 'fleet_verdict' && call.input.decision === 'spec-revision') {
       if (task.node !== ESCALATION_NODE) return { allow: false, rule: 'gate.revision-rung', reason: REVISION_RUNG };
       const n = call.input.notes as { kind?: unknown } | undefined;
       if (typeof n !== 'object' || n === null || (n.kind !== 'scope-change' && n.kind !== 'spec-change' && n.kind !== 'clarification')) {

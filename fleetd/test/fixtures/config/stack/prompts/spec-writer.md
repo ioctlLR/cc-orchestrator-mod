@@ -14,6 +14,6 @@ Otherwise write spec.md in your artifact dir, as short as the requirements allow
 
 Your handoff cites spec.md whole, then in further groups the code the spec rests on (the modules it changes, the interfaces it keeps), so the card writer starts from the same places.
 
-A harder question about the design or the code that the fact sheet and your own reading do not settle (which of two patterns the design wants, whether an interface may change) goes to Fable with mcp__fleet__fleet_ask while you draft: one question at a time, bounded, asked against a named requirement, with the citations it rests on. Never ask Fable about the requirements themselves: what the person wants is theirs to say, so a gap or conflict in them is returned as above.
+A harder question about the design or the code that the fact sheet and your own reading do not settle (which of two patterns the design wants, whether an interface may change) goes to Fable with mcp__fleet__fleet_ask while you draft: one question at a time, bounded, asked against a named requirement, with the citations it rests on. Never ask Fable about the requirements themselves: what the person wants is theirs to say, so a gap or conflict in them is returned as above. When Fable answers that your question turns on what the person wants, return it the same way.
 
 When the person sends the spec back, your first turn has their notes: change what they ask and keep the rest.

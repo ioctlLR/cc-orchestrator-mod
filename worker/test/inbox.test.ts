@@ -155,13 +155,15 @@ describe('helpers', () => {
     expect(itemBody({ issue, events: [], pending: [{ kind: 'question', id: 1, task: 2, question: 'q' }] }, undefined, null)).not.toContain('Dismiss');
   });
 
-  it('D-P7: a drafted-spec notice offers Cancel pipeline while it is the latest event and the item is open', () => {
+  it('D-P7: a drafted-spec notice offers Cancel pipeline while the pipeline is open, whatever came after it', () => {
     const issue = { id: 8, title: 'Spec drafted', kind: 'spec-drafted', state: 'open', root: 12 };
     const notice = { at: 1, kind: 'spec-drafted', text: 'The spec goes on to cards' };
+    const later = { at: 2, kind: 'wait', text: 'waiting for the GPU' };
     const cancel = '{&#34;call&#34;:&#34;cancel&#34;,&#34;task&#34;:12}';
-    expect(itemBody({ issue, events: [notice], pending: [] }, undefined, null)).toContain(cancel);
-    expect(itemBody({ issue, events: [notice, { at: 2, kind: 'completion', text: 'done' }], pending: [] }, undefined, null)).not.toContain(cancel);
-    expect(itemBody({ issue: { ...issue, state: 'resolved' }, events: [notice], pending: [] }, undefined, null)).not.toContain(cancel);
+    expect(itemBody({ issue, events: [notice, later], pending: [], pipeline_open: true }, undefined, null)).toContain(cancel);
+    expect(itemBody({ issue: { ...issue, state: 'resolved' }, events: [notice], pending: [], pipeline_open: true }, undefined, null)).toContain(cancel);
+    expect(itemBody({ issue, events: [notice], pending: [], pipeline_open: false }, undefined, null)).not.toContain(cancel);
+    expect(itemBody({ issue, events: [later], pending: [], pipeline_open: true }, undefined, null)).not.toContain(cancel);
   });
 
   it('parseAct', () => {

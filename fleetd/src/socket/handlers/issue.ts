@@ -38,6 +38,8 @@ export interface IssueRes {
   issue: IssueRow; events: IssueEvent[]; pending: Pending[];
   /** The issue's pipeline's project (owner, 2026-11-08); null for a standalone issue or a pipeline with none. */
   project: string | null;
+  /** D-P7: whether the issue's pipeline is still open (the web app offers Cancel pipeline on a drafted spec while it is). */
+  pipeline_open: boolean;
   /** Only when the call carried a nonce: whether it is this issue's chat-link nonce. */
   link?: 'verified' | 'not-verified';
 }
@@ -82,7 +84,8 @@ const projectOf = (store: Store, issue: IssueRow): string | null =>
   issue.root === null ? null : store.tasks.get(issue.root)?.project ?? null;
 
 const detail = (d: IssueDeps, issue: IssueRow): IssueRes =>
-  ({ issue, events: d.store.issues.events(issue.id), pending: pendingOf(d.store, d.config(), issue), project: projectOf(d.store, issue) });
+  ({ issue, events: d.store.issues.events(issue.id), pending: pendingOf(d.store, d.config(), issue), project: projectOf(d.store, issue),
+    pipeline_open: issue.root !== null && d.store.pipelines.get(issue.root)?.state === 'open' });
 
 const nonceOf = (store: Store, id: number): string | null =>
   (row(store.db, 'SELECT nonce FROM issues WHERE id = ?', id)?.nonce as string | null | undefined) ?? null;

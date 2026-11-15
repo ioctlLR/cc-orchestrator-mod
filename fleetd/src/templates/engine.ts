@@ -975,7 +975,7 @@ export class TemplateEngine {
    * goes on, with a notice carrying the drafted spec's summary. A re-approval (a requirements change) always waits.
    */
   #specPreApproval(c: NodeCtx, cfg: FleetConfig): { preApproved: string | null; notice?: string } {
-    if (asRecord(c.task.notes)[REQUIREMENTS_KEPT] === true) return { preApproved: 'the revision keeps the requirements and done criteria: no re-approval' };
+    if (asRecord(c.task.notes)[REQUIREMENTS_KEPT] === true) return { preApproved: 'a spec change: no re-approval; a judge checks the requirements are kept at check-cards' };
     if (revisionPhase(this.#view(cfg), c.pipeline.root) === 'reapproval') return { preApproved: null };
     const root = this.#task(c.pipeline.root);
     if (root.project === null || cfg.projects.get(root.project)?.merge?.spec_approval !== 'notice') return { preApproved: null };

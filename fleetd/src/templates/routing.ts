@@ -10,6 +10,7 @@ import type { TaskRow } from '../store/tasks.ts';
 import { DEFECTS } from './artifacts.ts';
 import type { EngineEvent } from './engine.ts';
 import { ESCALATION_NODE, QUESTION_NODE, isRungNode, recordOf, supersedeTask, landingRung, nextRung, notesText, openRungNode, requeue, withRollback } from './ladder.ts';
+import { planSpecChangeRefused } from './delta.ts';
 import { SPEC_APPROVALS, planEvent as planPlain, planJoin as planPlainJoin, type NodeCtx, type TemplateNodeCtx } from './plain.ts';
 import type { AppendFields, Op, Plan, View } from './plan.ts';
 import { RETRYABLE_STATES } from './states.ts';
@@ -109,6 +110,7 @@ function planVerdict(v: View, c: TemplateNodeCtx, ev: Extract<NodeEvent, { kind:
   const notes = notesText(ev.notes);
   switch (ev.decision) {
     case 'accept':
+      if (specChangeCheck(revision(v, c.pipeline.root), c.def, c.node.id)) return [head, ...specChangeConfirmed(v, c), ...complete(c, 'accept', v)];
       if (isGate(c.node)) {                                                                  // §4 Commits: fleetd commits at the gate
         return [head, { op: 'state', task: c.task.id, to: 'done', reason: 'gate accept' },
           { op: 'commit-gate', task: c.task.id, then: [{ op: 'advance', from: c.task.id }] }];
@@ -126,6 +128,10 @@ function planVerdict(v: View, c: TemplateNodeCtx, ev: Extract<NodeEvent, { kind:
     case 'escalate':                                                                         // §4 Escalation: one rung above the judge
       return [head, escalate(c.task, { kind: 'verdict-escalate', notes }, ev.user_only === true ? 'user' : nextRung('judge'))];
     case 'spec-revision':
+      // D-P7 (owner, 2026-11-15): the judge confirming a spec change finds the requirements change after all.
+      if (specChangeCheck(revision(v, c.pipeline.root), c.def, c.node.id) && typeof ev.notes === 'object' && ev.notes.kind === 'scope-change') {
+        return planSpecChangeRefused(v, c, ev);
+      }
       throw new Error(`spec-revision at template check ${c.node.id}: revisions are routed from a ladder rung in step 1 (G35)`);
     case 'dismiss-defects':
       throw new Error(`dismiss-defects at template check ${c.node.id}: only an escalation rung dismisses a QA round's kept defects (G81)`);
@@ -195,8 +201,10 @@ function complete(c: TemplateNodeCtx, reason?: string, v?: View): Op[] {
     return [done, walk];
   }
   const spawned = v.nodes(c.pipeline.root).some((t) => t.node === next.id && v.spawned(t.id).length > 0);
+  // A spec change's record ends with its check (specChangeConfirmed).
+  const { spec_change: _, ...rec } = revision(v, c.pipeline.root) ?? { phase: 'cards' as const, carry_snapshot: false };
   const round = (phase: RevisionRecord['phase']): Op =>
-    ({ op: 'patch-notes', task: c.pipeline.root, patch: { revision: { ...revision(v, c.pipeline.root), phase } } });
+    ({ op: 'patch-notes', task: c.pipeline.root, patch: { revision: { ...rec, phase } } });
   if (!spawned) return [done, round('spent'), walk];
   // 3h (G483): the latest done holder of the spawn's list (the revision round's decompose) delivers its delta.json.
   const over = next.spawn?.over;
@@ -443,7 +451,28 @@ export function revisionHolds(v: View, t: TaskRow): boolean {
 }
 
 /** `qa` (G81): set on a QA defect round, the roots of the QA pipelines that found defects. */
-export interface RevisionRecord { phase: 'reapproval' | 'cards' | 'delta' | 'spent'; carry_snapshot: boolean; qa?: TaskId[] }
+/** `spec_change` (D-P7): set by a spec change (delta.ts scopeChange) until its check-cards judge decides it. */
+export interface RevisionRecord {
+  phase: 'reapproval' | 'cards' | 'delta' | 'spent'; carry_snapshot: boolean; qa?: TaskId[];
+  spec_change?: { text: string; task: TaskId };
+}
+
+/**
+ * D-P7 (owner, 2026-11-15): a spec change is the reviser's word that the requirements and done criteria still hold, so a
+ * judge checks it with them in hand: the judge check that leads to the card spawn (check-cards) in the round it opened.
+ */
+export function specChangeCheck(rev: RevisionRecord | undefined, def: TemplateDef, node: string): boolean {
+  if (rev?.spec_change === undefined || rev.phase !== 'cards') return false;
+  const n = def.nodes.find((x) => x.id === node);
+  return n?.function === 'check' && n.by === 'judge' && successor(def, node)?.function === 'spawn';
+}
+
+/** The judge confirmed a spec change keeps the requirements: it goes in the merge report as such. */
+function specChangeConfirmed(v: View, c: TemplateNodeCtx): Op[] {
+  const sc = revision(v, c.pipeline.root)?.spec_change;
+  if (sc === undefined) return [];
+  return [{ op: 'append-note', task: c.pipeline.root, key: 'clarifications', value: { text: sc.text, task: sc.task, spec_change: true, judge_confirmed: c.task.id } }];
+}
 
 export function revision(v: View, specRoot: TaskId): RevisionRecord | undefined {
   const n = v.task(specRoot).notes;
