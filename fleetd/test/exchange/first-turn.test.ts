@@ -112,6 +112,12 @@
 //   RV4 also (review try 1, rulings): a cards.json beside delta.json is ignored (the delta is delivered, not the cards);
 //       a delta failing checkDelta (a citation with `rev`) has only delta.json cited, no card file, and fleetd's note.
 //   RV5 a rung over a refused delta (effect trigger carrying deliver-delta) names decompose as its send-back target.
+//   QA1 G81: in a QA defect round (the spec root's revision record carries `qa`, the roots of the QA pipelines that found
+//       defects; routing.ts planJoinRelease), after the existing-cards record, one section per such QA pipeline: its
+//       latest done task declaring `defects` (triage), its handoff summary (the triage summary) quoted inside a fence and
+//       its kept defects (the `defects` artifact, else its handoff citations) delivered from that task; nothing inline.
+//   QA2 The output line names a QA defect round and delta.json; a revision round without `qa` has no defects section.
+//   QA3 A hostile triage summary or defect header never reaches a line outside the fences.
 //
 // Open: send-back notes (`notes: { review, from }`) and a judge's revised card citations are not part of
 // the first turn yet (5c/6c decide where they go); earlier handoffs as one-off exchange files (F7); the task
@@ -882,5 +888,59 @@ describe('3h RV5: a rung over a refused delta names its send-back target', () =>
     const plain = rungFixture('escalation');
     const out2 = outsideFences((await buildWith(plain.f, plain.rung, plain.attempt, plain.exch, { role: { type: JUDGE } })).text);
     assert.ok(out2.some((l) => l.includes('send-back (with the target node)')), out2.join('\n'));
+  });
+});
+
+describe('G81 QA1–QA3: decompose in a QA defect round sees the kept defects and the existing cards', () => {
+  const DEFECT_TEXT = 'QA-DEFECT-1-TEXT';
+  /** revisionFixture's round, marked a QA defect round: a QA pipeline whose triage handed off a summary and two kept defects. */
+  function qaFixture(o: { summary?: string; header?: string; qa?: boolean } = {}) {
+    const r = revisionFixture({ phase: 'cards', spawned: true });
+    const { f, spec } = r;
+    const spawnQa = seedTask(f.store, spec, { node: 'spawn-qa', fn: 'spawn', state: 'done', seq: 8 });
+    const qaRoot = seedPipeline(f.store, { template: 'qa', parent_task: spawnQa });
+    const triage = seedTask(f.store, qaRoot, { node: 'triage', fn: 'produce', state: 'done' });
+    const art = artifactDir(f.p, triage);
+    fs.mkdirSync(art, { recursive: true });
+    fs.writeFileSync(path.join(art, 'defect-1.md'), `${DEFECT_TEXT}\n`);
+    f.store.tasks.update(triage, { out_artifacts: ['defects', 'triage-summary'], handoff: { outcome: 'done',
+      summary: o.summary ?? 'Two defects kept; one flaky test dropped.', citations: [
+        { header: o.header ?? 'Defect: crash on empty input', citations: [{ path: path.join(art, 'defect-1.md') }] },
+        { header: 'Defect: wrong exit code', citations: [{ path: 'src/a.ts', lines: [[1, 2]], rev: 'rev-1' }] }] } });
+    if (o.qa !== false) f.store.tasks.update(spec, { notes: { revision: { phase: 'cards', carry_snapshot: false, qa: [qaRoot] } } });
+    return { ...r, qaRoot, triage };
+  }
+
+  it('QA1: after the existing cards, the QA pipeline\'s summary fenced and its kept defects delivered from its triage task', async () => {
+    const { f, dec, attempt, exch, qaRoot } = qaFixture();
+    const t = await buildWith(f, dec, attempt, exch, { role: { type: CARD_WRITER } });
+    assert.deepEqual(t.undelivered, []);
+    const rec = recordOf(t, exch);
+    assert.ok(rec !== undefined, 'the existing cards are cited, as in a revision round');
+    const at = t.text.indexOf(`QA pipeline ${qaRoot} found defects`);
+    assert.ok(at > t.text.indexOf(rec.path), `the defects section follows the existing cards:\n${t.text}`);
+    const cited = t.groups.flatMap((g) => g.citations);
+    const copy = cited.find((c) => inDir(c.path, exch) && fs.readFileSync(c.path, 'utf8').includes(DEFECT_TEXT));
+    assert.ok(copy !== undefined, 'the defect file is delivered into the exchange dir and cited there');
+    assert.ok(cited.some((c) => c.path === 'src/a.ts' && c.rev === 'rev-1'), 'the worktree citation kept');
+    assert.ok(!t.text.includes(DEFECT_TEXT), 'F2: no content inline');
+    assert.ok(t.text.includes('Two defects kept') && allFenced(t.text, 'Two defects kept'), 'the triage summary is quoted, fenced');
+  });
+
+  it('QA2: the output line names a QA defect round and delta.json; a revision round without `qa` has no defects section', async () => {
+    const q = qaFixture();
+    const out = outsideFences((await buildWith(q.f, q.dec, q.attempt, q.exch, { role: { type: CARD_WRITER } })).text);
+    assert.ok(out.some((l) => /QA defect round/.test(l) && /delta\.json/.test(l)), out.join('\n'));
+    const plain = qaFixture({ qa: false });
+    const t = await buildWith(plain.f, plain.dec, plain.attempt, plain.exch, { role: { type: CARD_WRITER } });
+    assert.ok(!t.text.includes('found defects') && !outsideFences(t.text).some((l) => /QA defect round/.test(l)), t.text);
+  });
+
+  it('QA3: a hostile triage summary and defect header stay inside the fences', async () => {
+    const { f, dec, attempt, exch } = qaFixture({ summary: hostile('summary'), header: hostile('defect header') });
+    const t = await buildWith(f, dec, attempt, exch, { role: { type: CARD_WRITER } });
+    assert.ok(t.text.includes(`${HOSTILE} summary starts`) && t.text.includes(`${HOSTILE} defect header starts`), 'control: both are there');
+    assert.deepEqual(outsideFences(t.text).filter((l) => l.includes(HOSTILE)), []);
+    assert.ok(allFenced(t.text, HOSTILE));
   });
 });

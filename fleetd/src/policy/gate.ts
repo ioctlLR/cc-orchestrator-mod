@@ -449,7 +449,7 @@ export class PolicyGate {
         }
         const c = checkDelta(read.value, validate, { artifactDir: dir, maxCards: policy.max_cards });
         if (!c.ok) return `${name}: delta.json is not a valid delta: ${c.reason}. Fix delta.json, then hand off again`;
-        const why = deltaRefusal(c.delta, round.cards);
+        const why = deltaRefusal(c.delta, round.cards, round.qa !== undefined);
         if (why !== null) return `${name}: delta.json is refused: ${why}. Fix delta.json, then hand off again`;
         // check-cards and deliver-delta must see the same output: a list file beside the delta is refused.
         const list = `${name.slice(0, -2)}.json`;

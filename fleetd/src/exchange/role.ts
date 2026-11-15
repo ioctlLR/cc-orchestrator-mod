@@ -13,7 +13,10 @@ import type { TaskRow } from '../store/tasks.ts';
 
 /** A declared list output (`cards[]`) travels as `<name>.json` in the artifact dir (G475); in a revision round, the one
  *  named by `delta` as delta.json (3h). */
-function outputLine(out: string, handoff: string, delta?: string): string {
+function outputLine(out: string, handoff: string, delta?: string, qa?: boolean): string {
+  if (out === delta && qa === true) {
+    return `Output "${out.slice(0, -2)}": this is a QA defect round, so a delta over the existing cards that adds new cards for the kept defects (every existing card is integrated, so kept), written as delta.json in your artifact dir and cited whole by your ${handoff}.`;
+  }
   if (out === delta) {
     return `Output "${out.slice(0, -2)}": this is a revision round, so a delta over the existing cards (kept, revised, cancelled, added), written as delta.json in your artifact dir and cited whole by your ${handoff}.`;
   }
@@ -25,7 +28,7 @@ function outputLine(out: string, handoff: string, delta?: string): string {
 /** A result tool's name as the type's backend exposes it: the mod's MCP tools for a Claude type, ESA's own for local. */
 const toolName = (type: AgentType, name: string): string => (type.model !== undefined ? `mcp__fleet__${name}` : name);
 
-export function roleLines(i: { task: TaskRow; node?: NodeDef; type: AgentType; rung?: Rung; delta?: string; sendBackTo?: string }): string[] {
+export function roleLines(i: { task: TaskRow; node?: NodeDef; type: AgentType; rung?: Rung; delta?: string; qa?: boolean; sendBackTo?: string }): string[] {
   const { task, node, type, rung } = i;
   const t = (name: string): string => toolName(type, name);
   // D-P19(2): a check ends with fleet_verdict when its performer is offered it (a judge's check), else with a handoff's
@@ -49,7 +52,7 @@ export function roleLines(i: { task: TaskRow; node?: NodeDef; type: AgentType; r
       `End with ${t('fleet_verdict')}: accept, send-back${targets.length > 0 ? ` (target one of: ${targets.join(', ')})` : ' (no target allowed here)'} or escalate.`];
   }
   if (node !== undefined) {
-    return [`Role: you are the ${node.function} node ${node.id} ${who}.`, ...(node.out ?? []).map((o) => outputLine(o, t('fleet_handoff'), i.delta)), `End with ${t('fleet_handoff')}.`];
+    return [`Role: you are the ${node.function} node ${node.id} ${who}.`, ...(node.out ?? []).map((o) => outputLine(o, t('fleet_handoff'), i.delta, i.qa)), `End with ${t('fleet_handoff')}.`];
   }
   return [`Role: you are node ${task.node} ${who}.`, task.fn === 'check' ? (!verdict ? `End with ${t('fleet_handoff')}, its review set to accept or changes.` : `End with ${t('fleet_verdict')}.`) : `End with ${t('fleet_handoff')}.`];
 }

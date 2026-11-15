@@ -24,8 +24,12 @@ type Verdict = Extract<EngineEvent, { kind: 'verdict' }>;
 
 // ---- the delta's refusals (§4 Revisions: integrated work is never cancelled or restarted) ----
 
-/** Why a delta is refused, or null; `cards` are the spec's card pipelines. */
-export function deltaRefusal(delta: CardDelta, cards: PipelineRow[]): string | null {
+/**
+ * Why a delta is refused, or null; `cards` are the spec's card pipelines. In a QA defect round (`qa`, G81) every card is
+ * integrated, so a delta adding nothing would apply as a no-op and leave the spec with no open node: refused.
+ */
+export function deltaRefusal(delta: CardDelta, cards: PipelineRow[], qa = false): string | null {
+  if (qa && delta.added.length === 0) return 'a QA defect round\'s delta adds cards for the kept defects; it adds none';
   const byRoot = new Map(cards.map((p) => [p.root, p]));
   const changeable = (what: string, root: TaskId): string | null => {
     const p = byRoot.get(root);
@@ -56,7 +60,7 @@ export function planDelta(v: View, ev: Extract<EngineEvent, { kind: 'delta' }>):
   const spec = ev.root;
   const rev = revision(v, spec);
   if (rev?.phase !== 'delta') throw new Error(`delta for ${spec}: no revision round awaits one (${rev?.phase ?? 'none open'})`);
-  const why = deltaRefusal(ev.delta, cardPipelines(v, spec));
+  const why = deltaRefusal(ev.delta, cardPipelines(v, spec), rev.qa !== undefined);
   if (why !== null) throw new Error(`delta refused: ${why}`);
   const ops: Op[] = [{ op: 'patch-notes', task: spec, patch: { revision: { ...rev, phase: 'spent' } } }];
   for (const r of ev.delta.cancelled) ops.push({ op: 'cancel-pipeline', root: r });

@@ -55,6 +55,13 @@
 //   again); none → merge-approval. A re-entry past round_limits.qa (the third with limit 2)
 //   escalates instead (trigger kind 'rounds', naming qa): no further decompose, no
 //   merge-approval, the spec stays open. Which task carries it is not pinned.
+//   G81: the re-entry opens a revision round on the spec root (`revision: { phase 'cards',
+//   carry_snapshot false, qa: [roots of the QA pipelines that found defects] }`), so the decompose
+//   writes a delta (laid here as its `delta`), check-cards' accept delivers it, and the added cards
+//   spawn under the existing card spawn (one spawn-cards instance, a new join-cards). A QA round's
+//   delta adding no card is refused (deltaRefusal's `qa`: every card is integrated, so it would leave
+//   the spec with no open node). Kept defects with no `defects` artifact are the qa task's handoff
+//   citations (production: gate.ts refuses a defects.json for a non-list output).
 // - Step 2 sub-item 0d (STEP-2-PLAN §3 "0d", G35's open note; §4 Revisions, Land and QA): a
 //   QA pipeline is open at delta time when the scope change came from inside it (its qa task
 //   blocked, the escalation's scope-change verdict requeued that task, and nothing pauses a QA
@@ -82,7 +89,7 @@ import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  SAM_PROJECT, answer, assertAttemptEnded, drain, group, handoff, hold, instances, latest, nodeNames, nodesOf, one, openNodes, req,
+  SAM_PROJECT, answer, assertAttemptEnded, type Answer, drain, group, handoff, hold, instances, latest, nodeNames, nodesOf, one, openNodes, req,
   row, run, setup, specOf, specWithCards, state, step, tick, trigger, verdict, type H,
 } from './harness-4d.ts';
 import { deltaRefusal } from '../../src/templates/delta.ts';
@@ -562,27 +569,87 @@ describe('dep-failed in a spec (G20): /fleet cancel of a card another depends on
   });
 });
 
+/** G81: a QA round's decompose answer: its delta (adding one card) laid as its delta.json, then the handoff. */
+const fix = (name: string): Answer => ({ event: (t) => {
+  h.ports.setArtifact(t.id, 'delta', delta({ added: [{ card: [group(name)] }] }));
+  return handoff(t.id, 'done');
+} });
+
 describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
   const defects = (...d: string[]) => ({ outcome: 'done', artifacts: { defects: d.map((x) => group(x)) } }) as const;
   const ci = { external: 'success' } as const;
 
-  async function runSpec(qa: ReturnType<typeof defects>[]): Promise<TaskId> {
+  async function runSpec(qa: ReturnType<typeof defects>[], decompose: Answer[] = [{ outcome: 'done' }, fix('fix-1'), fix('fix-2')]): Promise<TaskId> {
     const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
-    await drain(h, { approve: [{ user: 'accept' }], ci: [ci, ci, ci, ci], qa },
+    await drain(h, { approve: [{ user: 'accept' }], ci: [ci, ci, ci, ci], qa, decompose },
       { defaults: true, only: (t) => t.node !== '@escalation' });
     return spec;
   }
+  const cardsOf = (spec: TaskId): PipelineRow[] => h.store.tasks.children(spec)
+    .map((k) => h.store.pipelines.get(k) as PipelineRow).filter((p) => p.template === 'software-like');
 
   it('defects re-enter the spec at decompose, counting rounds.qa; a clean QA run goes on to merge approval', async () => {
     const spec = await runSpec([defects('crash on empty input'), defects()]);
     assert.equal(h.store.pipelines.get(spec)?.rounds.qa, 1);
     assert.equal(instances(h.store, spec, 'decompose').length, 2);
-    assert.equal(instances(h.store, spec, 'spawn-cards').length, 2);
+    // G81: the re-entry's delta adds one card under the existing card spawn; the first card set is not spawned again.
+    assert.equal(instances(h.store, spec, 'spawn-cards').length, 1, 'no second card spawn');
+    assert.equal(cardsOf(spec).length, 2, 'the first card and the one added card');
+    assert.equal(instances(h.store, spec, 'join-cards').length, 2, 'the added card held a new join');
     assert.equal(instances(h.store, spec, 'land').length, 2);
     assert.equal(instances(h.store, spec, 'spawn-qa').length, 2);
     const firstJoinQa = instances(h.store, spec, 'join-qa')[0] as TaskRow;
     assert.ok(latest(h.store, spec, 'decompose').seq > firstJoinQa.seq, 're-entered after the first QA');
     assert.equal(one(h.store, spec, 'merge-approval').state, 'needs-approval');
+  });
+
+  it('G81: the QA re-entry is a revision round naming the QA pipelines that found defects; its delta is applied', async () => {
+    // Round 1's two QA runs: one finds a defect, one none; the re-entry's decompose waits (held) for its first turn.
+    const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
+    await drain(h, { approve: [{ user: 'accept' }], ci: [ci, ci], qa: [defects('d1'), defects()],
+      land: [{ ok: true, artifacts: { 'qa-runs[]': [{ input: 'run-a' }, { input: 'run-b' }] } }],
+      decompose: [{ outcome: 'done' }, { hold: true }] }, { defaults: true, only: (t) => t.node !== '@escalation' });
+    const qaRoots = h.store.tasks.children(spec).filter((k) => h.store.pipelines.get(k)?.template === 'qa-like');
+    const found = qaRoots.filter((k) => Array.isArray(h.ports.artifact(latest(h.store, k, 'qa').id, 'defects'))
+      && (h.ports.artifact(latest(h.store, k, 'qa').id, 'defects') as unknown[]).length > 0);
+    assert.equal(found.length, 1);
+    const rev = (row(h.store, spec).notes as { revision?: { phase: string; qa?: TaskId[] } }).revision;
+    assert.deepEqual(rev, { phase: 'cards', carry_snapshot: false, qa: found });
+    const before = cardsOf(spec).map((p) => p.root);
+    const dec = latest(h.store, spec, 'decompose');
+    assert.equal(dec.state, 'running');
+    h.ports.setArtifact(dec.id, 'delta', delta({ kept: before, added: [{ card: [group('fix-d1')] }] }));
+    await h.engine.handle(handoff(dec.id, 'done'));
+    await step(h, latest(h.store, spec, 'check-cards').id, { decision: 'accept' });
+    assert.equal((row(h.store, spec).notes as { revision?: { phase: string } }).revision?.phase, 'spent');
+    assert.equal(instances(h.store, spec, 'spawn-cards').length, 1, 'no second card spawn');
+    assert.deepEqual(cardsOf(spec).map((p) => p.root).filter((r) => !before.includes(r)).length, 1, 'exactly the added card');
+    h.engine.promote();
+    assert.equal(latest(h.store, spec, 'join-cards').state, 'running', 'a new join waits for the added card');
+  });
+
+  it('G81: kept defects as the qa task\'s handoff citations (no defects artifact, as in production) re-enter; none release', async () => {
+    const viaHandoff = (n: number): Answer => ({ event: (t) => handoff(t.id, 'done', { citations: Array.from({ length: n }, (_, i) => group(`d${i}`)) }) });
+    const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
+    await drain(h, { approve: [{ user: 'accept' }], ci: [ci, ci], qa: [viaHandoff(1), viaHandoff(0)], decompose: [{ outcome: 'done' }, fix('fix-1')] },
+      { defaults: true, only: (t) => t.node !== '@escalation' });
+    assert.equal(h.store.pipelines.get(spec)?.rounds.qa, 1, 'the handoff\'s defect re-entered once');
+    assert.equal(instances(h.store, spec, 'decompose').length, 2);
+    assert.equal(one(h.store, spec, 'merge-approval').state, 'needs-approval', 'a handoff citing nothing released');
+  });
+
+  it('G81: a QA round\'s delta that adds no card is refused (escalated), the round left open', async () => {
+    const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
+    await drain(h, { approve: [{ user: 'accept' }], ci: [ci], qa: [defects('d1')], decompose: [{ outcome: 'done' }, { hold: true }] },
+      { defaults: true, only: (t) => t.node !== '@escalation' });
+    const before = cardsOf(spec).map((p) => p.root);
+    const dec = latest(h.store, spec, 'decompose');
+    h.ports.setArtifact(dec.id, 'delta', delta({ kept: before }));
+    await h.engine.handle(handoff(dec.id, 'done'));
+    await step(h, latest(h.store, spec, 'check-cards').id, { decision: 'accept' });
+    assert.equal((row(h.store, spec).notes as { revision?: { phase: string } }).revision?.phase, 'delta', 'not spent');
+    assert.deepEqual(cardsOf(spec).map((p) => p.root), before);
+    assert.ok(h.store.escalations.open().some((e) => h.store.tasks.get(e.task)?.root === spec), 'the refusal escalates');
   });
 
   it('a scope change after QA: added cards are card pipelines, QA pipelines untouched, land again only after a new join', async () => {
@@ -743,7 +810,7 @@ describe('0d: a delta after QA cancels the stale QA pipeline (G35 open note, §4
     const defects = (...d: string[]) => ({ outcome: 'done', artifacts: { defects: d.map((x) => group(x)) } }) as const;
     const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
     // Round 1's QA finds a defect (closed, re-enter); round 2's qa task blocks.
-    await drain(h, { approve: [{ user: 'accept' }], ci: [ci, ci], qa: [defects('d1'), { outcome: 'blocked' }] },
+    await drain(h, { approve: [{ user: 'accept' }], ci: [ci, ci], qa: [defects('d1'), { outcome: 'blocked' }], decompose: [{ outcome: 'done' }, fix('fix-1')] },
       { defaults: true, only: (t) => t.node !== '@escalation' });
     const qaRoots = h.store.tasks.children(spec).filter(isQa);
     assert.equal(qaRoots.length, 2);

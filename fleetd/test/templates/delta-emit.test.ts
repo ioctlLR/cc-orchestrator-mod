@@ -669,10 +669,10 @@ function refOf(task: TaskId, type: AgentType): AttemptRef & { art: string } {
 }
 
 /** A running decompose on a spec-like root: `phase` on the root's revision record, `spawned` a card pipeline under its spawn. */
-function seedDecompose(o: { phase?: 'cards' | 'reapproval'; spawned: boolean }): AttemptRef & { art: string; card: TaskId } {
+function seedDecompose(o: { phase?: 'cards' | 'reapproval'; spawned: boolean; qa?: TaskId[] }): AttemptRef & { art: string; card: TaskId } {
   const spec = seedPipeline(g.store, { account: 'owner', template: 'spec-like' });
   g.store.db.prepare('UPDATE pipelines SET template_def = ? WHERE root = ?').run(JSON.stringify(g.cfg.templates.get('spec-like')), spec);
-  if (o.phase) g.store.tasks.update(spec, { notes: { revision: { phase: o.phase, carry_snapshot: false } } });
+  if (o.phase) g.store.tasks.update(spec, { notes: { revision: { phase: o.phase, carry_snapshot: false, ...(o.qa ? { qa: o.qa } : {}) } } });
   const spawn = insert(spec, 'spawn-cards', 'spawn', 'done', null, 5);
   const card = o.spawned ? seedPipeline(g.store, { account: 'owner', template: 'software-like', parent_task: spawn }) : -1;
   return { ...refOf(insert(spec, 'decompose', 'produce', 'running', cardWriter, 9, ['cards[]']), cardWriter), card };
@@ -754,6 +754,18 @@ describe('D-G1, D-G2: the decompose handoff in a revision round checks delta.jso
     await gDenied(ref, done(ref, 'delta.json'), 'gate.out-artifact', new RegExp(`\\b${other.card}\\b`));
     fs.writeFileSync(path.join(ref.art, 'delta.json'), JSON.stringify({ kept: [ref.card], revised: [], cancelled: [], added: [] }));
     fs.rmSync(path.join(ref.art, 'cards.json'));   // D-G4
+    await gAllowed(ref, done(ref, 'delta.json'));
+  });
+
+  it('G81: in a QA defect round a delta adding no card → denied; one adding a card → allowed', async () => {
+    const ref = seedDecompose({ phase: 'cards', spawned: true, qa: [999] });
+    layBoth(ref.art, ref.card);
+    fs.rmSync(path.join(ref.art, 'cards.json'));
+    g.store.pipelines.close(ref.card, 'closed');
+    fs.writeFileSync(path.join(ref.art, 'delta.json'), JSON.stringify({ kept: [ref.card], revised: [], cancelled: [], added: [] }));
+    await gDenied(ref, done(ref, 'delta.json'), 'gate.out-artifact', /QA defect round/);
+    fs.writeFileSync(path.join(ref.art, 'delta.json'), JSON.stringify({ kept: [ref.card], revised: [], cancelled: [],
+      added: [{ card: [{ header: 'The card', citations: [{ path: path.join(ref.art, 'added-0.md') }] }] }] }));
     await gAllowed(ref, done(ref, 'delta.json'));
   });
 

@@ -7,6 +7,7 @@
 import type { AgentType, Backend, NodeDef } from '../config/types.ts';
 import { TERMINAL, type AttemptFailure, type RoundName, type Rung, type TaskId } from '../domain.ts';
 import type { TaskRow } from '../store/tasks.ts';
+import { keptDefects } from './artifacts.ts';
 import type { EngineEvent } from './engine.ts';
 import { ESCALATION_NODE, QUESTION_NODE, isRungNode, recordOf, supersedeTask, landingRung, nextRung, notesText, openRungNode, requeue, withRollback } from './ladder.ts';
 import { planEvent as planPlain, planJoin as planPlainJoin, type NodeCtx, type TemplateNodeCtx } from './plain.ts';
@@ -340,14 +341,18 @@ export function planJoinRelease(v: View, c: TemplateNodeCtx, spawn: TaskRow): Pl
   if (!kids.some((k) => hasDefects(v, k.root))) return planPlainJoin(c);
   const { rounds, round_limits: limits } = c.pipeline;
   if (rounds.qa >= limits.qa) return [escalate(c.task, { kind: 'rounds', round: 'qa', limit: limits.qa, node: c.node.id })];
+  // G81: the re-entry is a revision round (§4 Revisions: "the same mechanics QA's defects use"): the decompose gets the
+  // existing cards and the defects of the QA pipelines named in `qa`, and writes a delta adding cards (delta.ts).
+  const revision: RevisionRecord = { phase: 'cards', carry_snapshot: false, qa: kids.filter((k) => hasDefects(v, k.root)).map((k) => k.root) };
   return [{ op: 'state', task: c.task.id, to: 'done', reason: 'QA found defects' }, { op: 'bump-round', root: c.pipeline.root, round: 'qa' },
+    { op: 'patch-notes', task: c.pipeline.root, patch: { revision } },
     { op: 'append', after: c.task.id, node: reentryNode(c).id }];
 }
 
-/** QA found defects: a done task of the QA pipeline whose `defects` artifact is a non-empty array. */
+/** QA found defects: a done task of the QA pipeline whose kept defects (artifacts.ts keptDefects) are a non-empty list. */
 function hasDefects(v: View, root: TaskId): boolean {
   return v.nodes(root).some((t) => t.state === 'done' && t.out_artifacts.includes('defects')
-    && (() => { const d = v.artifact(t, 'defects'); return Array.isArray(d) && d.length > 0; })());
+    && (() => { const d = keptDefects(v.artifact(t, 'defects'), t.handoff); return Array.isArray(d) && d.length > 0; })());
 }
 
 /** The node producing the list the template's first spawn is over (decompose in spec-like). */
@@ -399,7 +404,8 @@ export function revisionHolds(v: View, t: TaskRow): boolean {
   return join >= 0 && at > join;
 }
 
-export interface RevisionRecord { phase: 'reapproval' | 'cards' | 'delta' | 'spent'; carry_snapshot: boolean }
+/** `qa` (G81): set on a QA defect round, the roots of the QA pipelines that found defects. */
+export interface RevisionRecord { phase: 'reapproval' | 'cards' | 'delta' | 'spent'; carry_snapshot: boolean; qa?: TaskId[] }
 
 export function revision(v: View, specRoot: TaskId): RevisionRecord | undefined {
   const n = v.task(specRoot).notes;

@@ -14,14 +14,26 @@ import { cardSpawn } from './walk.ts';
  * card spawn has already made cards, the list its spawn is over and the spec's card pipelines (never a QA pipeline);
  * undefined otherwise (a first decompose writes cards.json).
  */
-export function revisionCards(store: Store, root: TaskId): { over: string; cards: PipelineRow[] } | undefined {
-  const notes = store.tasks.get(root)?.notes as { revision?: { phase?: unknown } } | null | undefined;
+export function revisionCards(store: Store, root: TaskId): { over: string; cards: PipelineRow[]; qa?: TaskId[] } | undefined {
+  const notes = store.tasks.get(root)?.notes as { revision?: { phase?: unknown; qa?: unknown } } | null | undefined;
   if (typeof notes !== 'object' || notes === null || notes.revision?.phase !== 'cards') return undefined;
   const def = store.pipelines.get(root)?.template_def as TemplateDef | undefined;
   const spawn = def === undefined ? undefined : cardSpawn(def);
   if (spawn?.spawn === undefined) return undefined;
   const cards = store.tasks.byRoot(root).filter((t) => t.node === spawn.id).flatMap((t) => store.pipelines.byParentTask(t.id));
-  return cards.length > 0 ? { over: spawn.spawn.over, cards } : undefined;
+  // G81: a QA defect round (routing.ts planJoinRelease) names the QA pipelines whose kept defects it decomposes.
+  const qa = Array.isArray(notes.revision.qa) ? { qa: notes.revision.qa as TaskId[] } : {};
+  return cards.length > 0 ? { over: spawn.spawn.over, cards, ...qa } : undefined;
+}
+
+/**
+ * G81: a QA task's kept defects. The `defects` artifact when one was written (the test fakes lay it); else, as for any
+ * non-list output (gate.ts refuses a defects.json), the citations of the task's handoff, one group per kept defect
+ * (triage.md).
+ */
+export function keptDefects(value: unknown, handoff: unknown): unknown {
+  if (value !== undefined) return value;
+  return typeof handoff === 'object' && handoff !== null ? (handoff as { citations?: unknown }).citations : undefined;
 }
 
 /** The latest (highest seq) `done` node task of the pipeline whose out_artifacts declare `name`. */
