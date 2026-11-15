@@ -5,6 +5,10 @@
 import { noCompletion } from '../policy/classify.ts';
 import type { AgentType, Backend, EsaProfile, ProjectConfig, ResolvedAccount, ConfigError, TemplateDef } from './types.ts';
 
+/** The script acts fleetd has a runner for (daemon/wire.ts registers exactly these); a `script:<n>` node names one. */
+export const SCRIPT_NAMES = ['test', 'integrate', 'land', 'build', 'deploy', 'merge'] as const;
+export type ScriptName = typeof SCRIPT_NAMES[number];
+
 export type ErrFn = (file: string, kind: ConfigError['kind'], message: string) => void;
 type Agent = AgentType & { backend: Backend };
 
@@ -105,6 +109,13 @@ export function checkProjects(projects: Map<string, ProjectConfig>, accounts: Re
  */
 export function checkTemplatePerformers(templates: Map<string, TemplateDef>, agents: Map<string, Agent>, err: ErrFn): void {
 	for (const [name, t] of [...templates]) {
+		// a script fleetd has no runner for would leave the node ready forever
+		const unknown = t.nodes.find((n) => n.by?.startsWith('script:') && !(SCRIPT_NAMES as readonly string[]).includes(n.by.slice(7)));
+		if (unknown !== undefined) {
+			err(`templates/${name}.json`, 'ref', `node ${unknown.id}: fleetd has no runner for ${unknown.by} (known: ${SCRIPT_NAMES.join(', ')})`);
+			templates.delete(name);
+			continue;
+		}
 		for (const n of t.nodes) {
 			if (n.by === undefined || n.by === 'user' || n.by.includes(':')) continue;
 			const type = agents.get(n.by);

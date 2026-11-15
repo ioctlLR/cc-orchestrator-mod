@@ -103,6 +103,9 @@ describe('config.example/ alone (7h)', () => {
     assert.equal(proj.account, 'owner');
     assert.ok(proj.merge, 'scratch.merge.json not applied');
     for (const t of ['software', 'spec', 'qa']) assert.ok(cfg.templates.has(t), `template ${t}`);
+    // every shipped template loads (none names a script fleetd has no runner for, refs.ts)
+    for (const f of fs.readdirSync(path.join(EXAMPLE, 'templates')).filter((f) => f.endsWith('.json')))
+      assert.ok(cfg.templates.has(f.slice(0, -5)), `template ${f}: ${JSON.stringify(cfg.errors)}`);
   });
 
   it('E3: policy.json states the DESIGN §12 defaults in the file', () => {

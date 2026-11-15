@@ -80,6 +80,7 @@ import { CheckReports } from '../runners/check-report.ts';
 import { ScriptRunner } from '../runners/run.ts';
 import { TestRun, testRunEvent } from '../runners/test-run.ts';
 import { bootstrapAsks } from '../runners/bootstrap/asks.ts';
+import type { ScriptName } from '../config/refs.ts';
 import { Scheduler, type LaunchSpecInput, type ScriptAct } from '../scheduler/loop.ts';
 import { buildCalls } from '../socket/handlers/index.ts';
 import { gcCall } from '../socket/handlers/gc.ts';
@@ -500,7 +501,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
       parts.subPorts = ports.subPorts();
       // W3: the script acts (G380). An outcome with no event (G241, G334, G370) leaves the task running and the
       // runner's issue standing.
-      const scripts: Record<string, ScriptAct> = {
+      const scripts: Record<ScriptName, ScriptAct> = {
         test: async (t) => testRunEvent(await testRun.run(t)),
         integrate: async (t) => integrateEvent(t, await integrate.run(t)),
         land: (t) => land.run(t),
