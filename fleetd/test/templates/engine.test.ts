@@ -502,7 +502,7 @@ describe('linear walk and artifacts', () => {
 
     // c is an act by script: no model, no agent type.
     assert.equal(c.fn, 'act');
-    assert.deepEqual(c.performer, { kind: 'script', name: 'noop' });
+    assert.deepEqual(c.performer, { kind: 'script', name: 'test' });
     assert.equal(c.agent_type, null);
     assert.equal(c.model, null);
     const before = h.ports.calls.length;
