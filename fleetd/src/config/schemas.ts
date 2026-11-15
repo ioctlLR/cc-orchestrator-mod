@@ -76,7 +76,18 @@ const homeBindPath = nonEmpty.refine(
 	{ message: 'path must be relative to home or ~/..., never absolute, escaping, or the whole home' },
 );
 
-export const AgentTypeSchema = z.strictObject({
+/** A file's retired keys, read as nothing, so a deployed file that still holds one loads. */
+const dropRetired = (keys: readonly string[]) => (v: unknown): unknown => {
+	if (v === null || typeof v !== 'object' || Array.isArray(v)) return v;
+	const o: Record<string, unknown> = { ...(v as Record<string, unknown>) };
+	for (const k of keys) delete o[k];
+	return o;
+};
+
+/** Keys a deployed agents/*.json may still hold, read as nothing: `mcp` (removed 2026-11-15, owner: no MCP servers for agent types). */
+const RETIRED_AGENT_KEYS = ['mcp'];
+
+export const AgentTypeSchema = z.preprocess(dropRetired(RETIRED_AGENT_KEYS), z.strictObject({
 	name: nonEmpty,
 	model: nonEmpty.optional(),
 	profile: nonEmpty.optional(),
@@ -93,7 +104,6 @@ export const AgentTypeSchema = z.strictObject({
 		const place = homePlaceRefusal(b.path.startsWith('~/') ? b.path.slice(2) : b.path, { writable: b.writable === true });
 		if (place !== undefined) ctx.addIssue({ code: 'custom', path: ['path'], message: `home bind ${b.path} would expose ${place}` });
 	})).optional(),
-	mcp: z.array(nonEmpty.regex(/^[\w.-]+:[\w.-]+$/)),
 	skills: z.array(nonEmpty),
 	effort: nonEmpty.optional(),
 	git: z.literal(true).optional(),
@@ -133,7 +143,7 @@ export const AgentTypeSchema = z.strictObject({
 		ctx.addIssue({ code: 'custom', path: ['git'], message: `${git.join(', ')} need git: true (the git tools run on the GIT_DIR it sets)` });
 	if (hasModel && a.home_binds !== undefined)
 		ctx.addIssue({ code: 'custom', message: 'home_binds is for ESA types only: a claude-backed type (model) never reads it' });
-}).transform((a) => ({ ...a, backend: (a.model !== undefined ? 'claude' : 'esa') as Backend }));
+}).transform((a) => ({ ...a, backend: (a.model !== undefined ? 'claude' : 'esa') as Backend })));
 
 // ---- policy (§12, §4 Escalation, §5, §4a; G6, G30) ----
 
@@ -145,14 +155,8 @@ const EXECUTABLE_CONFIG_DEFAULT = [
 
 /** Keys a deployed policy.json may still hold, read as nothing (4b: asks raise their issue at once; D-P19(4)). */
 const RETIRED_POLICY_KEYS = ['ask_issue_after_ms', 'anthropic_max_turns'];   // the latter: D-P19(4), no default turn limit
-const dropRetired = (v: unknown): unknown => {
-	if (v === null || typeof v !== 'object' || Array.isArray(v)) return v;
-	const o: Record<string, unknown> = { ...(v as Record<string, unknown>) };
-	for (const k of RETIRED_POLICY_KEYS) delete o[k];
-	return o;
-};
 
-export const PolicySchema = z.preprocess(dropRetired, z.strictObject({
+export const PolicySchema = z.preprocess(dropRetired(RETIRED_POLICY_KEYS), z.strictObject({
 	attachment_expiry_polls: posInt.prefault(3),
 	poll_interval_ms: posInt.prefault(5000),
 	stop_ignored_denies: posInt.prefault(3),

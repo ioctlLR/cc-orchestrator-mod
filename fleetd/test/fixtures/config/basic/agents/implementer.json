@@ -6,7 +6,6 @@
   "read_only": false,
   "diagnostics": true,
   "home_binds": [{ "path": ".cache/uv" }, { "path": "~/.cargo/bin", "writable": false }],
-  "mcp": [],
   "skills": [],
   "active_ms": 2700000,
   "max_questions": 2,

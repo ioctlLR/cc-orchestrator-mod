@@ -1,5 +1,5 @@
 // Sub-item 4h: the Anthropic agent's launch line (STEP-2-PLAN §2.8 4h, §3 Item 4 → 4h; DESIGN §11a "Anthropic
-// agent launch line", §6 Sandboxes and Read-only types; G434, G441, G442, G443, G457). The contract, rule by rule,
+// agent launch line", §6 Sandboxes and Read-only types; G434, G441, G442, G443). The contract, rule by rule,
 // is the header of test/anthropic/launch.test.ts.
 //
 // buildLine: DESIGN §11a's `claude -p` line inside fleetd's netLineSecret (4a), cwd the worktree read-only, behind
@@ -79,10 +79,10 @@ export interface BuildLineInput {
   debugFile?: string;
 }
 
-/** buildLine refused the type (G457: a non-empty `mcp`), or the inputs; nothing was opened or written. */
+/** buildLine refused the inputs; nothing was opened or written. */
 export class LineError extends Error {
-  readonly code: 'mcp' | 'input';
-  constructor(code: 'mcp' | 'input', message: string) {
+  readonly code: 'input';
+  constructor(code: 'input', message: string) {
     super(message);
     this.name = 'LineError';
     this.code = code;
@@ -229,13 +229,10 @@ function secretLine(o: {
   return netLineSecret(ns, SECRET_FD);
 }
 
-/** Builds DESIGN §11a's line (see the header). Rejects with LineError before opening anything for a type with `mcp`. */
+/** Builds DESIGN §11a's line (see the header). Rejects with LineError before opening anything for bad inputs. */
 export async function buildLine(i: BuildLineInput): Promise<ClaudeLine> {
   const { spec, paths: p } = i;
   const type = spec.type;
-  if (Array.isArray(type.mcp) && type.mcp.length > 0) {
-    throw new LineError('mcp', `agent type ${type.name} declares MCP servers; fleetd writes no MCP config yet (G457)`);
-  }
   if (typeof i.token !== 'string' || i.token === '') throw new LineError('input', 'no token');
   if (typeof type.model !== 'string' || type.model === '') throw new LineError('input', `agent type ${type.name} names no model`);
   if (!isPosInt(i.session)) throw new LineError('input', 'the session seq is not a positive integer');

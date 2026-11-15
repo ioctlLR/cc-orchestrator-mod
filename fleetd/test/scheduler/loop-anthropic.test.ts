@@ -60,10 +60,7 @@
 //      (b) a canStart refusal with no `until` for an account with no `anthropic` config raises no
 //          `anthropic-cap:<account>` issue (the meter refuses it fail-closed: a config fix, not a cap; G460's
 //          follow-up as built); the task still waits with the refusal as its reason. B4 is the control.
-//   B8 3b, G469 (c), G499 (STEP-3-PLAN §6): each tick, an open engineer issue `anthropic-mcp:<type>` whose type no
-//      longer declares `mcp` (absent or empty) or no longer exists is resolved, whether or not a task of the type is
-//      ready (the scan is of open issues, not of the launch path); one whose type still declares `mcp` stays open;
-//      a task of the type then launches. Other open issues are untouched.
+//   (B5, G457's MCP hold, and B8, its issue's resolution, are gone: agent types have no `mcp`, removed 2026-11-15.)
 //
 // Proposed here (gaps): the issue key in B4 and the engineer as its recipient; B2's kind 'auth' for a refused file.
 
@@ -72,7 +69,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { ClaudeLaunchError, mcpRefusal } from '../../src/anthropic/backend.ts';
+import { ClaudeLaunchError } from '../../src/anthropic/backend.ts';
 import * as loopModule from '../../src/scheduler/loop.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 import { JUDGE_ONLY, closeRigs, direct, model, IMPLEMENT, pipelineOf, runningRow, setup, task, tick, typeOf, type Rig } from './loop-rig.ts';
@@ -341,27 +338,6 @@ describe('B4: a hard cap with no clear time (G460)', () => {
   });
 });
 
-describe('B5: a type declaring MCP servers (G457, 4k implementation review)', () => {
-  it('waits ready with G457\'s reason before the down state, canStart and the claim; one engineer issue; no relaunch', async () => {
-    const r = setup({ claude: { tokens: ['owner'] } });
-    r.cfg.agents.get('fact-gatherer')!.mcp = ['search:query'];   // this rig's own loaded config
-    r.downs.set('owner', 'Anthropic account owner is down: unreachable');   // ranked after the MCP check
-    await r.s.start();
-    const fg = direct(r, 'fact-gatherer');
-    await tick(r);
-    await tick(r);
-    await tick(r);
-    assertWaiting(r, fg, mcpRefusal('fact-gatherer'));
-    assert.equal(task(r, fg).failed_attempts, 0, 'no attempt used');
-    assert.equal(r.claude!.specs.length, 0, 'never launched');
-    assert.deepEqual(r.meter.calls, [], 'canStart not asked');
-    const issues = r.store.issues.open('owner').filter((i) => i.standalone_key === 'anthropic-mcp:fact-gatherer');
-    assert.equal(issues.length, 1, 'one issue on the engineer');
-    const events = r.store.db.prepare('SELECT COUNT(*) AS n FROM issue_events WHERE issue = ?').get(issues[0]!.id) as { n: number };
-    assert.equal(Number(events.n), 1, 'raised once, not once per tick');
-  });
-});
-
 describe('B6: under --dev a scripted file wins over a token (3a, G470 Gap A, G501)', () => {
   /** Points the rig's config dir at a fresh temp dir and writes scripted/<type>.json there (raw text if a string). */
   function script(r: Rig, files: Record<string, Record<string, unknown> | string>): void {
@@ -510,43 +486,5 @@ describe('B7: the token and cap rules 4k left untested (3b, G469 (b))', () => {
     await tick(r);
     assertWaiting(r, hers, refusal);
     assert.deepEqual(r.store.issues.open('owner').filter((i) => i.standalone_key === 'anthropic-cap:second'), []);
-  });
-});
-
-describe('B8: the anthropic-mcp issue resolves itself (3b, G469 (c), G499)', () => {
-  const mcpKey = (type: string): string => `anthropic-mcp:${type}`;
-  const openKeys = (r: Rig): string[] => r.store.issues.open('owner').map((i) => i.standalone_key ?? '').sort();
-  const seed = (r: Rig, key: string): void => {
-    r.store.issues.raise({ account: 'owner', kind: key.split(':')[0]!, standalone_key: key, title: key, text: key });
-  };
-
-  it('the type drops mcp: the next tick resolves the issue and its waiting task launches', async () => {
-    const r = setup({ claude: { tokens: ['owner'] } });
-    const fgType = r.cfg.agents.get('fact-gatherer')!;
-    fgType.mcp = ['search:query'];
-    await r.s.start();
-    const fg = direct(r, 'fact-gatherer');
-    await tick(r);
-    await tick(r);
-    assert.deepEqual(openKeys(r).filter((k) => k.startsWith('anthropic-mcp:')), [mcpKey('fact-gatherer')], 'harness: B5 raised it');
-    delete (fgType as { mcp?: unknown }).mcp;
-    await tick(r);
-    assert.deepEqual(openKeys(r).filter((k) => k.startsWith('anthropic-mcp:')), [], 'resolved');
-    assert.equal(task(r, fg).state, 'running');
-  });
-
-  it('with no task of the type ready: an empty mcp, or a type that no longer exists, resolves; a declared mcp stays', async () => {
-    const r = setup({ claude: { tokens: ['owner'] } });
-    r.cfg.agents.get('fact-gatherer')!.mcp = [];
-    r.cfg.agents.get('judge')!.mcp = ['search:query'];
-    seed(r, mcpKey('fact-gatherer'));
-    seed(r, mcpKey('judge'));
-    seed(r, mcpKey('no-such-type'));
-    seed(r, 'anthropic-cap:second');   // another engineer issue: not this rule's
-    await r.s.start();
-    await tick(r);
-    assert.deepEqual(openKeys(r), ['anthropic-cap:second', mcpKey('judge')].sort());
-    await tick(r);
-    assert.deepEqual(openKeys(r), ['anthropic-cap:second', mcpKey('judge')].sort(), 'stable over ticks');
   });
 });

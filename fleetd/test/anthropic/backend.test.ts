@@ -10,7 +10,7 @@
 // Seam (src/anthropic/backend.ts; §2.8 as amended there): ClaudeBackend(deps: { gate, engine, store, config,
 // paths, clock, egress: Pick<EgressProxy, 'open'>, meter: ClaudeMeter (4g's AnthropicMeter + cost), emit, treeHash,
 // claudeBin, modDir, down, spawn?, log?, home? }); launch(spec); live(); hasToken(account). ClaudeLaunchError
-// { code: 'no-token' | 'token-file' | 'mcp' | 'line', account }.
+// { code: 'no-token' | 'token-file' | 'line', account }.
 //
 // Rules pinned here:
 // B1  launch reads the token (4f's readToken, at each launch), builds launch.ts's line (session 1: G441's dirs, the
@@ -46,8 +46,7 @@
 // B10 Tokens: no token file → launch rejects ClaudeLaunchError 'no-token' whose message names `fleet token set
 //     <account>`; a refused file (mode 0644) → 'token-file' naming the file check. Either way nothing is opened,
 //     spawned or written (no egress, no sessions row, no worker dir), nothing reaches the engine and the attempts row
-//     is unchanged. hasToken mirrors it. A type declaring `mcp` → 'mcp' (G457), and egress.open throwing → 'line',
-//     the same way.
+//     is unchanged. hasToken mirrors it. egress.open throwing → 'line', the same way.
 // B11 G464: an assistant frame and a hook_callback whose input nests far past JSON.stringify's depth never crash
 //     the backend; the callback is denied (4e's claude.internal, logged through the backend's `log`) without the
 //     gate (the fake sees one deny for its request id); the attempt goes on to its outcome.
@@ -391,19 +390,10 @@ describe('B10 tokens', () => {
     tokenSweep(r, { spawnedExpected: false });
   });
 
-  it('hasToken with a good file; a type declaring mcp is refused before anything opens (G457)', async () => {
+  it('hasToken with a good file', () => {
     r = rig();
     assert.equal(r.backend.hasToken('owner'), true);
     assert.equal(r.backend.hasToken('second'), false);
-    const { spec } = await specAt(r, 'judge-tests');
-    const before = r.h.store.attempts.get(spec.attemptId);
-    r.handled.splice(0);
-    const type = { ...spec.type, mcp: ['github:search'] };
-    await assert.rejects(r.backend.launch({ ...spec, type }), (e: unknown) => e instanceof ClaudeLaunchError && e.code === 'mcp');
-    assert.equal(r.spawned.length, 0);
-    assert.deepEqual(r.egress.opened, []);
-    assert.deepEqual(r.handled, []);
-    assert.deepEqual(r.h.store.attempts.get(spec.attemptId), before);
   });
 
   it('egress.open throwing: ClaudeLaunchError line, nothing spawned, nothing to the engine', async () => {

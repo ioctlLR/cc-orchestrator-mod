@@ -341,7 +341,7 @@ describe('agents (§12, §6)', () => {
       refusal(variant(implementer, (v) => (v.tools = [...noFleet(v.tools), only])), /fleet_handoff or fleet_escalate/);
     for (const end of ['fleet_handoff', 'fleet_escalate'])
       accepts(AgentTypeSchema, variant(implementer, (v) => (v.tools = [...noFleet(v.tools), end])));
-    accepts(AgentTypeSchema, { name: 'haiku', model: 'haiku', system_prompt_file: 'prompts/haiku.md', tools: [], read_only: true, mcp: [], skills: [], scope: 'global' });
+    accepts(AgentTypeSchema, { name: 'haiku', model: 'haiku', system_prompt_file: 'prompts/haiku.md', tools: [], read_only: true, skills: [], scope: 'global' });
   });
 
   it('D-P19(2): the engine\'s own names (mcp__fleet__*, ask_parent) are refused in tools', () => {
@@ -371,10 +371,9 @@ describe('agents (§12, §6)', () => {
     rejects(AgentTypeSchema, variant(reviewer, (v) => (v.bash_prefixes = 'npm test')));
   });
 
-  it('mcp entries are server:tool', () => {
-    accepts(AgentTypeSchema, variant(judge, (v) => (v.mcp = ['github:create_issue', 'docs:search'])));
-    for (const bad of ['github', ':create_issue', 'github:', '', 'a:b:c']) {
-      rejects(AgentTypeSchema, variant(judge, (v) => (v.mcp = [bad])));
+  it('a retired mcp key (removed 2026-11-15) is read as nothing, whatever it holds', () => {
+    for (const mcp of [[], ['github:create_issue'], 'junk']) {
+      assert.equal('mcp' in accepts(AgentTypeSchema, variant(judge, (v) => (v.mcp = mcp))), false);
     }
   });
 
@@ -400,7 +399,7 @@ describe('agents (§12, §6)', () => {
     rejects(AgentTypeSchema, variant(implementer, (v) => (v.grey = [''])));
   });
 
-  for (const key of ['name', 'system_prompt_file', 'tools', 'mcp', 'skills']) {
+  for (const key of ['name', 'system_prompt_file', 'tools', 'skills']) {
     it(`rejects a missing ${key}`, () => rejects(AgentTypeSchema, variant(judge, (v) => delete v[key])));
   }
 

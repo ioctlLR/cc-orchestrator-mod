@@ -30,9 +30,10 @@
 //       fleet_git_{log,diff,show,status}; on 'esa' fleet_handoff, fleet_escalate,
 //       fleet_verdict, fleet_answer, ask_parent. D-P19(2): each is allowed only when the
 //       type's `tools` lists it by bare name (ask_parent as fleet_ask), else denied "not
-//       among this type's tools" (citations are 5b/5c's). Any other fleet_* name is unknown → deny. MCP calls (`mcp__<server>__<tool>`, server = the text
-//       up to the next `__`) are governed by `type.mcp` alone, not by `tools`. A tool the
-//       classifier does not know is denied even if `tools` lists it.
+//       among this type's tools" (citations are 5b/5c's). Any other fleet_* name is unknown → deny. Any other MCP call
+//       (`mcp__<server>__<tool>`) is a tool the classifier does not know (agent types get no MCP
+//       servers: `mcp` removed 2026-11-15, owner). A tool the classifier does not know is denied
+//       even if `tools` lists it.
 //   P4  Approvals are consulted only for a would-be needs-human verdict of a writable type,
 //       `granted` before `takeReplacement` (so a grant never spends a replacement). They
 //       never turn a deny into an allow, and read-only types never consult them.
@@ -46,8 +47,8 @@
 //   P7  The `.gitignore` invariant applies to the resolved path's basename anywhere; the
 //       `.git` invariant to `<worktree>/.git` and everything under it.
 //   P8  Grey entries (G12): `Bash:<prefix>` applies to both `Bash` and pi's `bash` and
-//       matches when any segment starts word-wise with the prefix; `server:tool` cannot
-//       admit an MCP tool missing from `type.mcp`; a bare name matches that tool. For a
+//       matches when any segment starts word-wise with the prefix; a grey entry never
+//       admits a tool the type cannot call (an MCP tool included); a bare name matches that tool. For a
 //       Bash call, each segment matching a grey entry is its own ask key (program plus
 //       first non-option word of *that* segment, G14): the call is allowed only when every
 //       one is granted, else it is needs-human with the first ungranted segment's key, so

@@ -5,8 +5,8 @@
 // evaluate(call, ctx, approvals) runs, in order (P2):
 //   1. ctx.stopping: every call but fleet_handoff is denied, approvals untouched.
 //   2. classify, then tool membership: fleet and ask tools, file tools and Bash must be in
-//      type.tools (D-P19(2); ask_parent as fleet_ask); MCP is governed by type.mcp alone;
-//      anything the classifier does not know is denied.
+//      type.tools (D-P19(2); ask_parent as fleet_ask); anything the classifier
+//      does not know (any other MCP tool included: types get no MCP servers, 2026-11-15) is denied.
 //   3. The kind's rules return a deny or a list of asks. Every deny condition of the call
 //      is checked before any ask is returned, so a deny always beats needs-human.
 //   4. A read-only type never asks: an ask is a deny there.
@@ -67,7 +67,7 @@ export const RULES = Object.freeze([
   'stop.handoff-only', 'tool.not-among', 'call.malformed', 'path.none', 'path.malformed', 'path.unresolved',
   'read.outside', 'pattern.malformed', 'pattern.dotdot', 'write.read-only', 'write.exchange-dir', 'write.outside',
   'invariant.gitignore', 'invariant.git-dir', 'bash.not-string', 'bash.not-in-prefixes', 'bash.unparsable',
-  'bash.read-only-diagnostics', 'git.denied', 'git.global-option', 'ask.mcp', 'ask.grey-tool', 'ask.home-bind',
+  'bash.read-only-diagnostics', 'git.denied', 'git.global-option', 'ask.grey-tool', 'ask.home-bind',
   'ask.executable-config', 'ask.bash-unparsable', 'ask.bash-grey', 'gate.check-only', 'gate.citations',
   'gate.internal', 'gate.aborted', 'esa.withdrawn', 'esa.stale', 'esa.citations', 'esa.internal',
   'fleet.unknown-tool', 'claude.unknown-callback', 'claude.outcome-recorded', 'claude.stop', 'claude.internal',
@@ -133,8 +133,6 @@ function outcomeOf(call: ToolCall, cls: Classified, ctx: CallContext): Outcome {
     case 'ask':
       // D-P19(2): a fleet tool only when the type lists it; pi's ask_parent is the listed fleet_ask.
       return ctx.type.tools.includes(call.tool === 'ask_parent' ? 'fleet_ask' : call.tool) ? [] : notAmong(call.tool);
-    case 'mcp':
-      return mcpOutcome(call, cls, ctx);
     case 'other':
       return notAmong(call.tool);
   }
@@ -156,12 +154,6 @@ function kindOutcome(call: ToolCall, cls: Classified, ctx: CallContext): Outcome
     default:
       return notAmong(call.tool);
   }
-}
-
-function mcpOutcome(call: ToolCall, cls: Classified & { kind: 'mcp' }, ctx: CallContext): Outcome {
-  const key = scopeKeyOf(call, cls);
-  if (!ctx.type.mcp.includes(key)) return notAmong(call.tool);
-  return [{ rule: 'ask.mcp',  scopeKey: key, reason: `MCP ${key} reaches past the sandbox` }];
 }
 
 /** A grey entry naming the tool itself greys every call of it (P8). */

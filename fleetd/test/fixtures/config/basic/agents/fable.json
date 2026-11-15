@@ -4,7 +4,6 @@
   "system_prompt_file": "prompts/fable.md",
   "tools": ["Read", "Grep", "Glob", "fleet_verdict", "fleet_answer", "fleet_escalate", "fleet_git_log", "fleet_git_diff", "fleet_git_show", "fleet_git_status"],
   "read_only": true,
-  "mcp": [],
   "skills": [],
   "git": true,
   "scope": "project"

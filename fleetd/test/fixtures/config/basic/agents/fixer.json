@@ -4,7 +4,6 @@
   "system_prompt_file": "prompts/fixer.md",
   "tools": ["read", "bash", "edit", "write", "grep", "find", "ls", "fleet_handoff", "fleet_escalate", "fleet_ask"],
   "read_only": false,
-  "mcp": [],
   "skills": [],
   "scope": "project"
 }

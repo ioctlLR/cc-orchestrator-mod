@@ -5,7 +5,6 @@
   "tools": ["Read", "Grep", "Glob", "Bash", "fleet_handoff", "fleet_ask", "fleet_escalate"],
   "read_only": true,
   "diagnostics": true,
-  "mcp": [],
   "skills": [],
   "scope": "global"
 }

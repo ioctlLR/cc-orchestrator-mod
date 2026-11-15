@@ -4,7 +4,6 @@
   "system_prompt_file": "prompts/triage.md",
   "tools": ["read", "grep", "find", "ls", "write", "fleet_handoff", "fleet_escalate", "fleet_ask"],
   "read_only": true,
-  "mcp": [],
   "skills": [],
   "max_questions": 2,
   "scope": "project"

@@ -285,9 +285,9 @@ describe('allow and deny pass straight through, each recorded (§6 one audit tra
   });
 
   it('a read-only type is never held: what would ask is denied (G11, §6 Grey zone)', async () => {
-    const mcpJudge: AgentType = { ...structuredClone(judge), mcp: ['srv:tool'] };   // an MCP call in the list would ask
-    const ref = seedAttempt(h, { type: mcpJudge, node: 'judge-tests', fn: 'check' });
-    const r = await check(ref, call('mcp__srv__tool', { q: 'x' }));
+    const greyJudge: AgentType = { ...structuredClone(judge), grey: ['Grep'] };   // a grey tool would ask
+    const ref = seedAttempt(h, { type: greyJudge, node: 'judge-tests', fn: 'check' });
+    const r = await check(ref, call('Grep', { pattern: 'x' }));
     assert.match((r as { reason?: string }).reason ?? '', /read-only types never ask/);
     assert.equal(r.allow, false);
     assert.deepEqual(h.store.asks.pending(), []);
@@ -1083,12 +1083,12 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
     });
 
     it('a read-only type\'s converted ask: a deny with the ask\'s rule', async () => {
-      const mcpJudge: AgentType = { ...structuredClone(judge), mcp: ['srv:tool'] };
-      const ref = seedAttempt(h, { type: mcpJudge, node: 'judge-tests', fn: 'check' });
-      const r = await check(ref, call('mcp__srv__tool', { q: 'x' }));
-      assert.equal((r as { rule?: string }).rule, 'ask.mcp');
+      const greyJudge: AgentType = { ...structuredClone(judge), grey: ['Grep'] };
+      const ref = seedAttempt(h, { type: greyJudge, node: 'judge-tests', fn: 'check' });
+      const r = await check(ref, call('Grep', { pattern: 'x' }));
+      assert.equal((r as { rule?: string }).rule, 'ask.grey-tool');
       const row = lastRow(ref);
-      assert.deepEqual([row.verdict, row.rule, row.reason], ['deny', 'ask.mcp', 'read-only types never ask: MCP srv:tool reaches past the sandbox']);
+      assert.deepEqual([row.verdict, row.rule, row.reason], ['deny', 'ask.grey-tool', 'read-only types never ask: Grep is grey for this type']);
     });
   });
 

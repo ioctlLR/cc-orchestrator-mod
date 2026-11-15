@@ -1,18 +1,17 @@
 // src/policy/classify.ts: classify(call, backend): Classified (STEP-1-PLAN §2.5, §3 5a).
 //
 // Shape pinned here (the plan says only "file-read | file-write | bash | mcp | fleet | ask |
-// other, with paths"):
+// other, with paths"; 'mcp' removed 2026-11-15, owner: agent types get no MCP servers):
 //   { kind: 'file-read', paths: string[], patterns: string[] }
 //   { kind: 'file-write', paths: string[] }
 //   { kind: 'bash', command: string }
-//   { kind: 'mcp', server: string, tool: string }
 //   { kind: 'fleet' } | { kind: 'ask' } | { kind: 'other' }
 // `paths` are exactly as the input gives them (classify knows no worktree; evaluate
 // resolves them). A search tool with no `path` searches the worktree: paths ['.'].
 // `patterns` are the path-like glob patterns (Glob's and find's `pattern`); Grep's and
 // grep's `pattern` is a regex, not a path, so it is not one.
 // Names are per backend: Claude's names on 'claude', pi's on 'esa'; the other set is
-// 'other'. `mcp__*` classifies on both. The fleet tools are a closed set per backend
+// 'other'. Any `mcp__*` name but the claude fleet tools is 'other' on both. The fleet tools are a closed set per backend
 // (DESIGN §10): on 'claude' the agent-role stubs `fleet_handoff`, `fleet_ask`,
 // `fleet_verdict`, `fleet_answer`, `fleet_escalate` and the mod's git tools
 // `fleet_git_{log,diff,show,status}`; on 'esa' the result tools `fleet_handoff`,
@@ -51,8 +50,8 @@ describe('classify: Claude names', () => {
     ['Grep', { pattern: 'foo' }, { kind: 'file-read', paths: ['.'], patterns: [] }],
     ['Grep', { pattern: '..', path: 'src', glob: '*.ts' }, { kind: 'file-read', paths: ['src'], patterns: [] }],
     ['Bash', { command: 'npm test' }, { kind: 'bash', command: 'npm test' }],
-    ['mcp__github__get_issue', { n: 1 }, { kind: 'mcp', server: 'github', tool: 'get_issue' }],
-    ['mcp__my_srv__list_open_prs', {}, { kind: 'mcp', server: 'my_srv', tool: 'list_open_prs' }],
+    ['mcp__github__get_issue', { n: 1 }, { kind: 'other' }],
+    ['mcp__my_srv__list_open_prs', {}, { kind: 'other' }],
     ['fleet_handoff', { summary: 's' }, { kind: 'fleet' }],
     ['fleet_verdict', {}, { kind: 'fleet' }],
     ['fleet_answer', {}, { kind: 'fleet' }],
@@ -88,7 +87,7 @@ describe('classify: pi names', () => {
     ['fleet_escalate', { reason: 'r' }, { kind: 'fleet' }],
     ['fleet_verdict', { decision: 'accept' }, { kind: 'fleet' }],
     ['fleet_answer', { answer: 'a' }, { kind: 'fleet' }],
-    ['mcp__github__get_issue', {}, { kind: 'mcp', server: 'github', tool: 'get_issue' }],
+    ['mcp__github__get_issue', {}, { kind: 'other' }],
   ];
   for (const [tool, input, expected] of rows) {
     it(`${tool} ${JSON.stringify(input)} → ${JSON.stringify(expected)}`, () => {
@@ -164,9 +163,9 @@ describe('classify: unknown tools and the wrong backend → other', () => {
 //               fleet_verdict, fleet_answer, fleet_escalate, fleet_git_{log,diff,show,status}); any other
 //               `mcp__fleet__<x>` → null (the gate denies it `fleet.unknown-tool`). The prefix is removed once,
 //               exactly, case-sensitively; a bare name and any other name come back unchanged.
-//     'esa':    every name unchanged (the prefix means nothing there: an MCP name as today).
+//     'esa':    every name unchanged (the prefix means nothing there).
 //   classify on 'claude' applies the same mapping: a known prefixed name classifies as its bare name; an unknown
-//   one is 'other' (never 'mcp', so a type's `mcp` list cannot turn it into an ask). On 'esa' it is 'mcp' as today.
+//   one is 'other', never the built-in it names. On 'esa' every `mcp__` name is 'other'.
 
 const CLAUDE_SET = ['fleet_handoff', 'fleet_ask', 'fleet_verdict', 'fleet_answer', 'fleet_escalate',
   'fleet_git_log', 'fleet_git_diff', 'fleet_git_show', 'fleet_git_status'];
@@ -230,7 +229,7 @@ describe('classify: claude mcp__fleet__ names classify as their bare names', () 
     ['mcp__fleet__fleet_git_diff', { kind: 'fleet' }],
     ['mcp__fleet__fleet_git_show', { kind: 'fleet' }],
     ['mcp__fleet__fleet_git_status', { kind: 'fleet' }],
-    // unknown: 'other', never 'mcp' and never the built-in it names
+    // unknown: 'other', never the built-in it names
     ['mcp__fleet__fleet_bogus', { kind: 'other' }],
     ['mcp__fleet__fleet_assign', { kind: 'other' }],
     ['mcp__fleet__ask_parent', { kind: 'other' }],
@@ -244,16 +243,16 @@ describe('classify: claude mcp__fleet__ names classify as their bare names', () 
       expectFields(cls('claude', tool, { file_path: 'x', path: 'x', command: 'ls' }), expected);
     });
   }
-  it('another server is still mcp on claude', () => {
-    expectFields(cls('claude', 'mcp__Fleet__fleet_verdict'), { kind: 'mcp', server: 'Fleet', tool: 'fleet_verdict' });
+  it('another server is other on claude', () => {
+    expectFields(cls('claude', 'mcp__Fleet__fleet_verdict'), { kind: 'other' });
   });
 });
 
-describe('classify: esa mcp__fleet__ names are MCP names, as today', () => {
+describe('classify: esa mcp__fleet__ names are other, never a fleet tool or a built-in', () => {
   const rows = ['fleet_handoff', 'fleet_escalate', 'fleet_verdict', 'fleet_bogus', 'read'];
   for (const name of rows) {
-    it(`esa mcp__fleet__${name} → mcp fleet/${name}`, () => {
-      expectFields(cls('esa', `mcp__fleet__${name}`, { path: 'x' }), { kind: 'mcp', server: 'fleet', tool: name });
+    it(`esa mcp__fleet__${name} → other`, () => {
+      expectFields(cls('esa', `mcp__fleet__${name}`, { path: 'x' }), { kind: 'other' });
     });
   }
 });

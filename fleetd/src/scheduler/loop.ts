@@ -30,9 +30,7 @@
 // token and --dev with a ScriptedBackend → that; else the task waits with the reason naming `fleet token set` (G440).
 // A launch refused for its token ('no-token', 'token-file') is an outage; 'token-file' also puts the account down
 // auth-style (G468). A canStart refusal with no clear time raises the engineer's `anthropic-cap:<account>` once,
-// resolved when canStart says ok again (G460); an account with no Anthropic config raises none. A type declaring MCP
-// servers waits `ready` with G457's reason and the engineer's `anthropic-mcp:<type>` once, before the down state,
-// canStart and the claim. A token file that is present but refused waits with its refusal (no ScriptedBackend).
+// resolved when canStart says ok again (G460); an account with no Anthropic config raises none. A token file that is present but refused waits with its refusal (no ScriptedBackend).
 //
 // What this loop keeps is in memory (holds sent, when a hold was first seen, the last wait message per pipeline, the
 // last known maxParallel per model): a restart forgets it, and start() rebuilds the work itself (S: G59, G386).
@@ -42,7 +40,7 @@
 // backoff (STALL_MIN_MS doubling to STALL_MAX_MS) and at once on retryStalled(), which wire calls when a person acts.
 
 import { engineerOf } from '../config/engineer.ts';
-import { ClaudeLaunchError, mcpRefusal, type AnthropicDown } from '../anthropic/backend.ts';
+import { ClaudeLaunchError, type AnthropicDown } from '../anthropic/backend.ts';
 import { scriptedListsNode } from '../backends/scripted.ts';
 import type { AgentBackend, AttemptHandle, LaunchSpec } from '../backends/types.ts';
 import type { AgentType, Backend, FleetConfig } from '../config/types.ts';
@@ -402,7 +400,6 @@ export class Scheduler {
     await Promise.all(d.launch.map((id) => this.#launchLocal(id, cfg)));
     this.#raiseWaits(d.waitMessages, cfg);
     for (const row of store.endpoints.openSwaps(LOCAL)) this.#fillSwap(row, now);
-    this.#resolveMcpIssues(cfg);
     await this.#launchAnthropic(work.anthropic);
     this.#startActs(work.acts);
     this.#retryDue(now);
@@ -626,14 +623,6 @@ export class Scheduler {
         if (this.#state !== 'running') continue;
         backend = scripted;
       } else if (claude !== undefined && this.#hasToken(claude, account)) {
-        if (Array.isArray(type.mcp) && type.mcp.length > 0) {
-          // G457: ClaudeBackend refuses it at every launch; it waits here instead, using no attempt.
-          const why = mcpRefusal(type.name);
-          this.#reason(task, why);
-          this.#issueOnce(`anthropic-mcp:${type.name}`, 'anthropic-mcp', `agent type ${type.name} cannot run: it declares MCP servers`,
-            `${why}. Its tasks wait \`ready\` until the type drops \`mcp\` or fleetd writes MCP config.`);
-          continue;
-        }
         const down = this.#down(account);
         if (down !== undefined) {
           this.#reason(task, down);
@@ -727,21 +716,6 @@ export class Scheduler {
     }
   }
 
-  /** G499: an open `anthropic-mcp:<type>` issue whose type no longer declares `mcp` (or is gone) resolves. */
-  #resolveMcpIssues(cfg: FleetConfig): void {
-    try {
-      const engineer = engineerOf(cfg);
-      if (engineer === undefined) return;
-      for (const i of this.#d.store.issues.open(engineer)) {
-        const key = i.standalone_key ?? '';
-        if (!key.startsWith('anthropic-mcp:')) continue;
-        const mcp = cfg.agents.get(key.slice('anthropic-mcp:'.length))?.mcp;
-        if (!Array.isArray(mcp) || mcp.length === 0) this.#d.store.issues.resolve(i.id);
-      }
-    } catch (err) {
-      log('error', 'scheduler: resolving anthropic-mcp issues failed', { err: errText(err) });
-    }
-  }
 
   #capCleared(account: AccountName): void {
     const engineer = engineerOf(this.#d.config());

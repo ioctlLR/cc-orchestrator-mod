@@ -9,9 +9,9 @@
 //   name; tool_calls.input and call_id are the call's as issued.
 // - An `mcp__fleet__<x>` on 'claude' with <x> outside the closed claude set is denied with rule
 //   `fleet.unknown-tool` (a RuleId), recorded under the name as issued (it has no bare name), and never held as an
-//   ask, even when the type's `mcp` list names `fleet:<x>`. The validator is not consulted.
-// - On backend 'esa' nothing is stripped: `mcp__fleet__fleet_handoff` is an MCP call as today (not among a type's
-//   tools unless its `mcp` lists `fleet:fleet_handoff`, then ask.mcp), recorded under the name as issued, and is
+//   ask, even for a writable type. The validator is not consulted.
+// - On backend 'esa' nothing is stripped: `mcp__fleet__fleet_handoff` is an unknown tool (never among a type's
+//   tools: agent types get no MCP servers, `mcp` removed 2026-11-15), recorded under the name as issued, and is
 //   never a result tool.
 // - RULES gains `fleet.unknown-tool` and item 4's ids: `claude.unknown-callback` (G459), `claude.outcome-recorded`
 //   (G435), `claude.stop` (G444), `claude.internal` (10a).
@@ -242,8 +242,8 @@ describe('claude: an mcp__fleet__ name outside the closed set is denied fleet.un
     });
   }
 
-  it('denied, never asked, even when a writable claude type lists fleet:<x> among its MCP tools', async () => {
-    const wide: AgentType = { ...structuredClone(diag), name: 'wide', mcp: ['fleet:fleet_bogus'] };
+  it('denied, never asked, even for a writable claude type', async () => {
+    const wide: AgentType = { ...structuredClone(diag), name: 'wide' };
     const ref = seedAttempt({ type: wide, node: 'implement', fn: 'produce', ctx: { readOnly: false } });
     // Never await a call that may be held: settle it by aborting once the macrotask has passed.
     const ac = new AbortController();
@@ -259,8 +259,8 @@ describe('claude: an mcp__fleet__ name outside the closed set is denied fleet.un
   });
 });
 
-describe('esa: mcp__fleet__ means nothing; the call is an MCP call as today', () => {
-  it('mcp__fleet__fleet_handoff on an esa type without that MCP tool: tool.not-among, not validated, raw name recorded', async () => {
+describe('esa: mcp__fleet__ means nothing; the call is an unknown tool', () => {
+  it('mcp__fleet__fleet_handoff on an esa type: tool.not-among, not validated, raw name recorded', async () => {
     const ref = seedAttempt({ type: implementer, node: 'implement', fn: 'produce' });
     const r = await check(ref, call(P('fleet_handoff'), { outcome: 'done', summary: 's', citations: [] }));
     assert.equal(!r.allow && r.rule, 'tool.not-among');
@@ -275,22 +275,6 @@ describe('esa: mcp__fleet__ means nothing; the call is an MCP call as today', ()
     const r = await check(ref, call(P('fleet_bogus'), {}));
     assert.equal(!r.allow && r.rule, 'tool.not-among');
     assert.equal(only(ref).tool, P('fleet_bogus'));
-  });
-
-  it('mcp__fleet__fleet_handoff on an esa type that lists fleet:fleet_handoff: held as ask.mcp under the raw name', async () => {
-    const withMcp: AgentType = { ...structuredClone(implementer), name: 'impl-mcp', mcp: ['fleet:fleet_handoff'] };
-    const ref = seedAttempt({ type: withMcp, node: 'implement', fn: 'produce' });
-    const ac = new AbortController();
-    const p = h.gate.check(ref, call(P('fleet_handoff'), { outcome: 'done', summary: 's', citations: [] }), { signal: ac.signal });
-    await new Promise((r) => setImmediate(r));
-    const asks = h.store.asks.pending();
-    assert.equal(asks.length, 1, 'one ask: an MCP call reaches past the sandbox');
-    assert.equal(asks[0]!.tool, P('fleet_handoff'));
-    ac.abort();
-    const r = await p;
-    assert.equal(!r.allow && r.rule, 'ask.mcp');
-    assert.equal(h.validator.calls, 0);
-    assert.equal(only(ref).tool, P('fleet_handoff'));
   });
 });
 

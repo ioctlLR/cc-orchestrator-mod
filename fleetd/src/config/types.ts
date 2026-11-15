@@ -49,7 +49,6 @@ export interface AgentType {
 	diagnostics?: true;
 	network?: true;
 	home_binds?: { path: string; writable?: boolean }[];
-	mcp: string[]; /* "server:tool" */
 	skills: string[];
 	effort?: string;
 	git?: true;

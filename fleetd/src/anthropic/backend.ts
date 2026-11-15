@@ -125,16 +125,12 @@ export const AUTH_TEXT = /\b401\b|oauth|authentication|invalid x-api-key/i;
 /** The request id in a control_response line fleetd wrote (JSON.stringify's shape). */
 const REQUEST_ID = /"request_id":"((?:[^"\\]|\\.)*)"/;
 
-/** G457: why a type declaring MCP servers is not launched (the scheduler's state_reason too, 4k). */
-export const mcpRefusal = (type: string): string =>
-  `agent type ${type} declares MCP servers; fleetd writes no MCP config yet (G457)`;
-
-/** launch() refused before anything ran: no token, a refused token file, or a type it cannot launch (G457). Never
+/** launch() refused before anything ran: no token, a refused token file, or a line it could not build. Never
  *  carries the token. */
 export class ClaudeLaunchError extends Error {
-  readonly code: 'no-token' | 'token-file' | 'mcp' | 'line';
+  readonly code: 'no-token' | 'token-file' | 'line';
   readonly account: AccountName;
-  constructor(code: 'no-token' | 'token-file' | 'mcp' | 'line', account: AccountName, message: string) {
+  constructor(code: 'no-token' | 'token-file' | 'line', account: AccountName, message: string) {
     super(message);
     this.name = 'ClaudeLaunchError';
     this.code = code;
@@ -180,9 +176,6 @@ export class ClaudeBackend implements AgentBackend {
       throw new ClaudeLaunchError('no-token', account, `no Anthropic token for account ${account}: run \`fleet token set ${account}\``);
     }
     const secrets = secretForms(token);
-    if (Array.isArray(type.mcp) && type.mcp.length > 0) {
-      throw new ClaudeLaunchError('mcp', account, mcpRefusal(type.name));
-    }
     const cfg = this.#d.config();
     let prompt: string;
     try {
@@ -203,9 +196,8 @@ export class ClaudeBackend implements AgentBackend {
           ? { debugFile: path.join(sessionPaths(this.#d.paths, spec.task.id, spec.attemptN, seq).configDir, 'debug.log') } : {}),
       });
     } catch (e) {
-      const code = e instanceof LineError && e.code === 'mcp' ? 'mcp' : 'line';
       const msg = e instanceof Error ? e.message : 'the line could not be built';
-      throw new ClaudeLaunchError(code, account, redact(`the Anthropic line for attempt ${spec.attemptId} could not be built: ${msg}`, secrets));
+      throw new ClaudeLaunchError('line', account, redact(`the Anthropic line for attempt ${spec.attemptId} could not be built: ${msg}`, secrets));
     }
 
     let child: ChildProcess;

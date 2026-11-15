@@ -73,8 +73,7 @@ import type { AgentType } from '../../src/config/types.ts';
 import * as evaluateModule from '../../src/policy/evaluate.ts';
 import { evaluate } from '../../src/policy/evaluate.ts';
 import { splitBash } from '../../src/policy/bash.ts';
-import { inputKeyOf, scopeKeyOf } from '../../src/policy/keys.ts';
-import { classify } from '../../src/policy/classify.ts';
+import { inputKeyOf } from '../../src/policy/keys.ts';
 import { join } from 'node:path';
 import {
   DIAGNOSTICS, GIT_REASON, NOT_AMONG, STOP_REASON, agentType, assertLabelled, call, fakeApprovals, makeCtx, policyTree, ruleIds, yesApprovals,
@@ -358,38 +357,22 @@ describe('read-only types (G11; §6 Read-only types, Grey zone)', () => {
   }
   it('diag Bash is the diagnostics set only: ctx without it → deny', () => void expectBash(diag, 'df -h', 'deny', { diagnosticsPrefixes: [] }));
 
-  it('what would be needs-human is a deny: an MCP tool in type.mcp, even when granted', () => {
-    const judgeMcp: AgentType = { ...judge, name: 'judge-mcp', mcp: ['github:get_issue'] };
-    const a = yesApprovals();
-    assert.equal(ruleOf(expectV(judgeMcp, 'mcp__github__get_issue', { n: 1 }, 'deny', {}, a)), 'ask.mcp');
-    assert.equal(a.grantedCalls.length + a.takeCalls.length, 0, 'read-only types never consult approvals');
-  });
   it('what would be needs-human is a deny: a grey entry', () => {
     assert.equal(ruleOf(expectV({ ...judge, name: 'judge-grey', grey: ['Read'] }, 'Read', { file_path: 'src/a.ts' }, 'deny')), 'ask.grey-tool');
     assert.equal(ruleOf(expectV({ ...diag, name: 'diag-grey', grey: ['Bash:df'] }, 'Bash', { command: 'df -h' }, 'deny')), 'ask.bash-grey');
   });
 });
 
-describe('MCP (G12)', () => {
-  const implMcp: AgentType = { ...implementer, name: 'impl-mcp', mcp: ['github:get_issue'] };
-  it('a server:tool in type.mcp → needs-human with scopeKey server:tool', () => {
-    const c = call('mcp__github__get_issue', { n: 1 });
-    const r = expectV(implMcp, c.tool, c.input, 'needs-human');
-    assert.ok(r.v === 'needs-human');
-    assert.equal(r.scopeKey, 'github:get_issue');
-    assert.equal(r.inputKey, inputKeyOf(c));
-    assert.equal(r.scopeKey, scopeKeyOf(c, classify(c, 'esa')));
-    assert.equal(r.rule, 'ask.mcp');
-  });
-  it('granted for this type → allow', () => {
-    const a = fakeApprovals({ grants: [['impl-mcp', 'mcp__github__get_issue', 'github:get_issue']] });
-    expectV(implMcp, 'mcp__github__get_issue', { n: 1 }, 'allow', {}, a);
-  });
-  for (const tool of ['mcp__github__create_issue', 'mcp__other__get_issue', 'mcp__githubx__get_issue']) {
-    it(`${tool} not in type.mcp → deny`, () => void expectV(implMcp, tool, {}, 'deny', {}, yesApprovals()));
+describe('MCP: agent types get none (removed 2026-11-15, owner)', () => {
+  // Any MCP tool but the claude fleet tools is not among the type's tools, even listed, greyed or granted.
+  const listed: AgentType = { ...implementer, name: 'impl-mcp', tools: [...implementer.tools, 'mcp__github__get_issue'], grey: ['mcp__github__get_issue', 'github:get_issue'] };
+  for (const type of [implementer, listed, judge]) {
+    it(`${type.name} mcp__github__get_issue → deny tool.not-among, approvals never consulted`, () => {
+      const a = yesApprovals();
+      assert.equal(ruleOf(expectV(type, 'mcp__github__get_issue', { n: 1 }, 'deny', {}, a)), 'tool.not-among');
+      assert.equal(a.grantedCalls.length + a.takeCalls.length, 0);
+    });
   }
-  it('a grey server:tool does not admit a tool missing from type.mcp → deny', () =>
-    void expectV({ ...implementer, name: 'impl-grey-mcp', grey: ['github:get_issue'] }, 'mcp__github__get_issue', {}, 'deny'));
 });
 
 describe('grey entries (G12) on a writable type', () => {
@@ -646,7 +629,7 @@ describe('rule ids (10a; DESIGN §6 Prose and guards)', () => {
     'stop.handoff-only', 'tool.not-among', 'call.malformed', 'path.none', 'path.malformed', 'path.unresolved', 'read.outside',
     'pattern.malformed', 'pattern.dotdot', 'write.read-only', 'write.exchange-dir', 'write.outside', 'invariant.gitignore',
     'invariant.git-dir', 'bash.not-string', 'bash.not-in-prefixes', 'bash.unparsable', 'bash.read-only-diagnostics', 'git.denied',
-    'git.global-option', 'ask.mcp', 'ask.grey-tool', 'ask.home-bind', 'ask.executable-config', 'ask.bash-unparsable', 'ask.bash-grey',
+    'git.global-option', 'ask.grey-tool', 'ask.home-bind', 'ask.executable-config', 'ask.bash-unparsable', 'ask.bash-grey',
     'gate.check-only', 'gate.citations', 'gate.internal', 'gate.aborted',
     'esa.withdrawn', 'esa.stale', 'esa.citations', 'esa.internal',
     // Item 4 (4d): fleet.unknown-tool fires at the gate's entry and in evaluate() (the 4d describe below); claude.* in the claude backend (4h).
@@ -675,7 +658,7 @@ describe('rule ids (10a; DESIGN §6 Prose and guards)', () => {
     row('stop.handoff-only', 'deny', implementer, 'read', { path: 'src/a.ts' }, 'stop and hand off now: only fleet_handoff is allowed', { stopping: true }),
     row('tool.not-among', 'deny', implementer, 'Agent', {}, "Agent is not among this type's tools"),
     row('tool.not-among', 'deny', diag, 'fleet_git_log', {}, "fleet_git_log is not among this type's tools"),
-    row('tool.not-among', 'deny', writable({ mcp: ['github:get_issue'] }), 'mcp__github__create_issue', {}, "mcp__github__create_issue is not among this type's tools"),
+    row('tool.not-among', 'deny', writable({}), 'mcp__github__create_issue', {}, "mcp__github__create_issue is not among this type's tools"),
     row('call.malformed', 'deny', implementer, 'find', { pattern: 42 }, 'malformed call: pattern is not a string'),
     row('path.none', 'deny', implementer, 'read', {}, 'the call names no path'),
     row('path.malformed', 'deny', implementer, 'read', { path: '~/x' }, 'malformed path "~/x": starts with ~ or @'),
@@ -704,14 +687,12 @@ describe('rule ids (10a; DESIGN §6 Prose and guards)', () => {
     row('git.denied', 'deny', implementer, 'bash', { command: 'git branch -D x' }, 'fleetd commits; the git dir is read-only: git branch -D is denied'),
     row('git.denied', 'deny', implementer, 'bash', { command: 'git -c alias.p=push p' }, 'fleetd commits; the git dir is read-only: git -c alias.p=push is denied'),
     row('git.global-option', 'deny', implementer, 'bash', { command: 'git --frob status' }, 'git: the global option --frob is not recognised, so the subcommand cannot be found'),
-    row('ask.mcp', 'needs-human', writable({ mcp: ['github:get_issue'] }), 'mcp__github__get_issue', {}, 'MCP github:get_issue reaches past the sandbox'),
     row('ask.grey-tool', 'needs-human', writable({ grey: ['write'] }), 'write', { path: 'src/a.ts', content: 'x' }, 'write is grey for this type'),
     row('ask.home-bind', 'needs-human', implementer, 'write', { path: bind, content: 'x' }, `${bind} is in the writable home bind ~/.cache/uv`),
     row('ask.executable-config', 'needs-human', implementer, 'write', { path: 'CLAUDE.md', content: 'x' }, 'CLAUDE.md is executable config (CLAUDE.md) the card does not name'),
     row('ask.bash-unparsable', 'needs-human', implementer, 'bash', { command: ' echo "a ' }, `the command cannot be read (${whyOf(' echo "a ')}), so its grey entries cannot be checked`),
     row('ask.bash-grey', 'needs-human', implementer, 'bash', { command: 'npm test && npm publish --tag x' }, '"npm publish --tag x" is grey for this type'),
     // A read-only type's converted ask: a deny, the ask's rule, the reason prefixed as before.
-    row('ask.mcp', 'deny', { ...judge, name: 'judge-mcp', mcp: ['github:get_issue'] }, 'mcp__github__get_issue', {}, 'read-only types never ask: MCP github:get_issue reaches past the sandbox'),
     row('ask.grey-tool', 'deny', { ...judge, name: 'judge-grey', grey: ['Read'] }, 'Read', { file_path: 'src/a.ts' }, 'read-only types never ask: Read is grey for this type'),
     row('ask.bash-grey', 'deny', { ...diag, name: 'diag-grey', grey: ['Bash:df'] }, 'Bash', { command: 'df -h' }, 'read-only types never ask: "df -h" is grey for this type'),
   ];

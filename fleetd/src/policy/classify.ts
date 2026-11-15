@@ -1,9 +1,10 @@
 // Tool-call classification (STEP-1-PLAN §2.5, §3 5a "classify"; DESIGN §10).
 //
 // classify(call, backend) maps a raw tool name and input to a Classified: the kind
-// (file-read | file-write | bash | mcp | fleet | ask | other) with the paths and
+// (file-read | file-write | bash | fleet | ask | other) with the paths and
 // patterns the evaluator checks. Names are per backend: Claude's names on 'claude',
-// pi's on 'esa'; the other set is 'other'. `mcp__*` classifies on both. The fleet
+// pi's on 'esa'; the other set is 'other'. Any other `mcp__*` name is 'other' (agent
+// types get no MCP servers: `mcp` removed 2026-11-15, owner). The fleet
 // tools are a closed set per backend (DESIGN §10): on 'claude' the agent-role stubs
 // and the mod's git tools; on 'esa' the result tools and `ask_parent` (D-P19(2): which of them a type
 // may call is the evaluator's, from the type's `tools`). `fleet_ask`
@@ -23,7 +24,6 @@ export type Classified =
 	| { kind: 'file-read'; paths: string[]; patterns: string[] }
 	| { kind: 'file-write'; paths: string[] }
 	| { kind: 'bash'; command: string }
-	| { kind: 'mcp'; server: string; tool: string }
 	| { kind: 'fleet' }
 	| { kind: 'ask' }
 	| { kind: 'other' }
@@ -40,15 +40,6 @@ function arg(input: Record<string, unknown>, key: string, missing: string): stri
 	if (v === undefined) return missing;
 	if (typeof v !== 'string') throw new Malformed(`${key} is not a string`);
 	return v;
-}
-
-/** `mcp__<server>__<tool>`: server is the text up to the next `__`. */
-function mcpOf(tool: string): { server: string; tool: string } | undefined {
-	if (!tool.startsWith('mcp__')) return undefined;
-	const rest = tool.slice('mcp__'.length);
-	const i = rest.indexOf('__');
-	if (i < 0) return undefined;
-	return { server: rest.slice(0, i), tool: rest.slice(i + '__'.length) };
 }
 
 /** The closed fleet sets per backend (DESIGN §10); ask tools are 'ask', the rest 'fleet'. */
@@ -143,10 +134,8 @@ export function classify(call: ToolCall, backend: Backend): Classified {
 function classifyOrThrow(call: ToolCall, backend: Backend): Classified {
 	const { input } = call;
 	const tool = fleetToolName(call.tool, backend);
-	// An unknown `mcp__fleet__` name on 'claude': never 'mcp' (a type's mcp list cannot make it an ask), never a built-in.
+	// An unknown `mcp__fleet__` name on 'claude': never a built-in.
 	if (tool === null) return { kind: 'other' };
-	const mcp = mcpOf(tool);
-	if (mcp) return { kind: 'mcp', ...mcp };
 	if (tool === 'fleet_ask' && backend === 'claude') return { kind: 'ask' };
 	if (tool === 'ask_parent' && backend === 'esa') return { kind: 'ask' };
 	if (backend === 'claude' && CLAUDE_FLEET.has(tool)) return { kind: 'fleet' };

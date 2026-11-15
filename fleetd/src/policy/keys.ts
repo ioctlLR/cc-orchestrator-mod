@@ -3,7 +3,7 @@
 //   scopeKeyOf(call, cls)  the key a task- or type-scope approval is stored under and shown
 //                          to the approver. Bash (Claude's `Bash`, pi's `bash`): the first
 //                          segment's program plus its first word not starting with `-`
-//                          (segmentKey). MCP: `server:tool`. Anything else: the tool name;
+//                          (segmentKey). Anything else: the tool name;
 //                          file-tool and home-bind keys need the context and are built by
 //                          evaluate, as is a grey Bash call's per-segment key (segmentKey).
 //   inputKeyOf(call)       "normalised input" for a replacement's one-shot approval:
@@ -37,8 +37,6 @@ export function scopeKeyOf(call: KeyedCall, cls: Classified): string {
   switch (cls.kind) {
     case 'bash':
       return bashKey(cls.command);
-    case 'mcp':
-      return `${cls.server}:${cls.tool}`;
     default:
       if (BASH_TOOLS.has(call.tool)) throw new TypeError(`scopeKeyOf: ${call.tool} classified ${cls.kind}, not bash`);
       return call.tool;

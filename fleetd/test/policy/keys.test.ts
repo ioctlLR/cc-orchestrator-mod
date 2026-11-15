@@ -50,19 +50,6 @@ describe('scopeKeyOf: Bash is program plus first non-option word', () => {
   }
 });
 
-describe('scopeKeyOf: MCP is server:tool', () => {
-  const rows: [string, string][] = [
-    ['mcp__github__get_issue', 'github:get_issue'],
-    ['mcp__my_srv__list_open_prs', 'my_srv:list_open_prs'],
-  ];
-  for (const [tool, key] of rows) {
-    it(`${tool} → ${key}`, () => {
-      assert.equal(scope('esa', tool, { n: 1 }), key);
-      assert.equal(scope('claude', tool, {}), key);
-    });
-  }
-});
-
 describe('inputKeyOf: canonical JSON', () => {
   it('a simple input → sorted keys, no whitespace', () => {
     assert.equal(inputKeyOf(call('Bash', { timeout: 5, command: 'ls' })), '{"command":"ls","timeout":5}');

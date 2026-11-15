@@ -31,7 +31,7 @@
 // L6  G443 mounts: the worktree (also the cwd), the git dir and the clone's common dir (from the git dir's
 //     `commondir`), the exchange dir, the prompt file, the claude binary and the mod dir read-only; the artifact dir
 //     and the session config dir writable; the config dir and the socket dir masked; nothing writable but the two.
-// L7  G457: a type with a non-empty `mcp` is refused (LineError 'mcp') before anything is opened or written.
+// (L7, G457's refusal of a type with `mcp`, is gone: agent types have no `mcp`, removed 2026-11-15, owner.)
 //
 // Gaps (proposed defaults, taken here): the proxy id uses the attempts row id (G441's "attempt is n" is for paths;
 // the proxy's ids are global and n repeats across tasks); `egress` is Pick<EgressProxy, 'open'>; `home` and the
@@ -44,7 +44,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildLine, toolsFor, sessionPaths, LineError, SECRET_FD, type ClaudeLine } from '../../src/anthropic/launch.ts';
+import { buildLine, toolsFor, sessionPaths, SECRET_FD, type ClaudeLine } from '../../src/anthropic/launch.ts';
 import type { FleetRole } from '../../src/policy/classify.ts';
 import { secretForms } from '../../src/anthropic/redact.ts';
 import { SANDBOX_PROXY_SOCKET } from '../../src/sandbox/bwrap.ts';
@@ -400,15 +400,5 @@ describe('L6 mounts (G443)', () => {
     const t = tmpfsOf(line.argv);
     assert.ok(t.includes(fs.realpathSync(w.p.configDir)), 'the config dir is masked');
     assert.ok(t.includes(fs.realpathSync(w.p.socketDir)), 'the socket dir is masked');
-  });
-});
-
-describe('L7 a type that declares mcp (G457)', () => {
-  it('is refused before anything is opened or written', async () => {
-    const t = type('judge');
-    t.mcp = ['github:search'];
-    await assert.rejects(build(t), (e: unknown) => e instanceof LineError && e.code === 'mcp');
-    assert.deepEqual(w.egress.opened, []);
-    assert.equal(fs.existsSync(path.join(w.p.workers, '7')), false);
   });
 });

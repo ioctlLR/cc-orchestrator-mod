@@ -5,7 +5,6 @@
   "tools": ["read", "bash", "edit", "write", "grep", "find", "ls", "fleet_handoff", "fleet_escalate", "fleet_ask"],
   "read_only": false,
   "home_binds": [{ "path": "~/.cargo/bin", "writable": false }],
-  "mcp": [],
   "skills": [],
   "active_ms": 2700000,
   "max_questions": 2,

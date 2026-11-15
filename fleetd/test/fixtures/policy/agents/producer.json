@@ -4,7 +4,6 @@
   "system_prompt_file": "prompts/producer.md",
   "tools": ["Read", "Grep", "Glob", "fleet_handoff", "fleet_ask", "fleet_escalate", "fleet_git_log", "fleet_git_diff", "fleet_git_show", "fleet_git_status"],
   "read_only": true,
-  "mcp": [],
   "skills": [],
   "git": true,
   "scope": "project"

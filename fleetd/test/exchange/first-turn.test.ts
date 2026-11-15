@@ -436,7 +436,7 @@ describe('7a review: other workers\' text is fenced data; the first and last lin
 const loadRole = async (): Promise<typeof import('../../src/exchange/role.ts')> => await import('../../src/exchange/role.ts');
 
 const claudeType = (name: string, tools: string[]): AgentType =>
-  ({ name, model: 'opus', system_prompt_file: `prompts/${name}.md`, tools, read_only: true, mcp: [], skills: [], scope: 'project' });
+  ({ name, model: 'opus', system_prompt_file: `prompts/${name}.md`, tools, read_only: true, skills: [], scope: 'project' });
 const JUDGE = claudeType('judge', ['Read', 'Grep', 'Glob', 'Write']);
 const WRITER = claudeType('fact-gatherer', ['Read', 'Grep', 'Glob', 'Write']);
 const READER = claudeType('judge', ['Read', 'Grep', 'Glob']);   // config.example's judge before G472's Write
@@ -561,7 +561,7 @@ describe('3f RT1–RT2: role lines and the artifact dir line', () => {
   it('a local type that can write gets its role lines with ESA\'s tool names, and the artifact dir line (2026-11-09)', async () => {
     const f = fixture();
     const { check, attempt, exch } = checkTask(f);
-    const scout = { name: 'scout-local', profile: 'scout', system_prompt_file: 'prompts/scout.md', tools: ['read', 'grep', 'write'], read_only: true, mcp: [], skills: [], scope: 'project' as const };
+    const scout = { name: 'scout-local', profile: 'scout', system_prompt_file: 'prompts/scout.md', tools: ['read', 'grep', 'write'], read_only: true, skills: [], scope: 'project' as const };
     const t = await buildWith(f, check, attempt, exch, { role: { type: scout } });
     const out = outsideFences(t.text);
     assert.ok(out.some((l) => l.startsWith('Role: you are the check judge-tests (agent type scout-local)')), t.text);
