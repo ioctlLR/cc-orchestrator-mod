@@ -303,12 +303,12 @@ async function projectMergeJsonCmd(args: string[]): Promise<void> {
 const OWNER_CALLS = ['pause', 'resume', 'stop', 'gc'] as const;
 
 function ownerCallText(call: string, d: Record<string, any>): string {
-  // G385: the scheduler's state is in memory only, so a restart (and `fleet deploy`) runs again.
+  // G385 (owner, 2026-11-15): a pause is in memory, so a restart (and `fleet deploy`) ends it; a stop is stored and lasts.
   const lasts = 'until fleet resume or a fleetd restart (fleet deploy restarts it)';
   if (call === 'pause') return d.state === 'stopped' ? 'fleet is stopped; pause changes nothing (fleet resume to run again)'
     : `fleet paused: no new launches, local jobs hold at their next tool boundary, ${lasts}`;
   if (call === 'resume') return `fleet ${d.state === 'running' ? 'running' : String(d.state)}`;
-  if (call === 'stop') return `fleet stopped: no new launches; stopping ${Number(d.stopping)} local job(s) with a handoff, ${lasts}`;
+  if (call === 'stop') return `fleet stopped: no new launches; stopping ${Number(d.stopping)} local job(s) with a handoff, until fleet resume (a fleetd restart, fleet deploy too, keeps it)`;
   return `gc: ${Number(d.retention)} artifact dir(s) past retention removed; ${Number(d.stale?.marked)} pipeline(s) marked stale, `
     + `${Number(d.stale?.cancelled)} cancelled; ${Number(d.incoming)} push quarantine dir(s) pruned`;
 }

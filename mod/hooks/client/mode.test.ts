@@ -631,7 +631,7 @@ describe('/fleet subcommands (S1–S4)', () => {
     w.fleetd.answer('pause', ok({ state: 'paused' }))
     expect((await w.fleet('pause')).text).toMatch(/paused: no new launches.*fleetd restart/)
     w.fleetd.answer('stop', ok({ state: 'stopped', stopping: 2 }))
-    expect((await w.fleet('stop')).text).toMatch(/stopped: no new launches; 2 local job\(s\) stopping/)
+    expect((await w.fleet('stop')).text).toMatch(/stopped: no new launches; 2 local job\(s\) stopping.*until \/fleet resume \(a fleetd restart keeps it\)/)
     w.fleetd.answer('resume', ok({ state: 'running' }))
     expect((await w.fleet('resume')).text).toBe('The fleet is running.')
     w.fleetd.answer('gc', ok({ retention: 1, stale: { marked: 2, cancelled: 0 }, incoming: 0 }))

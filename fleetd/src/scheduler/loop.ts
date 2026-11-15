@@ -19,8 +19,8 @@
 // pause holds every local job through the plan (8a P11) and every Anthropic agent here (D-P19(3), owner 2026-11-11,
 // overturning G383's "go on under a pause"), and launches none; stop also stops each agent of either backend with a
 // handoff and then requeues its task (G384), an Anthropic one always with a model turn. Script acts need no GPU and go
-// on under a pause, but not under a stop (G383). The
-// stop mode is 'model' only on a model the last router view shows resident, with no lease wait and no swap open
+// on under a pause, but not under a stop (G383). A stop is kept in the store's `meta` and survives a restart until
+// resume; a pause is in memory and ends at a restart (G385, owner 2026-11-15). The stop mode is 'model' only on a model the last router view shows resident, with no lease wait and no swap open
 // (stop() answers at once and cannot wait for a refresh, G411). A judge-performed task runs on whichever backend
 // config's `judge` type has (D-P19(2)); config load refuses a `judge` type that lists no fleet_verdict (config/refs.ts).
 //
@@ -213,6 +213,7 @@ export class Scheduler {
     this.#d = d;
     this.#plan = d.plan ?? realPlan;
     this.#ledger = new LedgerRepo(d.store);
+    if (d.store.stopped()) this.#state = 'stopped';   // G385 (owner, 2026-11-15): a stop survives a restart
   }
 
   /**
@@ -243,7 +244,9 @@ export class Scheduler {
         log('warn', 'scheduler: a script act running at the restart has no runner; its task stays running', { task: t.id, script: t.performer.name });
         continue;
       }
-      this.#runAct(t, t.performer.name, act);
+      // Stopped at the restart (G385): no act runs until resume; #retryDue runs it then.
+      if (this.#state === 'stopped') this.#stalled.set(t.id, { name: t.performer.name, due: 0, delay: STALL_MIN_MS / 2 });
+      else this.#runAct(t, t.performer.name, act);
     }
     this.kick();
     await this.#loop;
@@ -292,6 +295,7 @@ export class Scheduler {
 
   /** P1, P2: launches again; the plan releases the held jobs, and a stop's requeued tasks launch as replacements. */
   resume(): void {
+    this.#d.store.setStopped(false);
     this.#state = 'running';
     this.kick();
   }
@@ -299,6 +303,7 @@ export class Scheduler {
   /** P2, D-P19(3): stops every live agent, local or Anthropic, with a handoff, then requeues its task; answers how many
    *  it began stopping. */
   stop(): number {
+    this.#d.store.setStopped(true);   // persisted, unlike a pause (G385)
     this.#state = 'stopped';
     let n = 0;
     for (const tr of this.#tracked.values()) {

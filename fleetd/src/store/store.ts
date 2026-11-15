@@ -121,6 +121,16 @@ export class Store {
     return r.value;
   }
 
+  /** Whether `/fleet stop` is in force: kept in `meta` (key `stopped`), so a restart comes up stopped (G385, owner 2026-11-15). */
+  stopped(): boolean {
+    return this.db.prepare("SELECT 1 FROM meta WHERE key = 'stopped'").get() !== undefined;
+  }
+
+  setStopped(on: boolean): void {
+    if (on) this.db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('stopped', '1')").run();
+    else this.db.prepare("DELETE FROM meta WHERE key = 'stopped'").run();
+  }
+
   close(): void {
     this.db.close();
   }

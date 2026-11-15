@@ -76,7 +76,7 @@ describe('fleet pause | resume | stop | gc', { timeout: 120_000 }, () => {
     assert.equal(p.code, 0, p.stderr);
     assert.match(p.stdout, /fleet paused: no new launches.*fleetd restart/);
     const s = await run(['stop', '--socket', socket]);
-    assert.match(s.stdout, /fleet stopped: .*stopping 2 local job/);
+    assert.match(s.stdout, /fleet stopped: .*stopping 2 local job.*until fleet resume \(a fleetd restart, fleet deploy too, keeps it\)/);
     assert.match((await run(['pause', '--socket', socket])).stdout, /fleet is stopped; pause changes nothing/);
     assert.match((await run(['resume', '--socket', socket])).stdout, /^fleet running$/m);
     const g = await run(['gc', `--socket=${socket}`]);

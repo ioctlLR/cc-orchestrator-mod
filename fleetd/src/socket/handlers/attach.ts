@@ -78,7 +78,8 @@ export function attachCall(deps: BuiltinDeps): BuiltinSpec<AttachBody, AttachRes
       if (!fleet && ctx.actingAccount === undefined) {
         throw new CallError('forbidden_peer', 'this uid is not an account of this fleet', { reason: 'not-an-account' });
       }
-      // A given account (G9, unchanged): fleetd's uid may attach for anyone; an account's uid only for its own.
+      // A given account (G9): fleetd's uid (only under --dev, rule 0; owner, 2026-11-15) may attach for anyone; an
+      // account's uid only for its own.
       if (req.account !== undefined) {
         if (!cfg.accounts.has(req.account)) throw new CallError('bad_request', 'account: not a configured account');
         if (!fleet && ctx.actingAccount !== req.account) {

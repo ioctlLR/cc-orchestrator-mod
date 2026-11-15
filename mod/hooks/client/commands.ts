@@ -32,7 +32,7 @@ const usage = (what: string): Out => ({ text: `fleet: ${what}\nUsage:\n${COMMAND
 const id = (s: string | undefined): number | undefined => (s !== undefined && /^[1-9]\d{0,14}$/.test(s) ? Number(s) : undefined)
 const isObject = (v: unknown): v is Data => typeof v === 'object' && v !== null && !Array.isArray(v)
 const when = (ms: unknown): string => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString() : '?')
-// G385: pause and stop live in fleetd's memory, so a restart (a deploy) runs again.
+// G385 (owner, 2026-11-15): a pause lives in fleetd's memory, so a restart (a deploy) ends it; a stop is stored and lasts.
 const LASTS = 'until /fleet resume or a fleetd restart'
 
 /** A tool's answer as command text: its result, or its refusal as written. */
@@ -129,7 +129,7 @@ const TEXT: Record<string, (d: Data) => string> = {
   pause: (d) => (d.state === 'stopped' ? 'The fleet is stopped; pause changes nothing (/fleet resume to run again).'
     : `The fleet is paused: no new launches, and local jobs hold at their next tool boundary, ${LASTS}.`),
   resume: (d) => `The fleet is ${d.state === 'running' ? 'running' : String(d.state)}.`,
-  stop: (d) => `The fleet is stopped: no new launches; ${Number(d.stopping)} local job(s) stopping with a handoff, ${LASTS}.`,
+  stop: (d) => `The fleet is stopped: no new launches; ${Number(d.stopping)} local job(s) stopping with a handoff, until /fleet resume (a fleetd restart keeps it).`,
   gc: (d) => {
     const s = isObject(d.stale) ? d.stale : {}
     return `gc: ${Number(d.retention)} artifact dir(s) past retention removed; ${Number(s.marked)} pipeline(s) marked stale, `

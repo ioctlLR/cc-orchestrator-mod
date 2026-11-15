@@ -38,10 +38,11 @@
 //      (6d's runners are re-runnable: land opens no second PR, merge dedupes its ff request; G386); then the first
 //      tick; then the timer. resumeEffects() has run before (main's outbox component; the loop does not call it).
 //      [§11a "a replacement ... for every job running or parked when fleetd last stopped, with no attempt used"]
-// S follows DESIGN §8, which stores no paused or stopped state: a restart after /fleet stop launches the
-// replacements at startup without a resume. §5's "/fleet resume starts replacements from the handoffs" can be read
-// as a stop that survives a restart; that reading is the owner's to rule on (G385, open), and nothing here pins
-// either way. Left open also: a parked job at /fleet stop is requeued too, so planOutage
+//   S2 a stop survives a restart (G385, owner 2026-11-15: kept in the store's meta): the new loop comes up 'stopped',
+//      launches nothing and runs no act (a script act running at the restart waits as stalled, due at once) until
+//      resume(), which clears it; then the replacements launch from the stop's handoffs. A pause is in memory and
+//      ends at a restart. [§5 Paused, §8]
+// Left open: a parked job at /fleet stop is requeued too, so planOutage
 // withdraws its ask (G201's consequence); who reads a judge's project/general kind for the scripted type.
 
 import { describe, it, afterEach } from 'node:test';
@@ -508,5 +509,53 @@ describe('S: startup', () => {
     await tick(r2);
     assert.equal(noop.seen.length, 1);
     assert.equal(task(r2, t).state, 'done');
+  });
+
+  it('S2 a stop survives a restart: nothing launches and no act runs until resume, which replaces from the handoff (G385)', async () => {
+    const p = switchable(canned([]));
+    const r = setup({ plan: p.fn });
+    await r.s.start();
+    const t1 = direct(r, 'implementer');
+    p.use(canned([{ launch: [t1] }]));
+    await tick(r);
+    const a1 = runningRow(r, t1).id;
+    const h1 = r.esa.handle(a1)!;
+    r.s.stop();
+    await r.s.idle();
+    // A script act left running at the restart (claimed, started, never settled).
+    const t2 = pipelineOf(r, ACT_ONLY.name);
+    r.engine.promote();
+    const { attempt } = r.engine.claim(t2);
+    await r.engine.handle({ kind: 'started', task: t2, attempt });
+
+    const noop = act();
+    const unlessPaused = (i: Parameters<typeof launchReady>[0]) =>
+      (i.paused ? { launch: [], hold: [], release: [], waitMessages: [], turn: i.turn } : launchReady(i));
+    const r2 = await r.restart({ plan: unlessPaused, scripts: { noop: noop.fn } });
+    assert.equal(r2.s.state(), 'stopped', 'comes up stopped');
+    await r2.s.start();
+    await tick(r2);
+    assert.equal(r2.specInputs.length, 0, 'nothing launched while stopped');
+    assert.equal(noop.seen.length, 0, 'the act waits for resume');
+    assert.equal(task(r2, t2).state, 'running');
+    r2.s.pause();
+    assert.equal(r2.s.state(), 'stopped', 'pause does not undo a stop');
+
+    r2.s.resume();
+    await tick(r2);
+    const i = r2.specInputs.find((s) => s.task.id === t1);
+    assert.deepEqual([i?.replacement, i?.attemptId, i?.handoff], [true, a1, h1.stopHandoff]);
+    assert.equal(noop.seen.length, 1);
+    assert.equal(task(r2, t2).state, 'done');
+    const r3 = await r2.restart({ plan: canned([]) });
+    assert.equal(r3.s.state(), 'running', 'resume cleared it');
+  });
+
+  it('S2 a pause ends at a restart', async () => {
+    const r = setup({ plan: canned([]) });
+    await r.s.start();
+    r.s.pause();
+    const r2 = await r.restart({ plan: canned([]) });
+    assert.equal(r2.s.state(), 'running');
   });
 });
