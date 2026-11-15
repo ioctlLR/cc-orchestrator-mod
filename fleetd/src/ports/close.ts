@@ -74,7 +74,12 @@ export function closePort(d: ClosePortDeps): ClosePort {
     if (p.implicit_parent || r.created_by === FLEETD) return;
     const what = p.template === TASK_TEMPLATE ? `task ${root}` : `${p.template} pipeline ${root}`;
     const how = p.state === 'cancelled' ? 'cancelled' : 'done';
-    d.issues.raiseIssue({ account: p.account, kind: 'completion', root: topRoot(d.store, root), title: `Completed: ${what}`, text: `${what} ${how}.` }, key);
+    // D-P7: a pipeline that returned its requirements tells its person why, whole: the writer's questions.
+    const ret = (r.notes as { returned?: { summary?: unknown } } | null)?.returned;
+    const text = typeof ret?.summary === 'string'
+      ? `${what} returned your requirements with questions to settle before it can go on (assign them again once settled):\n${ret.summary}`
+      : `${what} ${how}.`;
+    d.issues.raiseIssue({ account: p.account, kind: 'completion', root: topRoot(d.store, root), title: `Completed: ${what}`, text }, key);
   };
 
   const liveOf = (root: TaskId): AttemptHandle[] =>

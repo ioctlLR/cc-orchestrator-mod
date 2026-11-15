@@ -586,6 +586,9 @@ describe('merge (§12, §4 Merge, §4 Bootstrap, G18)', () => {
     accepts(MergeSchema, variant(merge, (v) => (v.approval = 'standing')));
     rejects(MergeSchema, variant(merge, (v) => (v.approval = 'auto')));
     rejects(MergeSchema, variant(merge, (v) => delete v.approval));
+    // D-P7: spec_approval is optional, user or notice.
+    accepts(MergeSchema, variant(merge, (v) => (v.spec_approval = 'notice')));
+    rejects(MergeSchema, variant(merge, (v) => (v.spec_approval = 'off')));
   });
 
   it('build is required when land is build', () => {
@@ -724,8 +727,11 @@ describe('templates, shape only (§2.4 TemplateDef; semantics are 4a)', () => {
     rejects(TemplateSchema, variant(linear, (v) => (v.rounds = { lint: 2 })));
   });
 
-  it('approval is merge only', () => {
-    rejects(TemplateSchema, variant(linear, (v) => (v.nodes[0].approval = 'spec')));
+  it('approval is merge or spec (D-P7); ask_rung is judge or fable', () => {
+    rejects(TemplateSchema, variant(linear, (v) => (v.nodes[0].approval = 'deploy')));
+    accepts(TemplateSchema, variant(linear, (v) => (v.nodes[0].approval = 'spec')));
+    accepts(TemplateSchema, variant(linear, (v) => (v.nodes[0].ask_rung = 'fable')));
+    rejects(TemplateSchema, variant(linear, (v) => (v.nodes[0].ask_rung = 'user')));
   });
 
   it('rejects missing name, input or nodes', () => {

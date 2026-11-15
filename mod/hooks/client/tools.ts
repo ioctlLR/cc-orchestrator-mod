@@ -53,7 +53,7 @@ type FleetTool = (typeof TOOLS)[number]
 const DESCRIPTIONS: Record<FleetTool, string> = {
   fleet_assign:
     'Assigns work to the fleet. Name a template (for example `spec` with the requirements as input, or `software` with a card) or, instead, a `task`: one agent type that does the work alone. ' +
-    '`input` carries the goal and what done looks like (text or an object). `project` defaults to this chat\'s project; `deps`, `priority`, `judge`, `max_attempts`, `rounds` and `active_ms` are optional. ' +
+    '`input` carries the goal and what done looks like (text or an object). For `spec`, `input` is the person\'s requirements and done criteria (how they will know the work is finished), worked out with them here and agreed before you assign: that agreement is what they approve, and the fleet drafts the spec from it. A spec pipeline may instead return them with questions or concerns (its completion lists them): settle those with the person and assign `spec` again with the revised requirements. `project` defaults to this chat\'s project; `deps`, `priority`, `judge`, `max_attempts`, `rounds` and `active_ms` are optional. ' +
     'Returns the root task id, which fleet_status, fleet_result, fleet_cancel and fleet_retry take.',
   fleet_status:
     'Shows the fleet for this person\'s account: tasks running and queued, the open pipelines with their project, permission asks waiting for approval (in the fleet web app), the counts by state, the local endpoint\'s health and the person\'s project keys.',

@@ -4,13 +4,13 @@
 // test/templates/routing.test.ts. Pure deciders returning Plans over a read-only View; the plain
 // paths fall back to plain.ts. The ladder is ladder.ts; revisions and the delta are delta.ts.
 
-import type { AgentType, Backend, NodeDef } from '../config/types.ts';
+import type { AgentType, Backend, NodeDef, TemplateDef } from '../config/types.ts';
 import { TERMINAL, type AttemptFailure, type RoundName, type Rung, type TaskId } from '../domain.ts';
 import type { TaskRow } from '../store/tasks.ts';
 import { DEFECTS } from './artifacts.ts';
 import type { EngineEvent } from './engine.ts';
 import { ESCALATION_NODE, QUESTION_NODE, isRungNode, recordOf, supersedeTask, landingRung, nextRung, notesText, openRungNode, requeue, withRollback } from './ladder.ts';
-import { planEvent as planPlain, planJoin as planPlainJoin, type NodeCtx, type TemplateNodeCtx } from './plain.ts';
+import { SPEC_APPROVALS, planEvent as planPlain, planJoin as planPlainJoin, type NodeCtx, type TemplateNodeCtx } from './plain.ts';
 import type { AppendFields, Op, Plan, View } from './plan.ts';
 import { RETRYABLE_STATES } from './states.ts';
 import { cardSpawn, nodeDef, successor } from './walk.ts';
@@ -58,17 +58,27 @@ export function planNodeEvent(v: View, c: TemplateNodeCtx, ev: NodeEvent): Plan 
     case 'handoff': return planHandoff(v, c, ev);
     case 'verdict': return planVerdict(v, c, ev);
     case 'script': return planScript(v, c, ev);
-    case 'user-check': return [...planPlain(c, ev), ...reapprovalAccepted(v, c, ev)];
+    case 'user-check': return [...planPlain(c, ev), ...reapprovalAccepted(v, c, ev), ...specDecision(v, c, ev)];
     case 'external': return planPlain(c, ev);
   }
 }
 
-/** §10 fleet_handoff: done walks on, gave-up is an attempt failure, blocked a direct escalation. */
+/** §10 fleet_handoff: done walks on, gave-up is an attempt failure, blocked a direct escalation, returned (D-P7) ends the pipeline. */
 function planHandoff(v: View, c: TemplateNodeCtx, ev: Extract<NodeEvent, { kind: 'handoff' }>): Plan {
   requireRunning(c.task, 'handoff');
   if (c.task.performer?.kind !== 'agent') throw new Error(`handoff for task ${c.task.id}, not performed by an agent type`);
   const handoff = { outcome: ev.outcome, summary: ev.summary, citations: ev.citations, ...(ev.review ? { review: ev.review } : {}) };
   if (ev.outcome === 'gave-up') return planAttemptFailure(c.task, 'gave-up', handoff);   // §4 Escalation "Attempt failures"
+  if (ev.outcome === 'returned') {
+    const why = returnRefusal(c.def, c.node.id, c.pipeline.parent_task);
+    if (why !== null) throw new Error(`returned handoff from task ${c.task.id}: ${why}`);
+    // D-P7 (owner, 2026-10-27 and 2026-11-15): the requirements go back to the person with the writer's questions, never
+    // up the ladder; requirements are not a template node, so the pipeline ends and the person's chat assigns again.
+    return [end(c.task, 'done', { outcome: 'returned', handoff }), { op: 'set', task: c.task.id, fields: { handoff } },
+      { op: 'state', task: c.task.id, to: 'done', reason: 'returned the requirements to the person with questions' },
+      { op: 'patch-notes', task: c.pipeline.root, patch: { returned: { task: c.task.id, summary: ev.summary } } },
+      { op: 'cancel-pipeline', root: c.pipeline.root }];
+  }
   if (ev.outcome === 'blocked') {                                                          // §4 Escalation "Direct escalations"
     return [end(c.task, 'done', { outcome: 'blocked', handoff }), { op: 'set', task: c.task.id, fields: { handoff } },
       escalate(c.task, { kind: 'blocked', summary: ev.summary })];
@@ -193,6 +203,18 @@ function complete(c: TemplateNodeCtx, reason?: string, v?: View): Op[] {
   const from = v.nodes(c.pipeline.root).filter((t) => t.state === 'done' && over !== undefined && t.out_artifacts.includes(over)).at(-1);
   if (from === undefined) throw new Error(`revision round of ${c.pipeline.root}: no done node holds ${String(over)} to deliver a delta`);
   return [done, round('delta'), { op: 'deliver-delta', task: from.id, spec: c.pipeline.root, from: from.id }];
+}
+
+/**
+ * D-P7's trial (owner, 2026-11-15): while the person still approves drafted specs, each decision at the spec approval is
+ * kept on the root, with the notes text itself (artifact dirs expire), so the record can show when the approval may go.
+ */
+function specDecision(v: View, c: TemplateNodeCtx, ev: Extract<NodeEvent, { kind: 'user-check' }>): Op[] {
+  if (c.node.approval !== 'spec') return [];
+  const reapproval = revisionPhase(v, c.pipeline.root) === 'reapproval';
+  return [{ op: 'append-note', task: c.pipeline.root, key: SPEC_APPROVALS, value: {
+    check: c.task.id, decision: ev.decision, by: ev.by, ...(ev.notes ? { notes: ev.notes } : {}), ...(reapproval ? { reapproval: true } : {}),
+  } }];
 }
 
 /** §4 Revisions: the re-approval's accept lifts the pause on the spec's cards; decompose follows. */
@@ -370,6 +392,16 @@ function reentryNode(c: NodeCtx): NodeDef {
 }
 
 // ---- shared ----
+
+/**
+ * D-P7: why a task may not end with a `returned` handoff, or null. It hands a person's requirements back, so only a node
+ * that reads the input of a pipeline a person started (no parent) may: the spec's facts and draft, a direct task.
+ */
+export function returnRefusal(def: Pick<TemplateDef, 'input' | 'nodes'>, node: string, parent: TaskId | null): string | null {
+  const reads = def.nodes.find((n) => n.id === node)?.in?.includes(def.input) === true;
+  return parent === null && reads ? null
+    : 'returned hands a person\'s requirements back to them, and this task does not work from them: end with done, blocked or gave-up, or escalate';
+}
 
 /** A direct escalation: escalated with its trigger, entering the ladder (ladder.ts) at `entry`. */
 export function escalate(t: TaskRow, trigger: { kind: string } & Record<string, unknown>, entry: Rung = 'fleetd'): Op {

@@ -52,7 +52,7 @@ export const AGENT_SCHEMAS: Record<AgentTool, JsonSchemaObject> = {
   fleet_handoff: {
     type: 'object',
     properties: {
-      outcome: { type: 'string', enum: ['done', 'blocked', 'gave-up'] },
+      outcome: { type: 'string', enum: ['done', 'blocked', 'gave-up', 'returned'] },
       summary: { type: 'string', minLength: 1 },
       next_steps: { type: 'string' },
       review: { type: 'string', enum: ['accept', 'changes'] },
@@ -88,7 +88,7 @@ export const AGENT_SCHEMAS: Record<AgentTool, JsonSchemaObject> = {
           { type: 'string', minLength: 1 },
           {
             type: 'object',
-            properties: { kind: { type: 'string', enum: ['clarification', 'scope-change'] }, text: { type: 'string', minLength: 1 } },
+            properties: { kind: { type: 'string', enum: ['clarification', 'spec-change', 'scope-change'] }, text: { type: 'string', minLength: 1 } },
             required: ['kind', 'text'],
             additionalProperties: false,
           },
@@ -143,13 +143,13 @@ export const AGENT_SCHEMAS: Record<AgentTool, JsonSchemaObject> = {
 /** One description per agent tool. */
 export const AGENT_DESCRIPTIONS: Record<AgentTool, string> = {
   fleet_handoff:
-    'Ends your work with its outcome: done, blocked or gave-up; a summary; optional next steps; `review` (accept or changes) when this is a review task; and the citations for it, in groups under a header. Stop after calling it.',
+    'Ends your work with its outcome: done, blocked, gave-up, or returned (only where you work from a person\'s requirements: they go back to the person with your questions, in the summary); a summary; optional next steps; `review` (accept or changes) when this is a review task; and the citations for it, in groups under a header. Stop after calling it.',
   fleet_ask:
     'Asks a question about the work, with the citations it rests on. The question goes up the fleet\'s ladder and its answer arrives as your next message: stop after calling it.',
   fleet_escalate:
     'Escalates: a flaw in the spec or card, or a call too large to make here, with the reason and its citations. `to` (fable or user) names the rung when you are answering a question. Stop after calling it.',
   fleet_verdict:
-    'Records your verdict at a gate or a revision: accept, send-back (with `target`, the node it goes back to), spec-revision (with `revised` citing the revised file and `carry_snapshot`), escalate, or dismiss-defects (the Fable rung only, in a QA defect round: the kept defects are dropped and the spec goes to merge approval; `notes` the reason); `notes` for the reasons; `rollback_to` a snapshot ref or `gate`; `user_only` true with escalate (judge rung only) sends it straight to the user, skipping Fable; and the citations. Stop after calling it.',
+    'Records your verdict at a gate or a revision: accept, send-back (with `target`, the node it goes back to), spec-revision (notes `{ kind, text }`: kind clarification when the spec stands, spec-change when the spec changes but the person\'s requirements and done criteria do not, scope-change when those change and the person re-approves; `revised` citing the revised file and `carry_snapshot`), escalate, or dismiss-defects (the Fable rung only, in a QA defect round: the kept defects are dropped and the spec goes to merge approval; `notes` the reason); `notes` for the reasons; `rollback_to` a snapshot ref or `gate`; `user_only` true with escalate (judge rung only) sends it straight to the user, skipping Fable; and the citations. Stop after calling it.',
   fleet_answer:
     'Answers the question you were launched for, with the citations the answer rests on. Stop after calling it.',
   fleet_git_log:

@@ -44,10 +44,10 @@ export interface ScriptedDeps {
   clock: Clock;
 }
 
-const OUTCOMES: readonly Outcome[] = ['done', 'blocked', 'gave-up'];
+const OUTCOMES: readonly Outcome[] = ['done', 'blocked', 'gave-up', 'returned'];
 const DECISIONS: readonly Decision[] = ['accept', 'send-back', 'spec-revision', 'escalate', 'dismiss-defects'];
 
-type VerdictNotes = string | { kind: 'scope-change' | 'clarification'; text: string };
+type VerdictNotes = string | { kind: 'scope-change' | 'spec-change' | 'clarification'; text: string };
 interface Cite { header: string; src: string }
 type Step =
   | { kind: 'handoff'; outcome: Outcome; summary: string; review?: 'accept' | 'changes'; cites: Cite[] }
@@ -170,7 +170,7 @@ export class ScriptedBackend implements AgentBackend {
     if (isRecord(raw) && isRecord(raw.verdict)) {
       const v = raw.verdict;
       const n = v.notes;
-      const notesOk = typeof n === 'string' || (isRecord(n) && (n.kind === 'scope-change' || n.kind === 'clarification') && typeof n.text === 'string');
+      const notesOk = typeof n === 'string' || (isRecord(n) && (n.kind === 'scope-change' || n.kind === 'spec-change' || n.kind === 'clarification') && typeof n.text === 'string');
       if (!DECISIONS.includes(v.decision as Decision) || !notesOk) throw bad(`${node}[${i}]: a verdict needs a decision and notes (a string or { kind, text })`);
       const revised: Cite[] = [];
       for (const c of Array.isArray(v.revised) ? v.revised : v.revised === undefined ? [] : [null]) {

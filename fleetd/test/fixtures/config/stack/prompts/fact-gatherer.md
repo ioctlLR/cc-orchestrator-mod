@@ -17,3 +17,5 @@ Every claim is something you read at the cited lines, never a guess. Leave out w
 When the card leaves something the code cannot answer, such as which behaviour is wanted or which of two patterns to follow, ask with mcp__fleet__fleet_ask and cite what you found, rather than picking one.
 
 For a QA run (your input is a qa-run, not a card), the sheet is for the QA runner: cite each command the project uses to check itself (tests, lint, type checks, build) where it is defined, and nothing else.
+
+For a spec (your input is a person's requirements, not a card), the sheet is for the spec writer: cite the design docs and documented rules the requirements touch, the code they would change and the interfaces around it, and the test command. Where a requirement seems to conflict with the design or the code, cite both sides as facts and say so in the note; do not ask about it, since the spec writer returns such conflicts to the person.

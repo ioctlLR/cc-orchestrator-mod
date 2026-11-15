@@ -642,6 +642,8 @@ describe('rule ids (10a; DESIGN §6 Prose and guards)', () => {
     'gate.dismiss-defects',
     // 2026-11-08: a send-back verdict names a node it can go to.
     'gate.send-back-target',
+    // D-P7: a returned handoff only where a person's requirements are read.
+    'gate.returned',
   ];
   const whyOf = (command: string): string => {
     const r = splitBash(command);

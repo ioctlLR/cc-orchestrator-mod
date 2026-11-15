@@ -19,6 +19,8 @@ import { revision, type RevisionRecord } from './routing.ts';
 import { cardSpawn, successor } from './walk.ts';
 
 export const CARRY_KEY = 'carry_next';
+/** D-P7: on a spec approval instance a spec-change made: the requirements are kept, so it is accepted at entry. */
+export const REQUIREMENTS_KEPT = 'requirements_kept';
 
 type Verdict = Extract<EngineEvent, { kind: 'verdict' }>;
 
@@ -146,8 +148,10 @@ export function implementNode(def: TemplateDef): string {
 
 /**
  * spec-revision from a rung: a clarification is recorded on the spec root and the escalated task
- * retried (or, with a revised card, the card restarted); a scope change pauses the spec's open
- * cards, parks a re-approval carrying the revised spec, and opens a revision round.
+ * retried (or, with a revised card, the card restarted); a scope change (the person's requirements or
+ * done criteria change) pauses the spec's open cards, parks a re-approval carrying the revised spec,
+ * and opens a revision round; a spec change (D-P7: the spec changes, the requirements do not) opens the
+ * round with no re-approval and no pause.
  */
 export function planRevision(v: View, c: NodeCtx, ev: Verdict): Plan {
   if (c.task.state !== 'running') throw new Error(`verdict for rung ${c.task.id}, which is ${c.task.state}`);
@@ -161,7 +165,7 @@ export function planRevision(v: View, c: NodeCtx, ev: Verdict): Plan {
     { op: 'resolve', record: rec, resolution: { decision: 'spec-revision', by: esc.rung, notes, revised: ev.revised } }];
   // G594: the reviser's `revised` file is copied from the rung's own artifact dir into the task that holds it.
   if (notes.kind === 'clarification') return [...head, ...clarification(v, spec, e, notes.text, ev, c.task.id)];
-  return [...head, ...scopeChange(v, spec, e, ev, c.task.id)];
+  return [...head, ...scopeChange(v, spec, e, ev, c.task.id, notes.kind === 'spec-change' ? notes.text : undefined)];
 }
 
 function clarification(v: View, spec: TaskId, e: TaskRow, text: string, ev: Verdict, rung: TaskId): Op[] {
@@ -172,9 +176,16 @@ function clarification(v: View, spec: TaskId, e: TaskRow, text: string, ev: Verd
   return [...ops, ...planRestart(v, e.root, ev.revised, ev.carry_snapshot, rung)];
 }
 
-function scopeChange(v: View, spec: TaskId, e: TaskRow, ev: Verdict, rung: TaskId): Op[] {
+/**
+ * A scope change, or with `kept` (D-P7, owner 2026-11-15: a revision that keeps the requirements and done criteria needs
+ * no re-approval, whatever it does to the spec) a spec change: the approval instance carrying the revised spec is marked
+ * REQUIREMENTS_KEPT, so the engine accepts it at entry and decompose follows; the cards are not paused, the round starts
+ * at phase cards, and the change is listed with the clarifications for the merge report.
+ */
+function scopeChange(v: View, spec: TaskId, e: TaskRow, ev: Verdict, rung: TaskId, kept?: string): Op[] {
   const def = v.def(spec);
-  const approve = def.nodes.find((n) => n.function === 'check' && n.by === 'user' && n.approval !== 'merge');
+  const approve = def.nodes.find((n) => n.function === 'check' && n.by === 'user' && n.approval === 'spec')
+    ?? def.nodes.find((n) => n.function === 'check' && n.by === 'user' && n.approval !== 'merge');
   if (approve === undefined) throw new Error(`scope change on ${spec}: template ${def.name} has no approval to re-run`);
   const specName = approve.in?.[0];
   const carriesSpec = specName !== undefined && ev.revised !== undefined;
@@ -182,12 +193,22 @@ function scopeChange(v: View, spec: TaskId, e: TaskRow, ev: Verdict, rung: TaskI
   // cards after the re-approval. A spent round's `qa` is not carried (its defects already became cards).
   const prior = revision(v, spec);
   const qa = prior?.qa !== undefined && prior.phase !== 'spent' ? { qa: prior.qa } : {};
-  const rev: RevisionRecord = { phase: 'reapproval', carry_snapshot: ev.carry_snapshot ?? false, ...qa };
+  if (kept !== undefined && (specName === undefined || ev.revised === undefined)) throw new Error(`spec change on ${spec}: it needs the revised spec as \`revised\``);
+  const rev: RevisionRecord = { phase: kept !== undefined ? 'cards' : 'reapproval', carry_snapshot: ev.carry_snapshot ?? false, ...qa };
   // An escalated card task waits under the pause; one of the spec's own nodes is superseded,
   // since decompose and check-cards run again after the re-approval.
   const first: Op[] = e.root === spec
     ? (TERMINAL.has(e.state) ? [] : [{ op: 'state', task: e.id, to: 'cancelled', reason: 'superseded by the scope change (§4 Revisions)' }])
     : retry(e, 'scope change: waits for the re-approval');
+  if (kept !== undefined && specName !== undefined) {
+    return [
+      ...(e.root === spec ? first : retry(e, 'spec change recorded')),
+      { op: 'create-node', root: spec, node: approve.id, deps: [],
+        fields: { out_artifacts: [specName], notes: { [REQUIREMENTS_KEPT]: true } }, write: [{ name: specName, value: ev.revised, from: rung }] },
+      { op: 'patch-notes', task: spec, patch: { revision: rev } },
+      { op: 'append-note', task: spec, key: 'clarifications', value: { text: kept, task: e.id, spec_change: true } },
+    ];
+  }
   return [
     ...first,
     ...cardPipelines(v, spec).filter((p) => p.state === 'open').map((p): Op => ({ op: 'set-reapproval', root: p.root, on: true })),

@@ -236,6 +236,8 @@ export const MergeSchema = z.preprocess(dropRetired(RETIRED_MERGE_KEYS), z.stric
 	build: nonEmpty.optional(),
 	ci_checks: z.array(nonEmpty).optional(),
 	approval: z.enum(['standing', 'report']),
+	// D-P7 (owner, 2026-11-15): `notice` lets a drafted spec go on to cards with a notice instead of waiting for the person.
+	spec_approval: z.enum(['user', 'notice']).optional(),
 	// D-P10: the Gradle root (the dir with settings.gradle*, repo-relative) and the tasks the bootstrap warms.
 	gradle: z.strictObject({ root: nonEmpty.refine((r) => !r.startsWith('/') && !r.split('/').includes('..'), 'gradle.root must be inside the repo').prefault('.'), tasks: z.array(nonEmpty).min(1).prefault(['assembleDebug']) }).optional(),
 	// D-P10: repo-relative files (globs) a green land build copies into the land task's artifacts.
@@ -289,7 +291,8 @@ const NodeDefSchema = z.strictObject({
 	on_conflict: nonEmpty.optional(),
 	spawn: z.strictObject({ template: nonEmpty, over: nonEmpty }).optional(),
 	join: nonEmpty.optional(),
-	approval: z.literal('merge').optional(),
+	approval: z.enum(['merge', 'spec']).optional(),
+	ask_rung: z.enum(['judge', 'fable']).optional(),
 });
 
 export const TemplateSchema = z.strictObject({

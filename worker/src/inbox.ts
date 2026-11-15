@@ -128,6 +128,7 @@ export function itemBody(data: unknown, report: string | undefined, link: string
 <p class="mute">Issue ${Number(i.id)} · ${s(i.kind)} · ${s(i.state)}${i.root ? ` · pipeline ${Number(i.root)}` : ''}${typeof data.project === 'string' ? ` · ${s(data.project)}` : ''}</p>
 ${link ? `<p><a href="${esc(link)}" target="_blank" rel="noopener">Talk to Claude about this</a></p>` : ''}
 ${pending.map(pendingBox).join('')}
+${i.state === 'open' && i.root && events.at(-1)?.kind === 'spec-drafted' ? `<div class="box">This spec goes on to cards without waiting for you; stop it if it misreads your requirements. ${button('Cancel pipeline', { call: 'cancel', task: Number(i.root) })}<div class="out mute" role="status"></div></div>` : ''}
 ${!pending.length && i.state === 'open' ? `<div class="box">Nothing waits on you here. ${button('Dismiss', { call: 'dismiss', id: Number(i.id) })}<div class="out mute" role="status"></div></div>` : ''}
 ${report !== undefined ? reportBox(report) : ''}
 <h2>History</h2>${events.map((e) => `<div class="box"><div class="mute">${when(e.at)} · ${s(e.kind)}</div><pre>${s(e.text)}</pre></div>`).reverse().join('')}

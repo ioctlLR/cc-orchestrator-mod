@@ -114,6 +114,8 @@ export interface MergeConfig {
 	build?: string;
 	ci_checks?: string[];
 	approval: 'standing' | 'report';
+	/** D-P7 (owner, 2026-11-15): the drafted spec waits for the person (`user`, the default) or goes on with a notice. */
+	spec_approval?: 'user' | 'notice';
 	gradle?: { root: string; tasks: string[] };
 	outputs?: string[];
 	deploy?: { command: string; hosts: string[]; env?: Record<string, string> };
@@ -176,5 +178,6 @@ export interface NodeDef {
 	on_conflict?: string;
 	spawn?: { template: string; over: string }; /* a list artifact, e.g. 'cards[]' */
 	join?: string; /* the spawn node id */
-	approval?: 'merge'; /* G15 */
+	approval?: 'merge' | 'spec'; /* G15; 'spec': the spec approval merge.json `spec_approval` may turn into a notice (D-P7) */
+	ask_rung?: 'judge' | 'fable'; /* D-P7: the rung this node's questions enter at (default the judge) */
 }

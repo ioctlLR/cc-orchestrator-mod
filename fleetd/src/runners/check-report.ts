@@ -45,6 +45,13 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const grants = (notes: unknown): string[] =>
   arr(rec(notes).round_grants).map(rec).map((g) => `${str(g.round)} (granted by ${str(g.by) || '?'}, escalation ${String(g.escalation ?? '?')})`);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+/** One `spec_approvals` entry (D-P7) as a line. */
+function specDecisionText(a: Record<string, unknown>): string {
+  if (a.decision === 'notice') return 'went on with a notice (not asked)';
+  if (a.decision === 'not-asked') return `not asked: ${str(a.reason)}`;
+  const how = a.decision === 'accept' ? 'accepted' : 'sent back';
+  return `${how} by ${str(a.by) || '?'}${typeof a.notes === 'string' ? `: ${a.notes}` : ''}`;
+}
 
 export class CheckReports {
   readonly #d: CheckReportDeps;
@@ -75,7 +82,12 @@ export class CheckReports {
     if (!merge) return out.join('\n');
 
     const clar = arr(rec(root?.notes).clarifications).map(rec);
-    if (clar.length > 0) out.push('', '== Clarifications ==', ...clar.map((c) => `- ${str(c.text)}`));
+    if (clar.length > 0) out.push('', '== Clarifications ==', ...clar.map((c) => `- ${str(c.text)}${c.spec_change === true ? ' (the spec was revised; your requirements kept)' : ''}`));
+    // D-P7's trial (owner, 2026-11-15): each decision at the spec approval, with the person's notes.
+    const decided = arr(rec(root?.notes).spec_approvals).map(rec);
+    if (decided.length > 0) {
+      out.push('', '== Spec approval ==', ...decided.map((a) => `- ${a.reapproval === true ? 're-approval: ' : ''}${specDecisionText(a)}`));
+    }
     const granted = grants(root?.notes);
     if (granted.length > 0) out.push('', '== Extra rounds granted on the spec pipeline ==', ...granted.map((g) => `- ${g}`));
     const children = d.store.tasks.byRoot(check.root).filter((t) => t.fn === 'spawn')

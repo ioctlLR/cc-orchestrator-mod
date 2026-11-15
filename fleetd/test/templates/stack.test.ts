@@ -127,13 +127,19 @@ describe('the stack templates: DESIGN §4 node lists', () => {
     assert.equal(qa.rounds, undefined);
   });
 
-  it('spec: draft → approve → decompose → check-cards → spawn/join → land → spawn qa → join → merge approval → merge', () => {
+  it('spec: facts → draft → approve → decompose → check-cards → spawn/join → land → spawn qa → join → merge approval → merge', () => {
     // Defects are routed at join-qa itself (planJoinRelease, G35): it re-enters at decompose and
     // counts rounds.qa, so the spec has no triage or new-cards nodes of its own.
     assert.deepEqual(spec.nodes.map((n) => n.id), [
-      'draft', 'approve', 'decompose', 'check-cards', 'spawn-cards', 'join-cards', 'land',
+      'facts', 'draft', 'approve', 'decompose', 'check-cards', 'spawn-cards', 'join-cards', 'land',
       'spawn-qa', 'join-qa', 'merge-approval', 'merge',
     ]);
+    // D-P7 (owner, 2026-11-15): a fact sheet first; the draft's questions go to Fable; approve is the spec approval.
+    assert.equal(node(spec, 'facts')!.by, 'fact-gatherer');
+    assert.deepEqual(node(spec, 'facts')!.out, ['fact-sheet']);
+    assert.deepEqual(node(spec, 'draft')!.in, ['requirements', 'fact-sheet']);
+    assert.equal(node(spec, 'draft')!.ask_rung, 'fable');
+    assert.equal(node(spec, 'approve')!.approval, 'spec');
     assert.equal(node(spec, 'approve')!.by, 'user');
     assert.deepEqual(node(spec, 'approve')!.send_back, ['draft']);
     assert.equal(node(spec, 'check-cards')!.by, 'judge');

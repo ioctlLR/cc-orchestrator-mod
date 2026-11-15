@@ -266,12 +266,13 @@ export function withRollback(v: View, t: TaskRow, ref: string | undefined, then:
 
 // ---- questions (§4 Routing, §6 fleet_ask) ----
 
-/** fleet_ask: the worker parks in needs-input (its attempt goes on) and the question starts at the judge. */
+/** fleet_ask: the worker parks in needs-input (its attempt goes on) and the question starts at the judge, or at the
+ *  node's `ask_rung` (D-P7: the spec writer's questions go to Fable). */
 export function planQuestion(c: NodeCtx, ev: Extract<EngineEvent, { kind: 'question' }>): Plan {
   requireState(c.task, 'running', 'question');
   return [
     { op: 'state', task: c.task.id, to: 'needs-input', reason: 'asked a question' },
-    { op: 'ask', task: c.task.id, question: ev.question, citations: ev.citations, rung: entryRung('question') },
+    { op: 'ask', task: c.task.id, question: ev.question, citations: ev.citations, rung: c.node?.ask_rung ?? entryRung('question') },
   ];
 }
 

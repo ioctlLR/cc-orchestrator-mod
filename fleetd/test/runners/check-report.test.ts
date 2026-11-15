@@ -58,14 +58,20 @@ describe('check-report', { skip: SKIP, timeout: 60_000 }, () => {
       [{ description: 'Empty input crashes the parser', citations: [{ header: 'the crash', citations: [{ path: 'src/a.txt' }] }] }]);
 
     // G81 and the round grants (owner, 2026-11-15): a dismissal of a QA run's kept defects, and extra rounds granted.
-    fx.store.tasks.update(sp.root, { notes: { clarifications: [{ text: 'dates are UTC', task: 1 }],
+    fx.store.tasks.update(sp.root, { notes: { clarifications: [{ text: 'dates are UTC', task: 1 }, { text: 'acceptance 2 split', task: 2, spec_change: true }],
+      // D-P7's trial record: the person's decisions at the spec approval, and one revision that did not ask.
+      spec_approvals: [{ check: 3, decision: 'send-back', by: 'owner', notes: 'keep the flag name' }, { check: 4, decision: 'accept', by: 'owner' },
+        { check: 5, decision: 'not-asked', reason: 'the revision keeps the requirements and done criteria: no re-approval' },
+        { check: 6, decision: 'accept', by: 'owner', reapproval: true }],
       qa_dismissals: [{ qa: [qa], by: 'fable', rung: 'fable', reason: 'card 1 already fixed it', escalation: 7 }],
       round_grants: [{ round: 'qa', by: 'judge', escalation: 6 }] } });
     fx.store.tasks.update(card, { notes: { round_grants: [{ round: 'test', by: 'fable', escalation: 5 }] } });
 
     const artifacts = new DiskArtifacts({ store: fx.store, paths: fx.p });
     const text = await new CheckReports({ paths: fx.p, store: fx.store, config: () => fx.cfg, artifacts }).build(fx.store.tasks.get(sp.approval.id)!);
-    for (const want of ['Kept defects dismissed by fable: card 1 already fixed it', '== Extra rounds granted on the spec pipeline ==',
+    for (const want of ['- acceptance 2 split (the spec was revised; your requirements kept)', '== Spec approval ==',
+      '- sent back by owner: keep the flag name', '- accepted by owner', '- not asked: the revision keeps', '- re-approval: accepted by owner',
+      'Kept defects dismissed by fable: card 1 already fixed it', '== Extra rounds granted on the spec pipeline ==',
       '- qa (granted by judge, escalation 6)', 'Extra round: test (granted by fable, escalation 5)']) {
       assert.ok(text.includes(want), `missing ${JSON.stringify(want)} in:\n${text}`);
     }

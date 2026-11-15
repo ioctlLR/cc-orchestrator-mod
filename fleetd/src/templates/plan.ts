@@ -57,6 +57,8 @@ export type Op =
   | { op: 'set'; task: TaskId; fields: SetFields }
   /** Merge keys into a task's `notes` object (the pipeline root's notes hold per-pipeline records). */
   | { op: 'patch-notes'; task: TaskId; patch: Record<string, unknown> }
+  /** Append `value` to the array at `notes[key]` (a record kept across events, e.g. D-P7's spec_approvals). */
+  | { op: 'append-note'; task: TaskId; key: string; value: unknown }
   /** §5 lever 3: a new start of the queued task may run on its type's local_equivalent. */
   | { op: 'steer'; task: TaskId }
   /** The walk from a completed task (G4): its successor `queued` with dep on it, or the pipeline

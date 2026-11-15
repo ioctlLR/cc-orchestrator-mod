@@ -40,7 +40,7 @@ import type { TaskRow } from '../store/tasks.ts';
 import type { Clock } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import { latestDoneDeclaring, parseSpawnItems, resolveInputs } from './artifacts.ts';
-import { CARRY_KEY, planDelta, planDismissDefects, planRevision } from './delta.ts';
+import { CARRY_KEY, REQUIREMENTS_KEPT, planDelta, planDismissDefects, planRevision } from './delta.ts';
 import { ESCALATION_NODE, QUESTION_NODE, cappedRung, supersedeTask, isRungNode, landingRung, planAnswer, planQuestion, planRungEntry,
   planRungEvent } from './ladder.ts';
 import { planCancel, planEntry, type EntryFacts, type NodeCtx, type TemplateNodeCtx } from './plain.ts';
@@ -48,12 +48,13 @@ import { ASYNC_EFFECT_OPS, isEffectOp, NotRoutedYet, rungPerformer, type AppendF
   type Op, type Plan, type SpawnOpItem, type View } from './plan.ts';
 import type { Ports } from './ports.ts';
 import { planAttemptFailed, planDepFailed, planJoinRelease, planNodeEvent, planOutage, planParked, planRetry,
-  planWorkerEscalate, revisionHolds, revisionOpen, steerDecision } from './routing.ts';
+  planWorkerEscalate, revisionHolds, revisionOpen, revisionPhase, steerDecision } from './routing.ts';
 import { claim as claimTask, promote as promoteQueued } from './states.ts';
 import { isEngineRun, isLiveWorker, nodeDef, performerOf, successor } from './walk.ts';
 
-/** G21: a reviser's notes say whether the revision keeps the spec's scope. */
-export type VerdictNotes = string | { kind: 'clarification' | 'scope-change'; text: string };
+/** G21, D-P7: a reviser's notes say whether the spec stands (clarification), changes with the person's requirements and done
+ *  criteria kept (spec-change), or the requirements or done criteria change (scope-change: the person re-approves). */
+export type VerdictNotes = string | { kind: 'clarification' | 'spec-change' | 'scope-change'; text: string };
 
 export type EngineEvent =
   | { kind: 'started'; task: TaskId; attempt: number }                                   // assigned → running
@@ -642,6 +643,11 @@ export class TemplateEngine {
       }
       case 'set': this.#store.tasks.update(op.task, op.fields); return;
       case 'patch-notes': this.#patchNotes(op.task, op.patch); return;
+      case 'append-note': {
+        const prior = asRecord(this.#task(op.task).notes)[op.key];
+        this.#patchNotes(op.task, { [op.key]: [...(Array.isArray(prior) ? prior : []), op.value] });
+        return;
+      }
       case 'steer': this.#steer(tx, op.task); return;
       case 'advance': this.#advance(tx, op.from); return;
       case 'append': {
@@ -959,7 +965,23 @@ export class TemplateEngine {
     }
     if (n.function === 'join') return { kind: 'join' };
     if (c.task.performer?.kind === 'external') return { kind: 'external' };
+    if (n.approval === 'spec') return { kind: 'user', ...this.#specPreApproval(c, cfg) };
     return { kind: 'user', preApproved: n.approval === 'merge' ? this.#mergePreApproval(c, cfg) : null };
+  }
+
+  /**
+   * D-P7 (owner, 2026-11-15): the spec approval waits for the person unless the revision that made this instance keeps the
+   * requirements and done criteria (delta.ts specChange), or the project's merge.json `spec_approval` is `notice`: then it
+   * goes on, with a notice carrying the drafted spec's summary. A re-approval (a requirements change) always waits.
+   */
+  #specPreApproval(c: NodeCtx, cfg: FleetConfig): { preApproved: string | null; notice?: string } {
+    if (asRecord(c.task.notes)[REQUIREMENTS_KEPT] === true) return { preApproved: 'the revision keeps the requirements and done criteria: no re-approval' };
+    if (revisionPhase(this.#view(cfg), c.pipeline.root) === 'reapproval') return { preApproved: null };
+    const root = this.#task(c.pipeline.root);
+    if (root.project === null || cfg.projects.get(root.project)?.merge?.spec_approval !== 'notice') return { preApproved: null };
+    const holder = latestDoneDeclaring(this.#store, c.pipeline.root, c.node?.in?.[0] ?? 'spec');
+    const summary = (holder?.handoff as { summary?: unknown } | null)?.summary;
+    return { preApproved: 'spec approval is a notice for this project (merge.json spec_approval)', notice: typeof summary === 'string' ? summary : '' };
   }
 
   /** G15: merge.json `approval: standing` for the project, or an approveAhead for this root. */

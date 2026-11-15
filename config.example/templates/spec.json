@@ -3,8 +3,9 @@
   "input": "requirements",
   "workspace": "git",
   "nodes": [
-    { "id": "draft", "function": "produce", "by": "spec-writer", "in": ["requirements"], "out": ["spec"] },
-    { "id": "approve", "function": "check", "by": "user", "in": ["spec"], "send_back": ["draft"] },
+    { "id": "facts", "function": "produce", "by": "fact-gatherer", "in": ["requirements"], "out": ["fact-sheet"] },
+    { "id": "draft", "function": "produce", "by": "spec-writer", "in": ["requirements", "fact-sheet"], "out": ["spec"], "ask_rung": "fable" },
+    { "id": "approve", "function": "check", "by": "user", "in": ["spec"], "send_back": ["draft"], "approval": "spec" },
     { "id": "decompose", "function": "produce", "by": "card-writer", "in": ["spec"], "out": ["cards[]"] },
     { "id": "check-cards", "function": "check", "by": "judge", "in": ["spec", "cards[]"], "send_back": ["decompose"] },
     { "id": "spawn-cards", "function": "spawn", "spawn": { "template": "software", "over": "cards[]" } },

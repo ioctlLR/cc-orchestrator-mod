@@ -45,7 +45,7 @@
 
 import { lstatSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
-import type { FleetConfig } from '../config/types.ts';
+import type { FleetConfig, TemplateDef } from '../config/types.ts';
 import type { AccountName, AttemptFailure, CitationGroup, TaskId } from '../domain.ts';
 import type { AskRow, AskScope, NewAsk } from '../store/asks.ts';
 import { BOOTSTRAP_TOOL } from '../runners/bootstrap/policy.ts';
@@ -56,7 +56,7 @@ import { DEFECTS, revisionCards } from '../templates/artifacts.ts';
 import { checkCards, checkDefects, checkDelta, REASON_MAX } from '../templates/cards.ts';
 import { deltaRefusal, dismissRefusal } from '../templates/delta.ts';
 import { ESCALATION_NODE, notesText } from '../templates/ladder.ts';
-import type { RevisionRecord } from '../templates/routing.ts';
+import { returnRefusal, type RevisionRecord } from '../templates/routing.ts';
 import type { Clock } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import type { CitationValidator, TreeView } from './citations.ts';
@@ -117,7 +117,7 @@ export class GateError extends Error {
 /** The tools whose citations are validated at the check (§4a Out). */
 const RESULT_TOOLS = new Set(['fleet_handoff', 'fleet_ask', 'fleet_verdict', 'fleet_answer', 'fleet_escalate', 'ask_parent']);
 const REVISION_RUNG = 'spec-revision is decided only on a rung deciding an escalation; here, escalate with notes saying what is wrong in the card or spec';
-const REVISION_NOTES = 'a spec-revision\'s notes are { "kind": "scope-change", "text": ... } when scope or acceptance changed (the person re-approves), or { "kind": "clarification", "text": ... } when it only clarifies';
+const REVISION_NOTES = 'a spec-revision\'s notes are { "kind": "scope-change", "text": ... } when the person\'s requirements or done criteria change (the person re-approves), { "kind": "spec-change", "text": ... } when the spec changes but they do not, or { "kind": "clarification", "text": ... } when it only clarifies';
 
 const ABORTED = 'the call was aborted; its ask is withdrawn';
 const ABORTED_BEFORE = 'the call was aborted before it could be asked';
@@ -376,12 +376,18 @@ export class PolicyGate {
     // G19, D-P19(2): only the ending the engine routes for this task's performer (classify.ts roleRefusal).
     const refused = roleRefusal(call.tool, task);
     if (refused !== undefined) return { allow: false, rule: 'gate.check-only', reason: refused };
+    // D-P7: the engine throws on a returned handoff where nobody's requirements are read, after the call was allowed.
+    if (call.tool === 'fleet_handoff' && call.input.outcome === 'returned') {
+      const p = this.#deps.store.pipelines.get(task.root);
+      const why = p === undefined ? 'this task has no pipeline' : returnRefusal(p.template_def as TemplateDef, task.node, p.parent_task);
+      if (why !== null) return { allow: false, rule: 'gate.returned', reason: why };
+    }
     // 3k: the engine throws on a spec-revision anywhere but an escalation rung, and reads string notes as a
     // clarification (routing.ts, delta.ts planRevision), both after the call was allowed; so deny them in-turn.
     if (call.tool === 'fleet_verdict' && call.input.decision === 'spec-revision') {
       if (task.node !== ESCALATION_NODE) return { allow: false, rule: 'gate.revision-rung', reason: REVISION_RUNG };
       const n = call.input.notes as { kind?: unknown } | undefined;
-      if (typeof n !== 'object' || n === null || (n.kind !== 'scope-change' && n.kind !== 'clarification')) {
+      if (typeof n !== 'object' || n === null || (n.kind !== 'scope-change' && n.kind !== 'spec-change' && n.kind !== 'clarification')) {
         return { allow: false, rule: 'gate.revision-notes', reason: REVISION_NOTES };
       }
       const why = revisedError(call.input.revised, n.kind, ref.ctx.task.artifactDir);
@@ -649,7 +655,7 @@ export function appendNote(handoff: unknown, note: string): string {
 
 /**
  * G484 (amended): a spec-revision's `revised` cites at least one file of the reviser's own artifact dir (the revised
- * spec or card it wrote); required on a scope change, checked when present on a clarification. The reason, if any.
+ * spec or card it wrote); required on a scope or spec change, checked when present on a clarification. The reason, if any.
  */
 function revisedError(revised: unknown, kind: string, artifactDir: string): string | undefined {
   if (revised === undefined && kind === 'clarification') return undefined;
@@ -659,5 +665,5 @@ function revisedError(revised: unknown, kind: string, artifactDir: string): stri
       return typeof p === 'string' && isAbsolute(p) && normalize(p).startsWith(`${artifactDir}/`);
     }));
   return own ? undefined
-    : `revised must cite the revised ${kind === 'scope-change' ? 'spec' : 'card'} you wrote in your artifact dir (${artifactDir}), whole, by absolute path`;
+    : `revised must cite the revised ${kind === 'clarification' ? 'card' : 'spec'} you wrote in your artifact dir (${artifactDir}), whole, by absolute path`;
 }

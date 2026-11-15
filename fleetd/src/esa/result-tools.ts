@@ -4,7 +4,7 @@
 // fleet_handoff and fleet_escalate replace ESA's report_result. The schemas are plain JSON
 // Schema (no if/then, oneOf, anyOf: zod's fromJSONSchema throws on if/then and mishandles
 // oneOf beside type: 'object'), so pi can check the worker's arguments before the call
-// reaches fleetd's gate. The outcome set is fleetd's (done, blocked, gave-up), never ESA's.
+// reaches fleetd's gate. The outcome set is fleetd's (done, blocked, gave-up, returned), never ESA's.
 // fleetd's citations are groups with a header (DESIGN §4a, §10; ESA's flat form is refused here);
 // every object refuses unknown keys (a typo such as `next_step` must not silently drop a field); bounds,
 // header word caps and file existence are the gate's citation validator's job, not the schema's.
@@ -41,7 +41,7 @@ const GROUP = {
 const HANDOFF = {
   type: 'object',
   properties: {
-    outcome: { type: 'string', enum: ['done', 'blocked', 'gave-up'] },
+    outcome: { type: 'string', enum: ['done', 'blocked', 'gave-up', 'returned'] },
     summary: { type: 'string', minLength: 1, maxLength: CAPS.summary },
     next_steps: { type: 'string', maxLength: CAPS.next_steps },
     review: { type: 'string', enum: ['accept', 'changes'] },
@@ -72,7 +72,7 @@ const VERDICT = {
     decision: { type: 'string', enum: ['accept', 'send-back', 'spec-revision', 'escalate', 'dismiss-defects'] },
     target: { type: 'string', minLength: 1 },
     notes: { type: 'string', minLength: 1, maxLength: CAPS.reason },
-    notes_kind: { type: 'string', enum: ['clarification', 'scope-change'] },
+    notes_kind: { type: 'string', enum: ['clarification', 'spec-change', 'scope-change'] },
     revised: { type: 'array', items: GROUP },
     carry_snapshot: { type: 'boolean' },
     rollback_to: { type: 'string', minLength: 1 },
@@ -93,7 +93,7 @@ const ANSWER = {
 /** A local fleet_verdict's arguments as the gate and the engine read them: `notes_kind` folded into `notes`. */
 export function verdictInput(x: Record<string, unknown>): Record<string, unknown> {
   const { notes_kind: kind, ...rest } = x;
-  return kind === 'clarification' || kind === 'scope-change' ? { ...rest, notes: { kind, text: x.notes } } : rest;
+  return kind === 'clarification' || kind === 'spec-change' || kind === 'scope-change' ? { ...rest, notes: { kind, text: x.notes } } : rest;
 }
 
 /**
@@ -108,7 +108,7 @@ export function resultTools(o: { review: boolean; tools?: readonly string[] }): 
     {
       name: 'fleet_handoff',
       schema: handoff,
-      description: `End the job with its outcome: done, blocked or gave-up; a summary (at most ${CAPS.summary} characters); the citations for it (each note at most ${CAPS.note}). A call over a cap is refused: call again with shorter text.`,
+      description: `End the job with its outcome: done, blocked, gave-up, or returned (only where you work from a person's requirements: they go back to the person with your questions, in the summary); a summary (at most ${CAPS.summary} characters); the citations for it (each note at most ${CAPS.note}). A call over a cap is refused: call again with shorter text.`,
     },
     {
       name: 'fleet_escalate',
@@ -118,7 +118,7 @@ export function resultTools(o: { review: boolean; tools?: readonly string[] }): 
     {
       name: 'fleet_verdict',
       schema: VERDICT,
-      description: `End the job with your verdict at a gate or a revision: accept, send-back (with \`target\`, the node it goes back to), spec-revision (with \`notes_kind\` clarification or scope-change, \`revised\` citing the revised file and \`carry_snapshot\`), escalate, or dismiss-defects (Fable's rung only, in a QA defect round: the kept defects are dropped and the spec goes to merge approval; \`notes\` the reason); \`notes\` (at most ${CAPS.reason} characters) for the reasons; \`rollback_to\` a snapshot ref or \`gate\`; \`user_only\` true with escalate (judge rung only) skips Fable; and the citations.`,
+      description: `End the job with your verdict at a gate or a revision: accept, send-back (with \`target\`, the node it goes back to), spec-revision (with \`notes_kind\`: clarification when the spec stands, spec-change when the spec changes but the person's requirements and done criteria do not, scope-change when those change and the person re-approves; \`revised\` citing the revised file and \`carry_snapshot\`), escalate, or dismiss-defects (Fable's rung only, in a QA defect round: the kept defects are dropped and the spec goes to merge approval; \`notes\` the reason); \`notes\` (at most ${CAPS.reason} characters) for the reasons; \`rollback_to\` a snapshot ref or \`gate\`; \`user_only\` true with escalate (judge rung only) skips Fable; and the citations.`,
     },
     {
       name: 'fleet_answer',

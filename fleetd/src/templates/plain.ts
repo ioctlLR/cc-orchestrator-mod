@@ -28,7 +28,7 @@ function withNode(c: NodeCtx): TemplateNodeCtx {
 
 /** The engine-side facts an entry needs (queries the engine makes before deciding). */
 export type EntryFacts =
-  | { kind: 'user'; preApproved: string | null }       // a merge approval accepted at entry, and why
+  | { kind: 'user'; preApproved: string | null; notice?: string }   // an approval accepted at entry, and why; notice: D-P7's drafted-spec summary
   | { kind: 'external' }
   | { kind: 'spawn'; items: SpawnItem[] | { error: string }; templateKnown: boolean }
   | { kind: 'join' };
@@ -123,6 +123,7 @@ export function planEntry(ctx: NodeCtx, f: EntryFacts): Plan {
   ];
   switch (f.kind) {
     case 'user': {
+      if (f.preApproved !== null && c.node.approval === 'spec') return [...ops, ...specGoesOn(c, f.preApproved, f.notice), ...complete(c, f.preApproved)];
       if (f.preApproved !== null) return [...ops, ...complete(c, f.preApproved)];
       const merge = c.node.approval === 'merge';
       ops.push({ op: 'state', task: id, to: 'needs-approval', reason: 'waiting on the user' });
@@ -155,6 +156,24 @@ export function planEntry(ctx: NodeCtx, f: EntryFacts): Plan {
       return ops;   // released by planJoin when its spawn instance's children are all closed
   }
 }
+
+/**
+ * D-P7 (owner, 2026-11-15): a spec approval accepted at entry is recorded on the root (`spec_approvals`), and in notice
+ * mode its person gets a notice with the drafted spec's summary, which parks nothing but lets them cancel the pipeline.
+ */
+function specGoesOn(c: TemplateNodeCtx, why: string, notice: string | undefined): Op[] {
+  const root = c.pipeline.root;
+  const ops: Op[] = [{ op: 'append-note', task: root, key: SPEC_APPROVALS, value: { check: c.task.id, decision: notice !== undefined ? 'notice' : 'not-asked', reason: why } }];
+  if (notice === undefined) return ops;
+  return [...ops, { op: 'raise-issue', issue: {
+    account: c.pipeline.account, root, kind: 'spec-drafted', title: `Spec drafted: ${c.def.name} pipeline ${root}`,
+    text: `The spec for ${c.def.name} pipeline ${root} is drafted from your requirements and goes on to cards without waiting for you. `
+      + `If it misreads them, stop it: Cancel pipeline. The spec writer's summary:\n${notice}`,
+  } }];
+}
+
+/** Where the person's spec approval decisions are kept on the spec root's notes (D-P7's trial record). */
+export const SPEC_APPROVALS = 'spec_approvals';
 
 /** A running join whose own spawn instance's children are all closed or cancelled. */
 export function planJoin(c: NodeCtx): Plan {
