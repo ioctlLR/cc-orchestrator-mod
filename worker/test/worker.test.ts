@@ -3,7 +3,7 @@ import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { idClaims } from '../src/auth.ts';
 import type { Env } from '../src/env.ts';
-import { TOOLS, toolResult } from '../src/mcp.ts';
+import { mcpHandler, SEND_MAX_BYTES, TOOLS, toolResult, utf8Base64 } from '../src/mcp.ts';
 import { parseReply } from '../src/uplink.ts';
 import { allowed, esc, safeEqual } from '../src/util.ts';
 
@@ -67,8 +67,59 @@ describe('helpers', () => {
       fleet_cancel: 'cancel', fleet_retry: 'retry', fleet_unseen: 'unseen', fleet_parcel_list: 'parcel_list',
       fleet_parcel_read: 'parcel_read', fleet_issue: 'issue', fleet_mark_seen: 'mark_seen',
       fleet_upload_link: 'upload_link', fleet_download_link: 'download_link',
+      fleet_parcel_send: 'parcel_send', fleet_parcel_import: 'parcel_import',
     });
     for (const t of TOOLS) expect(t.inputSchema.additionalProperties).toBe(false);
+  });
+});
+
+describe('parcels from claude.ai (owner, 2026-11-15)', () => {
+  const call = (sub: string, name: string, args: object) => mcpHandler.fetch(
+    new Request('https://fleet.test/mcp', { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) }),
+    env, { props: { google_sub: sub, email: 'a@example.com' } } as never);
+  const result = async (r: Response) => ((await r.json()) as { result: { isError?: boolean; content: { text: string }[] } }).result;
+
+  it('send converts a file\'s text to UTF-8 base64 and passes the rest; both accounts reach fleetd', async () => {
+    const frames: Record<string, unknown>[] = [];
+    const ws = await connect();
+    serve(ws, (f) => { frames.push(f); return { ok: true, data: { note: 'n', data: { parcel: 1 } } }; });
+    const page = '<h1>Café ☕</h1>';
+    const items = [{ kind: 'text', text: 'hi' }, { kind: 'link', url: 'https://example.com/' }, { kind: 'file', name: 'page.html', text: page }, { kind: 'file', name: 'b.bin', base64: 'AAE=' }];
+    expect((await result(await call('owner-sub', 'fleet_parcel_send', { note: 'look', items }))).isError).toBeUndefined();
+    await call('second-sub', 'fleet_parcel_send', { to: 'Andrew', note: 'back', items: [] });
+    expect(frames.map((f) => [f.google_sub, f.call])).toEqual([['owner-sub', 'parcel_send'], ['second-sub', 'parcel_send']]);
+    const sent = (frames[0]!.body as { items: { base64?: string }[] }).items;
+    expect(sent[2]).toEqual({ kind: 'file', name: 'page.html', base64: utf8Base64(page) });
+    expect(new TextDecoder().decode(Uint8Array.from(atob(sent[2]!.base64!), (c) => c.charCodeAt(0)))).toBe(page);
+    expect(sent[3]).toEqual(items[3]);
+    expect(frames[1]!.body).toEqual({ to: 'Andrew', note: 'back', items: [] });
+    ws.close();
+  });
+
+  it('refuses, sending nothing: over the cap (pointing at fleet_upload_link), a git item, a file with both or neither', async () => {
+    const frames: unknown[] = [];
+    const ws = await connect();
+    serve(ws, (f) => { frames.push(f); return { ok: true, data: {} }; });
+    const big = await result(await call('owner-sub', 'fleet_parcel_send', { note: 'n', items: [{ kind: 'file', name: 'a.md', text: 'é'.repeat(SEND_MAX_BYTES / 2) }] }));
+    expect(big.isError).toBe(true);
+    expect(big.content[0]!.text).toMatch(/fleet_upload_link/);
+    const git = await result(await call('owner-sub', 'fleet_parcel_send', { note: 'n', items: [{ kind: 'git', name: 'r', bundle_base64: 'eA==' }] }));
+    expect(git.content[0]!.text).toMatch(/git/);
+    expect((await result(await call('owner-sub', 'fleet_parcel_send', { note: 'n', items: '[]' }))).isError).toBe(true);
+    for (const f of [{ kind: 'file', name: 'x', text: 'a', base64: 'YQ==' }, { kind: 'file', name: 'x' }]) {
+      expect((await result(await call('owner-sub', 'fleet_parcel_send', { note: 'n', items: [f] }))).isError).toBe(true);
+    }
+    expect(frames).toEqual([]);
+    ws.close();
+  });
+
+  it('import maps straight to parcel_import', async () => {
+    const frames: Record<string, unknown>[] = [];
+    const ws = await connect();
+    serve(ws, (f) => { frames.push(f); return { ok: true, data: {} }; });
+    await call('second-sub', 'fleet_parcel_import', { parcel: 4, project: 'local/x/app' });
+    expect(frames.map((f) => [f.google_sub, f.call, f.body])).toEqual([['second-sub', 'parcel_import', { parcel: 4, project: 'local/x/app' }]]);
+    ws.close();
   });
 });
 

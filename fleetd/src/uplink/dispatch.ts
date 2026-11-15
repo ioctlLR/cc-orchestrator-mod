@@ -22,7 +22,7 @@ export const NEVER: ReadonlySet<string> = new Set(['token', 'gc', 'pause', 'resu
 
 /** Per channel (STEP-5-PLAN §4). approve and deny are the web app's only: the connector never approves. */
 export const ALLOW: Readonly<Record<Channel, ReadonlySet<string>>> = {
-  connector: new Set(['create_task', 'status', 'result', 'answer', 'cancel', 'retry', 'unseen', 'parcel_list', 'parcel_read', 'issue', 'mark_seen', 'upload_link', 'download_link']),
+  connector: new Set(['create_task', 'status', 'result', 'answer', 'cancel', 'retry', 'unseen', 'parcel_list', 'parcel_read', 'parcel_send', 'parcel_import', 'issue', 'mark_seen', 'upload_link', 'download_link']),
   // result: a merge approval opens its report first (DESIGN §9). Push subscriptions never come here (ruling S1).
   // status and cancel: the web app's fleet page (owner, 2026-11-10).
   web: new Set(['approve', 'deny', 'answer', 'mark_seen', 'issue_open', 'issues', 'issue_link', 'issue_dismiss', 'result', 'upload_done', 'status', 'cancel']),
@@ -67,6 +67,10 @@ export function makeDispatcher(deps: DispatchDeps): (raw: unknown) => Promise<Re
     const account = accountOf(deps.config(), google_sub);
     if (account === undefined) return fail(id, 'forbidden_peer', 'this Google account is not an account of this fleet');
     if (LATER.has(call)) return fail(id, 'not_implemented', `${call} is not implemented yet`);
+    // A claude.ai chat has no repo (owner, 2026-11-15): the Worker sends no git item, and this holds if it ever did.
+    if (channel === 'connector' && call === 'parcel_send' && Array.isArray(body.items) && body.items.some((i) => (i as { kind?: unknown } | null)?.kind === 'git')) {
+      return fail(id, 'forbidden_peer', 'git items are not allowed on the connector channel');
+    }
     const ctx: HandlerCtx = { peer: { pid: 0, uid: -1, gid: -1 }, attachment: uplinkAttachment(account, deps.now()), actingAccount: account };
     let picked: { project: string; base_ref: string; base_commit: string | null } | undefined;
     let args = body;

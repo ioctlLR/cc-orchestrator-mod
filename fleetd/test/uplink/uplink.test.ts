@@ -15,6 +15,8 @@
 //    unseen never marks anything seen.
 // U9 the chat link (item 9): issue_link makes one nonce per issue and returns it again; issue with that nonce is
 //    verified, with any other not-verified, and without one carries no link key.
+// U11 parcels from claude.ai (owner, 2026-11-15): parcel_send and parcel_import run on the connector for both accounts
+//    (sender and recipient as at the terminal); a git item on the connector is forbidden_peer and stores nothing.
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -25,6 +27,8 @@ import path from 'node:path';
 
 import { buildCalls } from '../../src/socket/handlers/index.ts';
 import { issueCall, issueDismissCall, issueLinkCall, issueOpenCall, issuesCall } from '../../src/socket/handlers/issue.ts';
+import { parcelImportCall } from '../../src/socket/handlers/parcel-import.ts';
+import { parcelCalls } from '../../src/socket/handlers/parcels.ts';
 import { makeDispatcher } from '../../src/uplink/dispatch.ts';
 import { fence } from '../../src/uplink/fence.ts';
 import {
@@ -35,6 +39,7 @@ import { loadConfig } from '../../src/config/load.ts';
 import { FakeClock } from '../helpers/clock.ts';
 import { basicJson, copyBasic, loadDeps } from '../helpers/config-tree.ts';
 import { seedPipeline } from '../helpers/store.ts';
+import { tmpDir } from '../helpers/tmp.ts';
 import { ask, closeAllHandlerServers, node, pipeline, userCheck, startHandlerServer, type HandlerHarness } from '../socket/handler-fakes.ts';
 
 afterEach(closeAllHandlerServers);
@@ -243,6 +248,54 @@ function client(dispatch: (f: unknown) => Promise<unknown> = async () => undefin
 }
 
 const flush = () => new Promise((r) => setImmediate(r));
+
+describe('U11 parcels from claude.ai', () => {
+  async function parcelWorld() {
+    const dir = tmpDir('fleetd-uplink-parcels-');
+    const git = { run: async () => { throw new Error('no git in these tests'); } };
+    const h = await startHandlerServer({
+      calls: (d) => {
+        const p = { store: d.store, config: d.config, parcelsDir: path.join(dir, 'parcels'), projectsDir: path.join(dir, 'projects'), git };
+        return [...buildCalls(d as any), ...parcelCalls(p), parcelImportCall(p)];
+      },
+      overlay: { accounts: {
+        owner: { ...basicJson('accounts/owner.json'), google_sub: OWNER_SUB },
+        second: { ...basicJson('accounts/second.json'), google_sub: SECOND_SUB },
+      } },
+    });
+    return { h, send: makeDispatcher({ config: h.deps.config, server: h.server, own: [], now: () => h.clock.now() }) as (f: unknown) => Promise<any> };
+  }
+  const file = { kind: 'file', name: 'page.html', base64: Buffer.from('<p>hi</p>').toString('base64') };
+
+  it('both accounts send; the other account is the recipient', async () => {
+    const { h, send } = await parcelWorld();
+    const a = await send(frame('parcel_send', { note: 'from owner', items: [{ kind: 'text', text: 'hi' }, file] }));
+    assert.equal(a.ok, true, JSON.stringify(a));
+    const b = await send(frame('parcel_send', { note: 'from second', items: [{ kind: 'link', url: 'https://example.com/' }] }, 'connector', SECOND_SUB));
+    assert.equal(b.ok, true, JSON.stringify(b));
+    assert.equal(h.store.parcels.get(a.data.data.parcel)!.recipient, 'second');
+    assert.equal(h.store.parcels.get(b.data.data.parcel)!.recipient, 'owner');
+  });
+
+  it('a git item is forbidden on the connector and stores nothing', async () => {
+    const { h, send } = await parcelWorld();
+    const r = await send(frame('parcel_send', { note: 'n', items: [file, { kind: 'git', name: 'r', bundle_base64: 'eA==' }] }));
+    assert.equal(r.error.code, 'forbidden_peer');
+    assert.equal(Number((h.store.db.prepare('SELECT COUNT(*) AS n FROM parcels').get() as { n: number }).n), 0);
+  });
+
+  it('import reaches the handler for the recipient only, and needs a project named', async () => {
+    const { send } = await parcelWorld();
+    const p = (await send(frame('parcel_send', { note: 'n', items: [file] }, 'connector', SECOND_SUB))).data.data.parcel;
+    assert.equal((await send(frame('parcel_import', { parcel: p }, 'connector', SECOND_SUB))).error.code, 'forbidden_peer', 'the sender cannot import');
+    assert.match((await send(frame('parcel_import', { parcel: p }))).error.message, /none given/);
+    const r = await send(frame('parcel_import', { parcel: p, project: 'local/afward/scratch' }));
+    assert.equal(r.error.code, 'conflict', JSON.stringify(r));
+    assert.match(r.error.message, /no clone yet/, 'past the account checks, at the clone');
+    const q = (await send(frame('parcel_send', { note: 'n', items: [file] }))).data.data.parcel;
+    assert.match((await send(frame('parcel_import', { parcel: q }, 'connector', SECOND_SUB))).error.message, /none given/, 'the second account as recipient');
+  });
+});
 
 describe('U5 the client', () => {
   it('reconnects at 1, 2, 4 … s capped at 60 s, and resets after a connection that lasted 60 s', () => {
