@@ -260,6 +260,26 @@ describe('D-P7: §4 Revisions\' line is the requirements and done criteria', () 
     assert.equal(instances(h.store, spec, 'decompose').filter((t) => t.state !== 'done' && t.state !== 'cancelled').length, 1, 'one decompose follows');
   });
 
+  it('a rung deciding while the person\'s send-back of a re-approval is being redrafted supersedes the redraft: one approval', async () => {
+    const { spec, c1, esc } = await blockedCard();
+    const c2 = h.store.tasks.children(spec).find((r) => r !== c1)!;
+    await drain(h, { implement: [{ outcome: 'blocked' }] }, { defaults: true, only: (t) => t.root === c2 && t.node !== '@escalation' });
+    const esc2 = one(h.store, c2, '@escalation');
+    await run(h, esc2.id);
+    await h.engine.handle(verdict(esc, 'spec-revision', { notes: { kind: 'scope-change', text: 'requirement 2 cannot hold' }, revised: [group('spec v2')] }));
+    h.engine.promote();
+    await answer(h, latest(h.store, spec, 'approve').id, { user: 'send-back', notes: 'keep the flag', by: 'owner' });
+    h.engine.promote();
+    const redraft = latest(h.store, spec, 'draft');
+    assert.notEqual(redraft.state, 'done', 'the send-back started a redraft');
+    await h.engine.handle(verdict(esc2.id, 'spec-revision', { notes: { kind: 'spec-change', text: 'split acceptance 2' }, revised: [group('spec v3')] }));
+    h.engine.promote();
+    assert.equal(row(h.store, redraft.id).state, 'cancelled', 'the redraft would have ended in a second approval');
+    const open = instances(h.store, spec, 'approve').filter((t) => t.state === 'needs-approval');
+    assert.equal(open.length, 1);
+    assert.deepEqual(h.ports.artifact(open[0]!.id, 'spec'), [group('spec v3')]);
+  });
+
   it('scope-change (the requirements change): the person re-approves, even in notice mode', async () => {
     const { spec, c1, esc } = await blockedCard();
     await h.engine.handle(verdict(esc, 'spec-revision', { notes: { kind: 'scope-change', text: 'requirement 2 cannot hold' }, revised: [group('spec v2')] }));

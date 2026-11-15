@@ -75,9 +75,11 @@ export function closePort(d: ClosePortDeps): ClosePort {
     const what = p.template === TASK_TEMPLATE ? `task ${root}` : `${p.template} pipeline ${root}`;
     const how = p.state === 'cancelled' ? 'cancelled' : 'done';
     // D-P7: a pipeline that returned its requirements tells its person why, whole: the writer's questions.
-    const ret = (r.notes as { returned?: { summary?: unknown } } | null)?.returned;
+    const ret = (r.notes as { returned?: { summary?: unknown; task?: unknown } } | null)?.returned;
+    const full = typeof ret?.task === 'number' && d.store.artifacts.get(ret.task as TaskId, 'returned.md') !== undefined
+      ? `\n\nThe full questions: fleet_result task ${ret.task}, artifact returned.md.` : '';
     const text = typeof ret?.summary === 'string'
-      ? `${what} returned your ${p.template === 'spec' ? 'requirements' : 'input'} with questions to settle before it can go on (assign it again once settled):\n${ret.summary}`
+      ? `${what} returned your ${p.template === 'spec' ? 'requirements' : 'input'} with questions to settle before it can go on (assign it again once settled):\n${ret.summary}${full}`
       : `${what} ${how}.`;
     d.issues.raiseIssue({ account: p.account, kind: 'completion', root: topRoot(d.store, root), title: `Completed: ${what}`, text }, key);
   };

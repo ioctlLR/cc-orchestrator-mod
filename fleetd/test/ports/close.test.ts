@@ -32,14 +32,16 @@ describe('closePort completion (D-P7)', () => {
     w.store.db.prepare("UPDATE pipelines SET state = 'cancelled' WHERE root IN (?, ?)").run(returned, plain);
     // Owner, 2026-11-15: a direct task (a scout) may return its input too; its completion says "input".
     const task = seedPipeline(w.store, { template: '@task' });
-    w.store.tasks.update(task, { notes: { returned: { task: 11, summary: 'Which project do you mean?' } } });
+    w.store.tasks.update(task, { notes: { returned: { task, summary: 'Which project do you mean?' } } });
+    // The writer kept its full questions as returned.md: the completion names where they are.
+    w.store.artifacts.put({ task, name: 'returned.md', path: '/x/returned.md', kind: 'output', bytes: 1, sha256: '0' });
     w.store.db.prepare("UPDATE pipelines SET state = 'cancelled' WHERE root = ?").run(task);
     w.port.cleanup(returned);
     w.port.cleanup(plain);
     w.port.cleanup(task);
     await w.port.settled();
     assert.equal(w.raised.length, 3);
-    assert.match(w.raised[2]?.text ?? '', /^task \d+ returned your input with questions[\s\S]*Which project do you mean\?$/);
+    assert.match(w.raised[2]?.text ?? '', /^task \d+ returned your input with questions[\s\S]*Which project do you mean\?\n\nThe full questions: fleet_result task \d+, artifact returned\.md\.$/);
     assert.equal(w.raised[0]?.kind, 'completion');
     assert.ok(w.raised[0]?.text.endsWith(questions), w.raised[0]?.text);
     assert.match(w.raised[0]?.text ?? '', /returned your requirements with questions/);

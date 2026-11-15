@@ -208,7 +208,7 @@ function scopeChange(v: View, spec: TaskId, e: TaskRow, ev: Verdict, rung: TaskI
   // since decompose and check-cards run again after the re-approval.
   const first: Op[] = e.root === spec
     ? (TERMINAL.has(e.state) ? [] : [{ op: 'state', task: e.id, to: 'cancelled', reason: 'superseded by the scope change (§4 Revisions)' }])
-    : retry(e, 'scope change: waits for the re-approval');
+    : retry(e, kept !== undefined ? 'spec change: waits for the delta' : 'scope change: waits for the re-approval');
   const stale = staleRoundNodes(v, spec, approve.id, e.id);
   if (kept !== undefined && specName !== undefined) {
     return [
@@ -234,12 +234,13 @@ function specApproval(def: TemplateDef) {
     ?? def.nodes.find((n) => n.function === 'check' && n.by === 'user' && n.approval !== 'merge');
 }
 
-/** Open spec nodes from the approval up to the card spawn (an earlier round's approval, decompose, check-cards), superseded. */
+/** Open spec nodes from the approval up to the card spawn (an earlier round's approval, decompose, check-cards), and a
+ *  redraft the person's send-back of that approval started (it would end in a second approval), superseded. */
 function staleRoundNodes(v: View, spec: TaskId, approve: string, except: TaskId): Op[] {
   const nodes = v.def(spec).nodes;
   const from = nodes.findIndex((n) => n.id === approve);
   const to = nodes.findIndex((n, i) => i > from && n.function === 'spawn');
-  const ids = new Set(nodes.slice(from, to < 0 ? undefined : to).map((n) => n.id));
+  const ids = new Set([...nodes.slice(from, to < 0 ? undefined : to).map((n) => n.id), ...(nodes[from]?.send_back ?? [])]);
   return v.nodes(spec).filter((t) => t.id !== except && ids.has(t.node))
     .flatMap((t) => supersedeTask(t, 'superseded by a newer revision of the spec (§4 Revisions)'));
 }
