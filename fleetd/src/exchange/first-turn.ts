@@ -37,7 +37,8 @@
 //   and each revised and added card's files delivered (G595).
 // - G81 (QA1–QA3): in a QA defect round (the round's `qa`), after the existing cards, one section per QA pipeline that
 //   found defects: its triage task's summary (the triage summary) fenced, its defects.json and each defect's citations
-//   delivered from that task.
+//   delivered from that task. Check-cards in that round (its `cards[]` input) gets the same sections, after its inputs
+//   (QA4, owner 2026-11-15), so the judge checks the delta against the defects.
 
 import path from 'node:path';
 import type { Paths } from '../daemon/paths.ts';
@@ -207,8 +208,9 @@ export async function buildFirstTurn(d: FirstTurnDeps, o: { task: TaskId; attemp
     sections.push({ intro, ...got });
   }
 
-  if (round !== undefined && task.out_artifacts.includes(round.over)) {
-    sections.push(existingCards(d, round.cards, o.exchangeDir, deliver));
+  if (round !== undefined && task.out_artifacts.includes(round.over)) sections.push(existingCards(d, round.cards, o.exchangeDir, deliver));
+  // G81 (owner, 2026-11-15): the list's writer and its check (check-cards) both get the QA round's defects.
+  if (round !== undefined && (task.out_artifacts.includes(round.over) || task.in_artifacts.includes(round.over))) {
     for (const qa of round.qa ?? []) {
       const s = qaDefects(d, qa, deliver);
       if (s !== undefined) sections.push(s);

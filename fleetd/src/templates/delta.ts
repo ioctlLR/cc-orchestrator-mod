@@ -178,7 +178,11 @@ function scopeChange(v: View, spec: TaskId, e: TaskRow, ev: Verdict, rung: TaskI
   if (approve === undefined) throw new Error(`scope change on ${spec}: template ${def.name} has no approval to re-run`);
   const specName = approve.in?.[0];
   const carriesSpec = specName !== undefined && ev.revised !== undefined;
-  const rev: RevisionRecord = { phase: 'reapproval', carry_snapshot: ev.carry_snapshot ?? false };
+  // G81 (owner, 2026-11-15): a scope change inside an open QA defect round keeps its `qa`: the kept defects still need
+  // cards after the re-approval. A spent round's `qa` is not carried (its defects already became cards).
+  const prior = revision(v, spec);
+  const qa = prior?.qa !== undefined && prior.phase !== 'spent' ? { qa: prior.qa } : {};
+  const rev: RevisionRecord = { phase: 'reapproval', carry_snapshot: ev.carry_snapshot ?? false, ...qa };
   // An escalated card task waits under the pause; one of the spec's own nodes is superseded,
   // since decompose and check-cards run again after the re-approval.
   const first: Op[] = e.root === spec

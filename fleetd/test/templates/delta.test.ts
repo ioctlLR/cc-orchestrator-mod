@@ -647,6 +647,31 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
     assert.equal(one(h.store, spec, 'merge-approval').state, 'needs-approval');
   });
 
+  it('G81 (owner, 2026-11-15): a scope change inside an open QA round keeps its `qa`; after re-approval the delta still adds cards', async () => {
+    const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
+    await drain(h, { approve: [{ user: 'accept' }], ci: [ci], qa: [defects('d1')], decompose: [{ outcome: 'done' }, { hold: true }] },
+      { defaults: true, only: (t) => t.node !== '@escalation' });
+    const qaRoots = h.store.tasks.children(spec).filter((k) => h.store.pipelines.get(k)?.template === 'qa-like');
+    const before = cardsOf(spec).map((p) => p.root);
+    await h.engine.handle(handoff(latest(h.store, spec, 'decompose').id, 'blocked'));
+    const esc = one(h.store, spec, '@escalation');
+    await run(h, esc.id);
+    await h.engine.handle(scopeChange(esc.id, [group('spec v2')]));
+    const rev = (): unknown => (row(h.store, spec).notes as { revision?: unknown }).revision;
+    assert.deepEqual(rev(), { phase: 'reapproval', carry_snapshot: false, qa: qaRoots });
+    h.engine.promote();
+    await answer(h, latest(h.store, spec, 'approve').id, { user: 'accept' });
+    assert.deepEqual(rev(), { phase: 'cards', carry_snapshot: false, qa: qaRoots }, 'the re-approval keeps the QA record');
+    const dec = latest(h.store, spec, 'decompose');
+    // Still a QA round: a delta adding nothing is refused, one adding a card is applied.
+    h.ports.setArtifact(dec.id, 'delta', delta({ kept: before, added: [{ card: [group('fix-d1')] }] }));
+    await step(h, dec.id, { event: (t) => handoff(t.id, 'done') });
+    await step(h, latest(h.store, spec, 'check-cards').id, { decision: 'accept' });
+    assert.equal((rev() as { phase: string }).phase, 'spent');
+    assert.equal(cardsOf(spec).length, before.length + 1);
+    assert.equal(instances(h.store, spec, 'spawn-cards').length, 1);
+  });
+
   it('G81: a QA round\'s delta that adds no card is refused (escalated), the round left open', async () => {
     const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
     await drain(h, { approve: [{ user: 'accept' }], ci: [ci], qa: [defects('d1')], decompose: [{ outcome: 'done' }, { hold: true }] },
@@ -674,6 +699,8 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
     await run(h, esc.id);
     await h.engine.handle(scopeChange(esc.id, [group('spec v3')]));
     assert.equal(state(h.store, joinQa.id), 'cancelled', 'a spec node escalated: superseded');
+    assert.deepEqual((row(h.store, spec).notes as { revision?: unknown }).revision, { phase: 'reapproval', carry_snapshot: false },
+      'G81: a spent QA round\'s `qa` is not carried into the scope change');
     h.engine.promote();
     await answer(h, latest(h.store, spec, 'approve').id, { user: 'accept' });
     await step(h, latest(h.store, spec, 'decompose').id, { outcome: 'done' });
