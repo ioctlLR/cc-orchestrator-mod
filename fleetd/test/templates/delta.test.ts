@@ -51,8 +51,8 @@
 // - QA (spec-like): QA found defects when a qa task's `defects` artifact is a non-empty array
 //   (anything else, e.g. drain's default string, is none, so 4c's full walk still reaches merge
 //   approval). At the join-qa release, defects → the spec re-enters at decompose (rounds.qa
-//   bumped; the walk then runs check-cards, spawn-cards, join-cards, land, spawn-qa, join-qa
-//   again); none → merge-approval. A re-entry past round_limits.qa (the third with limit 2)
+//   bumped; the walk then runs check-cards, then, as a revision round (G81 below), the delta's
+//   new join-cards, land, spawn-qa, join-qa again); none → merge-approval. A re-entry past round_limits.qa (the third with limit 2)
 //   escalates instead (trigger kind 'rounds', naming qa): no further decompose, no
 //   merge-approval, the spec stays open. Which task carries it is not pinned.
 //   G81: the re-entry opens a revision round on the spec root (`revision: { phase 'cards',
@@ -60,8 +60,8 @@
 //   writes a delta (laid here as its `delta`), check-cards' accept delivers it, and the added cards
 //   spawn under the existing card spawn (one spawn-cards instance, a new join-cards). A QA round's
 //   delta adding no card is refused (deltaRefusal's `qa`: every card is integrated, so it would leave
-//   the spec with no open node). Kept defects with no `defects` artifact are the qa task's handoff
-//   citations (production: gate.ts refuses a defects.json for a non-list output).
+//   the spec with no open node). A qa task's handoff citations with no `defects` artifact are not
+//   defects (gate.ts requires citations from any task with outputs, so a clean triage cites something).
 // - Step 2 sub-item 0d (STEP-2-PLAN §3 "0d", G35's open note; §4 Revisions, Land and QA): a
 //   QA pipeline is open at delta time when the scope change came from inside it (its qa task
 //   blocked, the escalation's scope-change verdict requeued that task, and nothing pauses a QA
@@ -618,7 +618,7 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
     const before = cardsOf(spec).map((p) => p.root);
     const dec = latest(h.store, spec, 'decompose');
     assert.equal(dec.state, 'running');
-    h.ports.setArtifact(dec.id, 'delta', delta({ kept: before, added: [{ card: [group('fix-d1')] }] }));
+    h.ports.setArtifact(dec.id, 'delta', delta({ kept: before, added: [{ card: [group('fix-d1')], deps: [before[0] as TaskId] }] }));
     await h.engine.handle(handoff(dec.id, 'done'));
     await step(h, latest(h.store, spec, 'check-cards').id, { decision: 'accept' });
     assert.equal((row(h.store, spec).notes as { revision?: { phase: string } }).revision?.phase, 'spent');
@@ -626,16 +626,17 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
     assert.deepEqual(cardsOf(spec).map((p) => p.root).filter((r) => !before.includes(r)).length, 1, 'exactly the added card');
     h.engine.promote();
     assert.equal(latest(h.store, spec, 'join-cards').state, 'running', 'a new join waits for the added card');
+    const added = cardsOf(spec).find((p) => !before.includes(p.root)) as PipelineRow;
+    assert.equal(h.store.pipelines.get(before[0] as TaskId)?.state, 'closed', 'its dep is an integrated card');
+    assert.ok(nodesOf(h.store, added.root).some((t) => t.state === 'ready'), 'the added card, depending on an integrated card, starts');
   });
 
-  it('G81: kept defects as the qa task\'s handoff citations (no defects artifact, as in production) re-enter; none release', async () => {
-    const viaHandoff = (n: number): Answer => ({ event: (t) => handoff(t.id, 'done', { citations: Array.from({ length: n }, (_, i) => group(`d${i}`)) }) });
+  it('G81: a qa task\'s handoff citations alone (no defects artifact) are not defects: a clean triage must cite something', async () => {
+    const viaHandoff: Answer = { event: (t) => handoff(t.id, 'done', { citations: [group('the QA run report')] }) };
     const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
-    await drain(h, { approve: [{ user: 'accept' }], ci: [ci, ci], qa: [viaHandoff(1), viaHandoff(0)], decompose: [{ outcome: 'done' }, fix('fix-1')] },
-      { defaults: true, only: (t) => t.node !== '@escalation' });
-    assert.equal(h.store.pipelines.get(spec)?.rounds.qa, 1, 'the handoff\'s defect re-entered once');
-    assert.equal(instances(h.store, spec, 'decompose').length, 2);
-    assert.equal(one(h.store, spec, 'merge-approval').state, 'needs-approval', 'a handoff citing nothing released');
+    await drain(h, { approve: [{ user: 'accept' }], ci: [ci], qa: [viaHandoff] }, { defaults: true, only: (t) => t.node !== '@escalation' });
+    assert.equal(h.store.pipelines.get(spec)?.rounds.qa, 0);
+    assert.equal(one(h.store, spec, 'merge-approval').state, 'needs-approval');
   });
 
   it('G81: a QA round\'s delta that adds no card is refused (escalated), the round left open', async () => {

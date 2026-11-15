@@ -7,7 +7,6 @@
 import type { AgentType, Backend, NodeDef } from '../config/types.ts';
 import { TERMINAL, type AttemptFailure, type RoundName, type Rung, type TaskId } from '../domain.ts';
 import type { TaskRow } from '../store/tasks.ts';
-import { keptDefects } from './artifacts.ts';
 import type { EngineEvent } from './engine.ts';
 import { ESCALATION_NODE, QUESTION_NODE, isRungNode, recordOf, supersedeTask, landingRung, nextRung, notesText, openRungNode, requeue, withRollback } from './ladder.ts';
 import { planEvent as planPlain, planJoin as planPlainJoin, type NodeCtx, type TemplateNodeCtx } from './plain.ts';
@@ -349,10 +348,13 @@ export function planJoinRelease(v: View, c: TemplateNodeCtx, spawn: TaskRow): Pl
     { op: 'append', after: c.task.id, node: reentryNode(c).id }];
 }
 
-/** QA found defects: a done task of the QA pipeline whose kept defects (artifacts.ts keptDefects) are a non-empty list. */
+/**
+ * QA found defects: a done task of the QA pipeline whose `defects` artifact is a non-empty array. Not its handoff
+ * citations: gate.ts requires citations from any task with outputs, so a clean triage cites something too (G81 open).
+ */
 function hasDefects(v: View, root: TaskId): boolean {
   return v.nodes(root).some((t) => t.state === 'done' && t.out_artifacts.includes('defects')
-    && (() => { const d = keptDefects(v.artifact(t, 'defects'), t.handoff); return Array.isArray(d) && d.length > 0; })());
+    && (() => { const d = v.artifact(t, 'defects'); return Array.isArray(d) && d.length > 0; })());
 }
 
 /** The node producing the list the template's first spawn is over (decompose in spec-like). */

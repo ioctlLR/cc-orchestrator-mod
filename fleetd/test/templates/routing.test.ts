@@ -19,7 +19,7 @@
 //   ladder.ts   export function entryRung(kind: 'escalation' | 'question'): Rung
 //               export function nextRung(from: Rung, o?: { user_only?: boolean }): Rung
 //               export function userRungAccount(cfg: FleetConfig, account: AccountName): AccountName
-//   delta.ts    export function deltaRefusal(delta: CardDelta, cards: PipelineRow[]): string | null
+//   delta.ts    export function deltaRefusal(delta: CardDelta, cards: PipelineRow[], qa = false): string | null
 //   (ladder.test.ts and delta.test.ts pin what these return.)
 //
 //   Additions to committed types:

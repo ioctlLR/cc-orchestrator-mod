@@ -27,9 +27,9 @@ export function revisionCards(store: Store, root: TaskId): { over: string; cards
 }
 
 /**
- * G81: a QA task's kept defects. The `defects` artifact when one was written (the test fakes lay it); else, as for any
- * non-list output (gate.ts refuses a defects.json), the citations of the task's handoff, one group per kept defect
- * (triage.md).
+ * G81: a QA task's kept defects for the card writer. The `defects` artifact when one was written (routing.ts hasDefects
+ * re-enters only then); else, as for any non-list output, the citations of the task's handoff, one group per kept
+ * defect (triage.md).
  */
 export function keptDefects(value: unknown, handoff: unknown): unknown {
   if (value !== undefined) return value;
