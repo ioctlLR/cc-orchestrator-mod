@@ -115,10 +115,16 @@ const schema = (name: string): Schema => {
   assert.ok(s, `AGENT_SCHEMAS has no ${name}`)
   return s
 }
+// fleetd's prose caps (CAPS, 88ac57d) are for local models only: on Claude an over-long call would be the
+// engine's refusal before the hook, which fleetd's guard does not take as a known refusal. Compare without them.
+const uncapped = (v: unknown): unknown =>
+  Array.isArray(v) ? v.map(uncapped)
+    : v !== null && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'maxLength').map(([k, x]) => [k, uncapped(x)]))
+    : v
 const resultSchema = (name: string): Schema => {
   const t = RESULT_TOOLS.find(r => r.name === name)
   assert.ok(t, `RESULT_TOOLS has no ${name}`)
-  return t.schema as unknown as Schema
+  return uncapped(t.schema) as Schema
 }
 const GROUPS = () => resultSchema('fleet_handoff').properties.citations
 const sorted = (xs: readonly string[] | undefined) => [...(xs ?? [])].sort()
