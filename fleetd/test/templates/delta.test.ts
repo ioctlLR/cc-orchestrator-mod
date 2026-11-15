@@ -48,8 +48,8 @@
 //   before check-cards accepts, and the engine's deliver-delta effect applies it within that accept's handle()
 //   (FakePorts.deliverDelta returns the laid value; nothing laid → refused "missing"). A hand-sent `delta` event is
 //   kept only where a test pins planDelta's own guards (no round, round spent, a refused delta not spending it).
-// - QA (spec-like): QA found defects when a qa task's `defects` artifact is a non-empty array
-//   (anything else, e.g. drain's default string, is none, so 4c's full walk still reaches merge
+// - QA (spec-like): QA found defects when a qa task's `defects[]` list (defects.json, G81) is non-empty
+//   (anything else, e.g. drain's default [], is none, so 4c's full walk still reaches merge
 //   approval). At the join-qa release, defects → the spec re-enters at decompose (rounds.qa
 //   bumped; the walk then runs check-cards, then, as a revision round (G81 below), the delta's
 //   new join-cards, land, spawn-qa, join-qa again); none → merge-approval. A re-entry past round_limits.qa (the third with limit 2)
@@ -60,8 +60,8 @@
 //   writes a delta (laid here as its `delta`), check-cards' accept delivers it, and the added cards
 //   spawn under the existing card spawn (one spawn-cards instance, a new join-cards). A QA round's
 //   delta adding no card is refused (deltaRefusal's `qa`: every card is integrated, so it would leave
-//   the spec with no open node). A qa task's handoff citations with no `defects` artifact are not
-//   defects (gate.ts requires citations from any task with outputs, so a clean triage cites something).
+//   the spec with no open node). A qa task that wrote no `defects[]` list (its handoff citations
+//   only) is not defects; in production the gate refuses that handoff (G81, owner 2026-11-15).
 // - Step 2 sub-item 0d (STEP-2-PLAN §3 "0d", G35's open note; §4 Revisions, Land and QA): a
 //   QA pipeline is open at delta time when the scope change came from inside it (its qa task
 //   blocked, the escalation's scope-change verdict requeued that task, and nothing pauses a QA
@@ -576,7 +576,7 @@ const fix = (name: string): Answer => ({ event: (t) => {
 } });
 
 describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
-  const defects = (...d: string[]) => ({ outcome: 'done', artifacts: { defects: d.map((x) => group(x)) } }) as const;
+  const defects = (...d: string[]) => ({ outcome: 'done', artifacts: { 'defects[]': d.map((x) => ({ description: x, citations: [group(x)] })) } }) as const;
   const ci = { external: 'success' } as const;
 
   async function runSpec(qa: ReturnType<typeof defects>[], decompose: Answer[] = [{ outcome: 'done' }, fix('fix-1'), fix('fix-2')]): Promise<TaskId> {
@@ -603,6 +603,14 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
     assert.equal(one(h.store, spec, 'merge-approval').state, 'needs-approval');
   });
 
+  it('G81: a clean triage\'s defects.json [] releases plainly: no re-entry, no revision round', async () => {
+    const spec = await runSpec([defects()]);
+    assert.equal(h.store.pipelines.get(spec)?.rounds.qa, 0);
+    assert.equal(instances(h.store, spec, 'decompose').length, 1);
+    assert.equal((row(h.store, spec).notes as { revision?: unknown } | null)?.revision, undefined);
+    assert.equal(one(h.store, spec, 'merge-approval').state, 'needs-approval');
+  });
+
   it('G81: the QA re-entry is a revision round naming the QA pipelines that found defects; its delta is applied', async () => {
     // Round 1's two QA runs: one finds a defect, one none; the re-entry's decompose waits (held) for its first turn.
     const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
@@ -610,8 +618,8 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
       land: [{ ok: true, artifacts: { 'qa-runs[]': [{ input: 'run-a' }, { input: 'run-b' }] } }],
       decompose: [{ outcome: 'done' }, { hold: true }] }, { defaults: true, only: (t) => t.node !== '@escalation' });
     const qaRoots = h.store.tasks.children(spec).filter((k) => h.store.pipelines.get(k)?.template === 'qa-like');
-    const found = qaRoots.filter((k) => Array.isArray(h.ports.artifact(latest(h.store, k, 'qa').id, 'defects'))
-      && (h.ports.artifact(latest(h.store, k, 'qa').id, 'defects') as unknown[]).length > 0);
+    const found = qaRoots.filter((k) => Array.isArray(h.ports.artifact(latest(h.store, k, 'qa').id, 'defects[]'))
+      && (h.ports.artifact(latest(h.store, k, 'qa').id, 'defects[]') as unknown[]).length > 0);
     assert.equal(found.length, 1);
     const rev = (row(h.store, spec).notes as { revision?: { phase: string; qa?: TaskId[] } }).revision;
     assert.deepEqual(rev, { phase: 'cards', carry_snapshot: false, qa: found });
@@ -631,7 +639,7 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
     assert.ok(nodesOf(h.store, added.root).some((t) => t.state === 'ready'), 'the added card, depending on an integrated card, starts');
   });
 
-  it('G81: a qa task\'s handoff citations alone (no defects artifact) are not defects: a clean triage must cite something', async () => {
+  it('G81: a qa task that wrote no defects list (its handoff citations only) does not re-enter; the gate refuses that handoff', async () => {
     const viaHandoff: Answer = { event: (t) => handoff(t.id, 'done', { citations: [group('the QA run report')] }) };
     const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
     await drain(h, { approve: [{ user: 'accept' }], ci: [ci], qa: [viaHandoff] }, { defaults: true, only: (t) => t.node !== '@escalation' });
@@ -808,7 +816,7 @@ describe('0d: a delta after QA cancels the stale QA pipeline (G35 open note, §4
   });
 
   it('QA pipelines of earlier rounds (closed) are untouched; only the open one is cancelled', async () => {
-    const defects = (...d: string[]) => ({ outcome: 'done', artifacts: { defects: d.map((x) => group(x)) } }) as const;
+    const defects = (...d: string[]) => ({ outcome: 'done', artifacts: { 'defects[]': d.map((x) => ({ description: x, citations: [group(x)] })) } }) as const;
     const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
     // Round 1's QA finds a defect (closed, re-enter); round 2's qa task blocks.
     await drain(h, { approve: [{ user: 'accept' }], ci: [ci, ci], qa: [defects('d1'), { outcome: 'blocked' }], decompose: [{ outcome: 'done' }, fix('fix-1')] },

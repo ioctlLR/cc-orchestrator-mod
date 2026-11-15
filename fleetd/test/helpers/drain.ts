@@ -29,7 +29,7 @@
 //
 // Artifacts: before sending a handoff or script event, drain stores (FakePorts.setArtifact) a
 // value for every name in the task's out_artifacts: the answer's `artifacts[name]` when given,
-// else a default: for a list name (ending in `[]`) `[{ input: '<node>#<task id>' }]` (one
+// else a default: `defects[]` [] (none kept, G81); any other list name (ending in `[]`) `[{ input: '<node>#<task id>' }]` (one
 // SpawnItem), otherwise the string '<node>#<task id>'.
 //
 // Missing event fields are filled: summary '', notes '', citations [], and a user-check's
@@ -81,7 +81,8 @@ function defaultAnswer(t: TaskRow): Answer {
 
 function fillArtifacts(h: Harness, t: TaskRow, given: Record<string, unknown> | undefined): void {
   for (const name of t.out_artifacts) {
-    const value = given && Object.hasOwn(given, name) ? given[name]
+    // A defects list (G81) defaults to none kept, so a default QA run releases plainly.
+    const value = given && Object.hasOwn(given, name) ? given[name] : name === 'defects[]' ? []
       : name.endsWith('[]') ? [{ input: `${t.node}#${t.id}` }] : `${t.node}#${t.id}`;
     h.ports.setArtifact(t.id, name, value);
   }

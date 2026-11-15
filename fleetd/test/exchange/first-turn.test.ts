@@ -114,8 +114,9 @@
 //   RV5 a rung over a refused delta (effect trigger carrying deliver-delta) names decompose as its send-back target.
 //   QA1 G81: in a QA defect round (the spec root's revision record carries `qa`, the roots of the QA pipelines that found
 //       defects; routing.ts planJoinRelease), after the existing-cards record, one section per such QA pipeline: its
-//       latest done task declaring `defects` (triage), its handoff summary (the triage summary) quoted inside a fence and
-//       its kept defects (the `defects` artifact, else its handoff citations) delivered from that task; nothing inline.
+//       latest done task declaring `defects[]` (triage), its handoff summary (the triage summary) quoted inside a fence,
+//       its defects.json (owner, 2026-11-15) cited whole and delivered with each defect's citations (the delivered list
+//       names the delivered files, 3l); nothing inline. A list failing checkDefects: only defects.json, and fleetd's note.
 //   QA2 The output line names a QA defect round and delta.json; a revision round without `qa` has no defects section.
 //   QA3 A hostile triage summary or defect header never reaches a line outside the fences.
 //
@@ -893,8 +894,9 @@ describe('3h RV5: a rung over a refused delta names its send-back target', () =>
 
 describe('G81 QA1–QA3: decompose in a QA defect round sees the kept defects and the existing cards', () => {
   const DEFECT_TEXT = 'QA-DEFECT-1-TEXT';
-  /** revisionFixture's round, marked a QA defect round: a QA pipeline whose triage handed off a summary and two kept defects. */
-  function qaFixture(o: { summary?: string; header?: string; qa?: boolean } = {}) {
+  const DESCRIPTION = 'QA-DEFECT-DESCRIPTION crash on empty input';
+  /** revisionFixture's round, marked a QA defect round: a QA pipeline whose triage wrote defects.json with two kept defects. */
+  function qaFixture(o: { summary?: string; header?: string; qa?: boolean; list?: unknown } = {}) {
     const r = revisionFixture({ phase: 'cards', spawned: true });
     const { f, spec } = r;
     const spawnQa = seedTask(f.store, spec, { node: 'spawn-qa', fn: 'spawn', state: 'done', seq: 8 });
@@ -903,10 +905,12 @@ describe('G81 QA1–QA3: decompose in a QA defect round sees the kept defects an
     const art = artifactDir(f.p, triage);
     fs.mkdirSync(art, { recursive: true });
     fs.writeFileSync(path.join(art, 'defect-1.md'), `${DEFECT_TEXT}\n`);
-    f.store.tasks.update(triage, { out_artifacts: ['defects', 'triage-summary'], handoff: { outcome: 'done',
+    fs.writeFileSync(path.join(art, 'defects.json'), JSON.stringify(o.list ?? [
+      { description: DESCRIPTION, citations: [{ header: o.header ?? 'The crash', citations: [{ path: path.join(art, 'defect-1.md') }] }] },
+      { description: 'wrong exit code', citations: [{ header: 'The exit', citations: [{ path: 'src/a.ts', lines: [[1, 2]] }] }] }]));
+    f.store.tasks.update(triage, { out_artifacts: ['defects[]', 'triage-summary'], handoff: { outcome: 'done',
       summary: o.summary ?? 'Two defects kept; one flaky test dropped.', citations: [
-        { header: o.header ?? 'Defect: crash on empty input', citations: [{ path: path.join(art, 'defect-1.md') }] },
-        { header: 'Defect: wrong exit code', citations: [{ path: 'src/a.ts', lines: [[1, 2]], rev: 'rev-1' }] }] } });
+        { header: 'The kept defects', citations: [{ path: path.join(art, 'defects.json') }] }] } });
     if (o.qa !== false) f.store.tasks.update(spec, { notes: { revision: { phase: 'cards', carry_snapshot: false, qa: [qaRoot] } } });
     return { ...r, qaRoot, triage };
   }
@@ -922,9 +926,23 @@ describe('G81 QA1–QA3: decompose in a QA defect round sees the kept defects an
     const cited = t.groups.flatMap((g) => g.citations);
     const copy = cited.find((c) => inDir(c.path, exch) && fs.readFileSync(c.path, 'utf8').includes(DEFECT_TEXT));
     assert.ok(copy !== undefined, 'the defect file is delivered into the exchange dir and cited there');
-    assert.ok(cited.some((c) => c.path === 'src/a.ts' && c.rev === 'rev-1'), 'the worktree citation kept');
-    assert.ok(!t.text.includes(DEFECT_TEXT), 'F2: no content inline');
+    const list = cited.find((c) => inDir(c.path, exch) && path.basename(c.path) === 'defects.json');
+    assert.ok(list !== undefined, 'defects.json is delivered and cited whole');
+    const listed = JSON.parse(fs.readFileSync(list.path, 'utf8')) as { description: string; citations: CitationGroup[] }[];
+    assert.equal(listed[0]!.description, DESCRIPTION);
+    assert.equal(listed[0]!.citations[0]!.citations[0]!.path, copy.path, 'the delivered list names the delivered defect file (3l)');
+    assert.ok(cited.some((c) => c.path === 'src/a.ts'), 'the worktree citation kept');
+    assert.ok(!t.text.includes(DEFECT_TEXT) && !t.text.includes('QA-DEFECT-DESCRIPTION'), 'F2: no content inline');
     assert.ok(t.text.includes('Two defects kept') && allFenced(t.text, 'Two defects kept'), 'the triage summary is quoted, fenced');
+  });
+
+  it('QA1 also: a list failing the defect check has only defects.json cited, with fleetd\'s note', async () => {
+    const { f, dec, attempt, exch } = qaFixture({ list: [{ description: '', citations: [] }] });
+    const t = await buildWith(f, dec, attempt, exch, { role: { type: CARD_WRITER } });
+    const cited = t.groups.flatMap((g) => g.citations).filter((c) => inDir(c.path, exch));
+    assert.ok(cited.some((c) => path.basename(c.path) === 'defects.json'));
+    assert.ok(!cited.some((c) => path.basename(c.path) === 'defect-1.md'), 'no defect file');
+    assert.ok(outsideFences(t.text).some((l) => /fails the defect check/.test(l)), t.text);
   });
 
   it('QA2: the output line names a QA defect round and delta.json; a revision round without `qa` has no defects section', async () => {

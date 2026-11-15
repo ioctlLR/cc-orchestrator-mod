@@ -113,6 +113,12 @@ describe('RL5: a local (ESA) type (2026-11-09: the same task, the same first tur
     assert.match(t, /End with fleet_handoff\.$/m);
     assert.ok(!t.includes('mcp__fleet__'), t);
   });
+  it('G81 (owner, 2026-11-15): triage\'s defects[] names defects.json, its item shape and [] when none is kept', () => {
+    const triage = { id: 'triage', function: 'produce', by: 'triage', in: ['qa-run', 'raw-defects'], out: ['defects[]', 'triage-summary'] } as const;
+    const t = roleLines({ task: row('triage', 'produce'), node: triage as never, type: local }).join('\n');
+    assert.match(t, /defects\.json in your artifact dir \(\[\{ "description": \.\.\., "citations": \[citation groups\] \}\], \[\] when none is kept\)/);
+    assert.match(t, /Output "triage-summary": the citation groups of your fleet_handoff/);
+  });
   it('a check: fleet_handoff with its review, no verdict', () => {
     const t = roleLines({ task: row('judge-tests', 'check'), node: judgeTests, type: local }).join('\n');
     assert.match(t, /End with fleet_handoff, its review set to accept or changes\./);

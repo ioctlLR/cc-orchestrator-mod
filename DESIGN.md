@@ -267,7 +267,7 @@ Requirements come from the user in chat and are refined there; they are not a fl
 | integrate | act | `script:integrate` | into the spec branch; a conflict goes back to the card (Integrate, below) |
 
 - **qa**: wait for the PR's CI (check by `external:ci`) or run the local build (act), then a fact sheet of the project's QA commands (produce: fact-gatherer, citing where each command is defined; owner, 2026-11-06), then a QA run (produce: qa-runner runs those commands and the full test suite, its output saved and cited), out a defect list. Back in the spec: triage → decompose the kept defects into cards → check-cards → spawn → join → land → qa again, bounded by `rounds.qa`. QA runs once per spec, at the join, never per card. Passing it is required before merge; it is never skipped.
-- **Triage** of a defect list is a local type (Qwen3.8-27B), escalating to the project judge, then Fable. Outcomes: in scope → a card; spec gap → a revision past clarification (Revisions, below), so the user; duplicate → folded into the defect it duplicates; flaky or environment → QA re-run once, kept if it fails again; won't fix → listed in the merge report with the reason. The user does not see the defect list before new cards start; the triage summary goes in the merge report.
+- **Triage** of a defect list is a local type (Qwen3.8-27B), escalating to the project judge, then Fable. Outcomes: in scope → a card; spec gap → a revision past clarification (Revisions, below), so the user; duplicate → folded into the defect it duplicates; flaky or environment → QA re-run once, kept if it fails again; won't fix → listed in the merge report with the reason. The kept defects are a list output (owner, 2026-11-15): triage writes `defects.json`, one `{ description, citations }` item per kept defect and `[]` when none is kept, checked at its handoff as a card list is; a non-empty list re-enters the spec, an empty one lets it go on to merge approval. The triage summary is its handoff's summary. The user does not see the defect list before new cards start; the triage summary and the kept defects go in the merge report.
 
 Sketch of `templates/software.json` (shape only; the schema is settled in implementation):
 
@@ -354,7 +354,7 @@ A conflict or a red unit-test run goes back to the card whose integrate lost, no
 
 ### Land and QA
 
-After the spec's join, fleetd lands it by project (`merge.json` `land: pr | build`): `pr` pushes the spec branch and opens or updates the PR; `build` runs the project's build command in the spec worktree, inside the sandbox with no network like the test runs (§6), its output in the artifact dir as `build-ref`. Land needs no approval. QA then tests whichever build exists, the PR's CI build or the local one (the `qa` template, above).
+After the spec's join, fleetd lands it by project (`merge.json` `land: pr | build`): `pr` pushes the spec branch and opens or updates the PR; `build` runs the project's build command in the spec worktree, inside the sandbox with no network like the test runs (§6), its output in the artifact dir as `build-ref`. Land needs no approval. QA then tests whichever build exists, the PR's CI build or the local one (the `qa` template, above). When QA keeps defects, the spec's next decompose runs as a revision round (Revisions, above): it gets the existing cards and each QA pipeline's triage summary and `defects.json`, and writes a delta that adds cards (owner, 2026-11-15).
 
 ### Merge
 

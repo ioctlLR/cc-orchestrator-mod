@@ -162,9 +162,9 @@ describe('the stack templates: DESIGN §4 node lists', () => {
     assert.equal(node(qa, 'triage')!.by, 'triage');
     assert.ok(node(qa, 'triage')!.in!.includes('raw-defects'));
     assert.ok(node(qa, 'triage')!.out!.includes('triage-summary'));
-    // hasDefects (routing.ts) reads any done node's `defects`: only triage may out it, so a
+    // hasDefects (routing.ts) reads any done node's `defects[]` (defects.json, G81): only triage may out it, so a
     // defect triage drops never re-enters the spec.
-    assert.deepEqual(qa.nodes.filter((n) => (n.out ?? []).includes('defects')).map((n) => n.id), ['triage']);
+    assert.deepEqual(qa.nodes.filter((n) => (n.out ?? []).includes('defects[]')).map((n) => n.id), ['triage']);
     assert.deepEqual(qa.parent, { template: 'spec', spawn_node: 'spawn-qa' });
   });
 });

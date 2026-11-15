@@ -52,8 +52,8 @@ import { BOOTSTRAP_TOOL } from '../runners/bootstrap/policy.ts';
 import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
 import { ARTIFACT_NAME, readJsonFile } from '../ports/artifacts.ts';
-import { revisionCards } from '../templates/artifacts.ts';
-import { checkCards, checkDelta, REASON_MAX } from '../templates/cards.ts';
+import { DEFECTS, revisionCards } from '../templates/artifacts.ts';
+import { checkCards, checkDefects, checkDelta, REASON_MAX } from '../templates/cards.ts';
 import { deltaRefusal } from '../templates/delta.ts';
 import { ESCALATION_NODE } from '../templates/ladder.ts';
 import type { Clock } from '../util/clock.ts';
@@ -464,6 +464,11 @@ export class PolicyGate {
       const file = `${name.slice(0, -2)}.json`;
       const read = readJsonFile(join(dir, file));
       if (!read.ok) return `${name}: ${file} in your artifact dir is ${read.why}; write it there as a JSON list, then hand off again`;
+      if (name === DEFECTS) {   // G81 (owner, 2026-11-15): triage's kept defects, [] when none is kept
+        const d = checkDefects(read.value, validate);
+        if (!d.ok) return `${name}: ${file} is not a valid defect list: ${d.reason}. Write it as [{ "description": ..., "citations": [groups] }] ([] when none is kept), then hand off again`;
+        continue;
+      }
       const c = checkCards(read.value, validate, { artifactDir: dir, maxCards: policy.max_cards });
       if (!c.ok) return `${name}: ${file} is not a valid card list: ${c.reason}. Fix ${file}, then hand off again`;
     }

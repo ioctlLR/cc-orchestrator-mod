@@ -22,7 +22,7 @@ import { artifactDir } from '../ports/artifacts.ts';
 import type { ArtifactsPort } from '../ports/fleet-ports.ts';
 import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
-import { latestDoneDeclaring } from '../templates/artifacts.ts';
+import { DEFECTS, latestDoneDeclaring } from '../templates/artifacts.ts';
 import { isRungNode } from '../templates/ladder.ts';
 import { log } from '../util/log.ts';
 import { cloneOf, errText } from './forge.ts';
@@ -170,7 +170,8 @@ export class CheckReports {
     const ci = tasks.filter((t) => t.node === 'ci').at(-1);
     const triage = tasks.filter((t) => t.node === 'triage' && t.state === 'done').at(-1);
     const h = rec(triage?.handoff);
-    const kept = arr(h.citations).map((g) => str(rec(g).header)).filter((x) => x);
+    // G81 (owner, 2026-11-15): the kept defects are triage's defects.json, each { description, citations }.
+    const kept = triage === undefined ? [] : arr(this.#d.artifacts.readArtifact(triage, DEFECTS)).map((x) => str(rec(x).description)).filter((x) => x);
     return [`${n}. QA pipeline ${root}`,
       `   CI: ${ci === undefined ? 'none' : `${ci.state}${ci.state_reason ? ` (${ci.state_reason})` : ''}`}`,
       `   Triage: ${triage === undefined ? 'not run' : str(h.summary) || '(no summary)'}`,

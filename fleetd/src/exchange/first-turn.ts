@@ -36,7 +36,8 @@
 //   card citing its delivered copies), and its output line names delta.json; check-cards gets the holder's delta.json
 //   and each revised and added card's files delivered (G595).
 // - G81 (QA1–QA3): in a QA defect round (the round's `qa`), after the existing cards, one section per QA pipeline that
-//   found defects: its defects task's summary (the triage summary) fenced, its kept defects delivered from that task.
+//   found defects: its triage task's summary (the triage summary) fenced, its defects.json and each defect's citations
+//   delivered from that task.
 
 import path from 'node:path';
 import type { Paths } from '../daemon/paths.ts';
@@ -50,8 +51,8 @@ import type { PipelineRow } from '../store/pipelines.ts';
 import type { Store } from '../store/store.ts';
 import type { TaskRow } from '../store/tasks.ts';
 import { ESCALATION_NODE, QUESTION_NODE } from '../templates/ladder.ts';
-import { keptDefects, latestDoneDeclaring, revisionCards } from '../templates/artifacts.ts';
-import { checkCards, checkDelta } from '../templates/cards.ts';
+import { DEFECTS, latestDoneDeclaring, revisionCards } from '../templates/artifacts.ts';
+import { checkCards, checkDefects, checkDelta } from '../templates/cards.ts';
 import { atomicWrite } from '../util/atomic-write.ts';
 import type { TemplateEngine } from '../templates/engine.ts';
 import { roleLines } from './role.ts';
@@ -295,23 +296,21 @@ function existingCards(d: FirstTurnDeps, cards: PipelineRow[], exchangeDir: stri
 }
 
 /**
- * G81: in a QA defect round, one QA pipeline's kept defects (keptDefects: its `defects` task's artifact, else that
- * task's handoff citations) delivered from that task, its handoff summary (the triage summary, triage.md) quoted, and a
- * `triage-summary` artifact cited when one was written. Undefined when the pipeline has no done task holding defects.
+ * G81: in a QA defect round, one QA pipeline's kept defects: its defects.json (the `defects[]` list, owner 2026-11-15)
+ * cited whole and delivered from the task holding it (triage), with each defect's citations when the list passes
+ * checkDefects (as G509 delivers a card list's files), and that task's handoff summary (the triage summary) quoted.
+ * Undefined when the pipeline has no done task holding the list.
  */
 function qaDefects(d: FirstTurnDeps, qaRoot: TaskId, deliver: (sender: TaskId, groups: CitationGroup[]) => Delivery): Section | undefined {
-  const t = latestDoneDeclaring(d.store, qaRoot, 'defects');
+  const t = latestDoneDeclaring(d.store, qaRoot, DEFECTS);
   if (t === undefined) return undefined;
-  const value = d.artifacts.readArtifact(t, 'defects');
-  const kept = keptDefects(value, t.handoff);
-  const groups: CitationGroup[] = isGroups(kept) ? [...kept]
-    : value !== undefined ? [{ header: 'defects: the artifact fleetd holds', citations: [{ path: artifactFile(d.paths, t.id, 'defects') }] }] : [];
-  if (t.out_artifacts.includes('triage-summary') && d.artifacts.readArtifact(t, 'triage-summary') !== undefined) {
-    groups.push({ header: 'triage-summary: the artifact fleetd holds', citations: [{ path: artifactFile(d.paths, t.id, 'triage-summary') }] });
-  }
+  const list = checkDefects(d.artifacts.readArtifact(t, DEFECTS), () => ({ ok: true }));
+  const groups: CitationGroup[] = [{ header: 'The kept defects (defects.json)', citations: [{ path: artifactFile(d.paths, t.id, DEFECTS) }] },
+    ...(list.ok ? list.defects.flatMap((x) => x.citations) : [])];
   const summary = ownHandoff(t.handoff)?.summary ?? '';
   const q = quote(summary, 'triage summary');
-  return { intro: [`QA pipeline ${qaRoot} found defects: task ${t.id} (node ${escapeControls(t.node)}) kept them. Its summary (the triage summary), then the kept defects, one group each:`, ...q.cut],
+  return { intro: [`QA pipeline ${qaRoot} found defects: task ${t.id} (node ${escapeControls(t.node)}) kept them. Its summary (the triage summary), then its defects.json (each defect's description and citations) and each defect's citations:`,
+    ...(list.ok ? [] : ['Its defects\' citations are not delivered: the list fails the defect check now; only the list file is cited.']), ...q.cut],
     ...(summary !== '' ? { quoted: q.lines } : {}), ...deliver(t.id, groups) };
 }
 

@@ -757,6 +757,26 @@ describe('D-G1, D-G2: the decompose handoff in a revision round checks delta.jso
     await gAllowed(ref, done(ref, 'delta.json'));
   });
 
+  it('G81 (owner, 2026-11-15): triage\'s defects.json: [] or a valid list allowed; malformed or missing denied, fixably', async () => {
+    const qa = seedPipeline(g.store, { account: 'owner', template: 'qa-like' });
+    const ref = refOf(insert(qa, 'triage', 'produce', 'running', cardWriter, 4, ['defects[]']), cardWriter);
+    fs.writeFileSync(path.join(ref.art, 'run.md'), '# the QA run\n');
+    const write = (v: unknown): void => fs.writeFileSync(path.join(ref.art, 'defects.json'), JSON.stringify(v));
+    // The old handoff: the kept defects as citations only, no defects.json.
+    await gDenied(ref, done(ref, 'run.md'), 'gate.out-artifact', /defects\.json[\s\S]*write it there as a JSON list/);
+    write([]);
+    await gAllowed(ref, done(ref, 'defects.json'));
+    write([{ description: 'crash on empty input', citations: [{ header: 'The run', citations: [{ path: path.join(ref.art, 'run.md') }] }] }]);
+    await gAllowed(ref, done(ref, 'defects.json'));
+    for (const [bad, re] of [[{ description: 'x' }, /not a JSON list/], [[{ description: '', citations: [] }], /defect 0: needs a non-empty description/],
+      [[{ description: 'x', citations: [] }], /defect 0: .*citations/], [[{ description: 'x', citations: [WT_GROUP], severity: 1 }], /unknown key "severity"/],
+      [[{ description: 'x'.repeat(301), citations: [WT_GROUP] }], /over 300 characters/]] as [unknown, RegExp][]) {
+      write(bad);
+      await gDenied(ref, done(ref, 'defects.json'), 'gate.out-artifact', re);
+    }
+    await gDenied(ref, done(ref, 'defects.json'), 'gate.out-artifact', /Write it as \[\{ "description"/);
+  });
+
   it('G81: in a QA defect round a delta adding no card → denied; one adding a card → allowed', async () => {
     const ref = seedDecompose({ phase: 'cards', spawned: true, qa: [999] });
     layBoth(ref.art, ref.card);

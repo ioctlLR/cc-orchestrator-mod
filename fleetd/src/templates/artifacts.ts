@@ -27,14 +27,10 @@ export function revisionCards(store: Store, root: TaskId): { over: string; cards
 }
 
 /**
- * G81: a QA task's kept defects for the card writer. The `defects` artifact when one was written (routing.ts hasDefects
- * re-enters only then); else, as for any non-list output, the citations of the task's handoff, one group per kept
- * defect (triage.md).
+ * G81 (owner, 2026-11-15): triage's kept defects are a list output, defects.json ([] when none is kept), checked at the
+ * gate by cards.ts checkDefects; a non-empty one re-enters the spec (routing.ts hasDefects).
  */
-export function keptDefects(value: unknown, handoff: unknown): unknown {
-  if (value !== undefined) return value;
-  return typeof handoff === 'object' && handoff !== null ? (handoff as { citations?: unknown }).citations : undefined;
-}
+export const DEFECTS = 'defects[]';
 
 /** The latest (highest seq) `done` node task of the pipeline whose out_artifacts declare `name`. */
 export function latestDoneDeclaring(store: Store, root: TaskId, name: string): TaskRow | undefined {

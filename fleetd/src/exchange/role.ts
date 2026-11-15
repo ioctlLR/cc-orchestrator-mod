@@ -7,6 +7,7 @@
 
 import type { AgentType, NodeDef } from '../config/types.ts';
 import type { Rung } from '../domain.ts';
+import { DEFECTS } from '../templates/artifacts.ts';
 import { QUESTION_NODE } from '../templates/ladder.ts';
 import { offeredFleetTools } from '../policy/classify.ts';
 import type { TaskRow } from '../store/tasks.ts';
@@ -19,6 +20,9 @@ function outputLine(out: string, handoff: string, delta?: string, qa?: boolean):
   }
   if (out === delta) {
     return `Output "${out.slice(0, -2)}": this is a revision round, so a delta over the existing cards (kept, revised, cancelled, added), written as delta.json in your artifact dir and cited whole by your ${handoff}.`;
+  }
+  if (out === DEFECTS) {   // G81 (owner, 2026-11-15)
+    return `Output "defects": the kept defects as a list, written as defects.json in your artifact dir ([{ "description": ..., "citations": [citation groups] }], [] when none is kept) and cited whole by your ${handoff}.`;
   }
   return out.endsWith('[]')
     ? `Output "${out.slice(0, -2)}": a list, written as ${out.slice(0, -2)}.json in your artifact dir and cited whole by your ${handoff}.`

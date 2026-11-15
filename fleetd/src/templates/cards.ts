@@ -196,3 +196,39 @@ export function checkDelta(value: unknown, validate: GroupsValidate, o: { artifa
   }
   return why === undefined ? { ok: true, delta: value as CardDelta } : { ok: false, reason: cut(why) };
 }
+
+export interface Defect { description: string; citations: CitationGroup[] }
+const DEFECT_KEYS = new Set(['description', 'citations']);
+/** The longest defect description: it is listed in the merge report (check-report.ts). */
+export const DEFECT_DESCRIPTION_MAX = 300;
+
+function defectsError(value: unknown, validate: GroupsValidate): string | undefined {
+  if (!Array.isArray(value)) return value === undefined ? 'the defect list is missing or unreadable' : 'the defect list is not a JSON list ([] when none is kept)';
+  for (const [i, raw] of value.entries()) {
+    if (!isObj(raw)) return `defect ${i}: must be an object { description, citations }`;
+    const k = unknownKey(raw, DEFECT_KEYS);
+    if (k !== undefined) return `defect ${i}: has an unknown key "${short(k)}" (a defect holds description and citations)`;
+    if (typeof raw.description !== 'string' || raw.description.trim() === '') return `defect ${i}: needs a non-empty description`;
+    if (raw.description.length > DEFECT_DESCRIPTION_MAX) return `defect ${i}: its description is over ${DEFECT_DESCRIPTION_MAX} characters`;
+    const shape = shapeError(raw.citations);
+    if (shape !== undefined) return `defect ${i}: ${shape.replace('its input', 'its citations')}`;
+    const v = validate(raw.citations as CitationGroup[]);
+    if (!v.ok) return `defect ${i}: ${v.reason}`;
+  }
+  return undefined;
+}
+
+/**
+ * G81 (owner, 2026-11-15): triage's defects.json (undefined when absent) checked as a list of kept defects, [] when none
+ * is kept: each { description (non-empty, at most DEFECT_DESCRIPTION_MAX), citations (the mod's citation schema, as a
+ * card's input, then the validator) }. Never throws; the reason is at most REASON_MAX characters.
+ */
+export function checkDefects(value: unknown, validate: GroupsValidate): { ok: true; defects: Defect[] } | { ok: false; reason: string } {
+  let why: string | undefined;
+  try {
+    why = defectsError(value, validate);
+  } catch {
+    why = 'the defect list could not be read as a list of { description, citations }';
+  }
+  return why === undefined ? { ok: true, defects: value as Defect[] } : { ok: false, reason: cut(why) };
+}

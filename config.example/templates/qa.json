@@ -7,6 +7,6 @@
     { "id": "ci", "function": "check", "by": "external:ci", "in": ["qa-run"] },
     { "id": "facts", "function": "produce", "by": "fact-gatherer", "in": ["qa-run"], "out": ["fact-sheet"] },
     { "id": "qa", "function": "produce", "by": "qa-runner", "in": ["qa-run", "fact-sheet"], "out": ["raw-defects"] },
-    { "id": "triage", "function": "produce", "by": "triage", "in": ["qa-run", "raw-defects"], "out": ["defects", "triage-summary"] }
+    { "id": "triage", "function": "produce", "by": "triage", "in": ["qa-run", "raw-defects"], "out": ["defects[]", "triage-summary"] }
   ]
 }

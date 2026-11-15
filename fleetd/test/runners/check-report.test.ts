@@ -53,12 +53,15 @@ describe('check-report', { skip: SKIP, timeout: 60_000 }, () => {
     node(fx, qa, 'ci', 'check', { kind: 'external', name: 'ci' }, 'done');
     const triage = node(fx, qa, 'triage', 'produce', { kind: 'agent', type: 'triage' } as never, 'done');
     fx.store.tasks.update(triage.id, { handoff: { summary: 'One flaky test, re-run passed.', citations: [] } });
+    fx.store.db.prepare("UPDATE tasks SET out_artifacts = '[\"defects[]\"]' WHERE id = ?").run(triage.id);
+    new DiskArtifacts({ store: fx.store, paths: fx.p }).writeArtifact(fx.store.tasks.get(triage.id)!, 'defects[]',
+      [{ description: 'Empty input crashes the parser', citations: [{ header: 'the crash', citations: [{ path: 'src/a.txt' }] }] }]);
 
     const artifacts = new DiskArtifacts({ store: fx.store, paths: fx.p });
     const text = await new CheckReports({ paths: fx.p, store: fx.store, config: () => fx.cfg, artifacts }).build(fx.store.tasks.get(sp.approval.id)!);
     for (const want of ['Merge approval for spec pipeline', 'into main', 'Spec for dates.', 'Scope: the widget shows dates.',
       '- src/a.txt: the widget', '- dates are UTC', 'Cards (1)', 'integrated', 'judge-card: send-back: missing test',
-      'judge-card: accept: good', 'CI: done', 'Triage: One flaky test, re-run passed.', 'conf.txt',
+      'judge-card: accept: good', 'CI: done', 'Triage: One flaky test, re-run passed.', '- Empty input crashes the parser', 'conf.txt',
       'Bootstrap inputs changed: package.json', 'Executable config changed (runs in your tools once merged): .envrc']) {
       assert.ok(text.includes(want), `missing ${JSON.stringify(want)} in:\n${text}`);
     }
