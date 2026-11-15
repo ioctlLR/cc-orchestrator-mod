@@ -7,6 +7,8 @@ Human section checked: 2026-11-15 16:09 -06:00
 
 **Read this first**
 
+- **New 2026-11-15 17:05 -06:00. Inbox buttons (owner, from another session; seen live on spec 274, rung 307 at 22:59Z).** The web inbox should offer only actions that have an effect on the item in front of the person, labelled by what they do. Today an escalation's user rung shows Send back, which fleetd refuses ("a user send-back on rung N is not routed in step 1", ladder.ts) as a hidden 500, and Accept on an escalation means "retry the escalated task" (e.g. escalation 293 for task 291). Also seen on 274: the engine refused a Fable `fleet_verdict` before the hook once (attempt 248), likely input outside the tool's schema; not yet looked into. Spec 274 merged 22:59Z (PR #1, 7c4c6d7) after the owner added CI to HelpFulDailyApps.
+
 - **New 2026-11-15 16:09 -06:00. Built since the 14:45 deploy, not deployed: G385 (a stop survives a restart), D-P7's requirements half and its review fixes.** Deploy in this order (a running older fleetd refuses the new spec.json):
   1. `fleet deploy`.
   2. `sudo install -o fleet -g fleet -m 644` from `config.example/` into `/home/fleet/.config/fleet/`: `templates/spec.json`; `prompts/{spec-writer,fact-gatherer,judge,fable}.md`.
