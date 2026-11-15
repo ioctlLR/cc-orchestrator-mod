@@ -8,7 +8,7 @@ Human section checked: 2026-11-15 14:11 -06:00
 **Read this first**
 
 - **New 2026-11-15 14:11 -06:00. Everything from the 2026-11-15 audit is built; nothing deployed since 814df82. To deploy, in order:**
-  1. Copy into `~fleet/.config/fleet/`: every `config.example/agents/*.json` (D-P19 needs `read_only` and the fleet tools; `mcp` and `scope` are now ignored), `templates/qa.json` (triage outputs `defects[]`; an old qa.json means QA never sends a spec back), and `prompts/{triage,card-writer,judge}.md`.
+  1. **DONE 2026-11-15 14:45, all four steps; release 20261115-5a77e4ebd16c running, pipeline 281 integrated.** Config copies go in as `sudo install -o fleet -g fleet -m 644 <files> /home/fleet/.config/fleet/<dir>/` (a plain `cp` left the old files in place). Copy into `~fleet/.config/fleet/`: every `config.example/agents/*.json` (D-P19 needs `read_only` and the fleet tools; `mcp` and `scope` are now ignored), `templates/qa.json` (triage outputs `defects[]`; an old qa.json means QA never sends a spec back), and `prompts/{triage,card-writer,judge}.md`.
   2. `fleet deploy` (restarts fleetd; D-P18, D-P19 and today's work; pipeline 281 should pick up).
   3. `worker/deploy.sh` (parcel tools for claude.ai, unseen count, project list, the "Dismiss the kept QA defects" button).
   4. Reload the mod in open chats (the `/fleet` subcommands).
