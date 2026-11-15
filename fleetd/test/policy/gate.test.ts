@@ -1175,6 +1175,34 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
       assert.equal((await check(gate, call('fleet_verdict', { decision: 'escalate', notes: 'the card is wrong', citations: [] }))).allow, true);
     });
 
+    it('G81 gate.dismiss-defects: only on an escalation rung, at Fable or the user, in an open QA round, with a reason', async () => {
+      const dismiss = (notes: string) => call('fleet_verdict', { decision: 'dismiss-defects', notes, citations: [] });
+      const escalated = seedAttempt(h, { type: judge, node: 'check-cards', fn: 'check' });
+      const spec = rootOf(escalated);
+      /** An escalation rung over the escalated task, at `rung`, with the spec's revision record. */
+      const rungAt = (rung: 'judge' | 'fable', revision: unknown): AttemptRef => {
+        h.store.tasks.update(spec, { notes: { revision } });
+        const esc = h.store.escalations.create({ task: escalated.task, trigger: { kind: 'fleet_escalate', reason: 'false positive' }, rung });
+        const ref = seedAttempt(h, { type: judge, node: '@escalation', fn: 'check', root: spec });
+        h.store.tasks.update(ref.task, { trigger: { escalation: esc } });
+        return ref;
+      };
+      const open = { phase: 'cards', carry_snapshot: false, qa: [99] };
+      const denied = async (ref: AttemptRef, notes: string, re: RegExp) => {
+        const r = await check(ref, dismiss(notes)) as { allow: boolean; rule?: string; reason?: string };
+        assert.equal(r.allow, false, JSON.stringify(r));
+        assert.equal(r.rule, 'gate.dismiss-defects');
+        assert.match(r.reason ?? '', re);
+      };
+      await denied(escalated, 'already fixed', /only on an escalation rung/);
+      await denied(rungAt('judge', open), 'already fixed', /only Fable or the person/);
+      await denied(rungAt('fable', { ...open, phase: 'spent' }), 'already fixed', /not in an open QA defect round/);
+      await denied(rungAt('fable', { phase: 'cards', carry_snapshot: false }), 'already fixed', /not in an open QA defect round/);
+      await denied(rungAt('fable', open), '  ', /needs its reason/);
+      assert.equal((await check(rungAt('fable', open), dismiss('the crash is fixed by card 3'))).allow, true);
+      assert.equal((await check(rungAt('fable', { ...open, phase: 'delta' }), dismiss('a refused delta: no card needed'))).allow, true);
+    });
+
     it('gate.revision-notes: spec-revision on an escalation rung needs { kind, text } notes', async () => {
       const reason = 'a spec-revision\'s notes are { "kind": "scope-change", "text": ... } when scope or acceptance changed (the person re-approves), or { "kind": "clarification", "text": ... } when it only clarifies';
       const gate = seedAttempt(h, { type: judge, node: 'judge-tests', fn: 'check' });
@@ -1365,8 +1393,8 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
     const rules = h.store.attempts.toolCalls(ref.attempt).map((r) => r.rule);
     assert.deepEqual(rules, ['gate.check-only', 'gate.citations', 'gate.aborted', 'gate.internal', 'tool.not-among', null]);
     // gate.out-artifact (3c) fires in test/policy/gate-out-artifact.test.ts, which needs an artifact-dir fixture;
-    // gate.revision-rung and gate.revision-notes (3k), and gate.send-back-target, fire in "the gate's own denies" above, on check nodes.
-    const elsewhere = ['gate.out-artifact', 'gate.revision-rung', 'gate.revision-notes', 'gate.send-back-target'];
+    // gate.revision-rung and gate.revision-notes (3k), gate.send-back-target and gate.dismiss-defects (G81), fire in "the gate's own denies" above.
+    const elsewhere = ['gate.out-artifact', 'gate.revision-rung', 'gate.revision-notes', 'gate.send-back-target', 'gate.dismiss-defects'];
     assert.deepEqual(ruleIds().filter((id) => id.startsWith('gate.') && !elsewhere.includes(id) && !rules.includes(id)), []);
   });
 

@@ -10,7 +10,7 @@ export type Performer =
 	| { kind: 'agent'; type: string } | { kind: 'judge' } | { kind: 'script'; name: string }
 	| { kind: 'user' } | { kind: 'external'; name: string };
 export type Outcome = 'done' | 'blocked' | 'gave-up';                                     // §4 Outcomes, X6
-export type Decision = 'accept' | 'send-back' | 'spec-revision' | 'escalate';             // §10 fleet_verdict
+export type Decision = 'accept' | 'send-back' | 'spec-revision' | 'escalate' | 'dismiss-defects'; // §10 fleet_verdict (G81: dismiss-defects)
 export type RoundName = 'test' | 'review' | 'qa';                                         // §4 Record
 export type WaitClass = 'patient' | 'urgent';
 export type Rung = 'fleetd' | 'judge' | 'fable' | 'user';                                 // §4 Escalation

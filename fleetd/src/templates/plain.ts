@@ -89,6 +89,7 @@ export function planEvent(ctx: NodeCtx, ev: NodeEvent): Plan {
     case 'user-check': {
       requireState(c, 'needs-approval', 'user-check');
       if (c.task.performer?.kind !== 'user') throw new Error(`user-check for task ${c.task.id}, not a user check`);
+      if (ev.decision === 'dismiss-defects') throw new Error(`dismiss-defects on ${n.id}: only an escalation rung dismisses a QA round's kept defects (G81)`);
       const by = `by ${ev.by}`;
       if (ev.decision === 'accept') {
         return [{ op: 'state', task: c.task.id, to: 'running', reason: `accepted ${by}` }, ...complete(c, `accepted ${by}`)];

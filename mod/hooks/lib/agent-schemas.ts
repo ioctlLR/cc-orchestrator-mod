@@ -80,7 +80,7 @@ export const AGENT_SCHEMAS: Record<AgentTool, JsonSchemaObject> = {
   fleet_verdict: {
     type: 'object',
     properties: {
-      decision: { type: 'string', enum: ['accept', 'send-back', 'spec-revision', 'escalate'] },
+      decision: { type: 'string', enum: ['accept', 'send-back', 'spec-revision', 'escalate', 'dismiss-defects'] },
       target: { type: 'string', minLength: 1 },
       // VerdictNotes (fleetd templates/engine.ts): a string, or a reviser's { kind, text }
       notes: {
@@ -149,7 +149,7 @@ export const AGENT_DESCRIPTIONS: Record<AgentTool, string> = {
   fleet_escalate:
     'Escalates: a flaw in the spec or card, or a call too large to make here, with the reason and its citations. `to` (fable or user) names the rung when you are answering a question. Stop after calling it.',
   fleet_verdict:
-    'Records your verdict at a gate or a revision: accept, send-back (with `target`, the node it goes back to), spec-revision (with `revised` citing the revised file and `carry_snapshot`) or escalate; `notes` for the reasons; `rollback_to` a snapshot ref or `gate`; `user_only` true with escalate (judge rung only) sends it straight to the user, skipping Fable; and the citations. Stop after calling it.',
+    'Records your verdict at a gate or a revision: accept, send-back (with `target`, the node it goes back to), spec-revision (with `revised` citing the revised file and `carry_snapshot`), escalate, or dismiss-defects (the Fable rung only, in a QA defect round: the kept defects are dropped and the spec goes to merge approval; `notes` the reason); `notes` for the reasons; `rollback_to` a snapshot ref or `gate`; `user_only` true with escalate (judge rung only) sends it straight to the user, skipping Fable; and the citations. Stop after calling it.',
   fleet_answer:
     'Answers the question you were launched for, with the citations the answer rests on. Stop after calling it.',
   fleet_git_log:

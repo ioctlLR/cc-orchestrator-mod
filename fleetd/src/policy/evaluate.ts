@@ -71,7 +71,7 @@ export const RULES = Object.freeze([
   'ask.executable-config', 'ask.bash-unparsable', 'ask.bash-grey', 'gate.check-only', 'gate.citations',
   'gate.internal', 'gate.aborted', 'esa.withdrawn', 'esa.stale', 'esa.citations', 'esa.internal',
   'fleet.unknown-tool', 'claude.unknown-callback', 'claude.outcome-recorded', 'claude.stop', 'claude.internal',
-  'gate.out-artifact', 'claude.write-in-flight', 'gate.revision-rung', 'gate.revision-notes', 'gate.send-back-target',
+  'gate.out-artifact', 'claude.write-in-flight', 'gate.revision-rung', 'gate.revision-notes', 'gate.dismiss-defects', 'gate.send-back-target',
 ] as const);
 export type RuleId = (typeof RULES)[number];
 export type Verdict =

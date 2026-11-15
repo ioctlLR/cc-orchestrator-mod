@@ -85,6 +85,22 @@ describe('the inbox pages', () => {
     ws.close();
   });
 
+  it('G81: an escalation at the user rung offers the dismissal of the kept QA defects', async () => {
+    const { ws } = await fleetd((call) => {
+      if (call === 'issue_open') {
+        return { ok: true, data: { issue: { id: 6, kind: 'escalation', title: 'Escalation: spec', state: 'open', root: 40 }, events: [],
+          pending: [{ kind: 'check', task: 44, node: '@escalation' }] } };
+      }
+      if (call === 'result') return { ok: true, data: { task: { id: 44 }, data: { artifact: { name: 'report', text: JSON.stringify('Escalation from decompose') } } } };
+      if (call === 'issue_link') return { ok: true, data: { nonce: 'N0nce-abc' } };
+      return { ok: false, error: { code: 'bad_request', message: call } };
+    });
+    const page = await (await get('/app/item/6')).text();
+    expect(page).toContain('Dismiss the kept QA defects');
+    expect(page).toContain('&#34;dismiss_defects&#34;:true');
+    ws.close();
+  });
+
   it("an item opens with issue_open, shows its buttons and chat link, and a check's report", async () => {
     const { ws, frames } = await fleetd((call) => {
       if (call === 'issue_open') {
@@ -108,6 +124,7 @@ describe('the inbox pages', () => {
     expect(page).not.toContain('&#34;artifact&#34;');
     expect(page).toContain('Approve once');
     expect(page).toContain('Send answer');
+    expect(page).not.toContain('Dismiss the kept QA defects');   // G81: a template check (approve) has no dismissal
     expect(page).toContain(chatUrl(5, 'N0nce-abc').replace(/&/g, '&#38;').replace(/"/g, '&#34;'));
     expect((await get('/app/item/abc')).status).toBe(404);
     ws.close();
@@ -146,6 +163,13 @@ describe('helpers', () => {
     expect(parseAct({ call: 'approve', ask: 1, check: 2 })).toBeNull();
     expect(parseAct({ call: 'deny', check: 2, notes: 'redo' })).toEqual({ call: 'deny', body: { check: 2, notes: 'redo' } });
     expect(parseAct({ call: 'deny' })).toBeNull();
+    // G81 (owner, 2026-11-15): a dismissal of a QA round's kept defects needs a check and its reason.
+    expect(parseAct({ call: 'deny', check: 2, notes: 'already fixed', dismiss_defects: true }))
+      .toEqual({ call: 'deny', body: { check: 2, notes: 'already fixed', dismiss_defects: true } });
+    expect(parseAct({ call: 'deny', check: 2, dismiss_defects: true })).toBeNull();
+    expect(parseAct({ call: 'deny', check: 2, notes: '  ', dismiss_defects: true })).toBeNull();
+    expect(parseAct({ call: 'deny', ask: 1, notes: 'x', dismiss_defects: true })).toBeNull();
+    expect(parseAct({ call: 'deny', check: 2, notes: 'x', dismiss_defects: 'yes' })).toBeNull();
     expect(parseAct({ call: 'answer', question: 3, text: 'postgres' })).toEqual({ call: 'answer', body: { question: 3, text: 'postgres' } });
     expect(parseAct({ call: 'answer', question: 3, text: '  ' })).toBeNull();
     expect(parseAct({ call: 'approve', ask: -1 })).toBeNull();

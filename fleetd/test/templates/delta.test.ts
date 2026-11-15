@@ -603,6 +603,23 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
     assert.equal(one(h.store, spec, 'merge-approval').state, 'needs-approval');
   });
 
+  it('G81: hasDefects reads the latest holder: an older non-empty list and a newer [] do not re-enter', async () => {
+    const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
+    await drain(h, { approve: [{ user: 'accept' }], ci: [ci], qa: [{ hold: true }] }, { defaults: true, only: (t) => t.node !== '@escalation' });
+    const qaRoot = h.store.tasks.children(spec).find((k) => h.store.pipelines.get(k)?.template === 'qa-like') as TaskId;
+    const held = latest(h.store, qaRoot, 'qa');
+    const older = h.store.tasks.insert({ template: 'qa-like', node: 'qa', fn: 'produce', root: qaRoot, seq: held.seq - 1, state: 'done',
+      out_artifacts: ['defects[]'], performer: { kind: 'agent', type: 'reviewer' }, agent_type: 'reviewer', max_attempts: 2,
+      budget_active_ms: 1, created_by: 'test' } as never);
+    h.ports.setArtifact(older, 'defects[]', [{ description: 'old', citations: [group('old')] }]);
+    h.ports.setArtifact(held.id, 'defects[]', []);
+    await h.engine.handle(handoff(held.id, 'done'));
+    h.engine.promote();
+    await drain(h, {}, { defaults: true, only: (t) => t.node !== '@escalation' });
+    assert.equal(h.store.pipelines.get(spec)?.rounds.qa, 0, 'no re-entry');
+    assert.equal(one(h.store, spec, 'merge-approval').state, 'needs-approval');
+  });
+
   it('G81: a clean triage\'s defects.json [] releases plainly: no re-entry, no revision round', async () => {
     const spec = await runSpec([defects()]);
     assert.equal(h.store.pipelines.get(spec)?.rounds.qa, 0);
@@ -672,6 +689,72 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
     assert.equal(instances(h.store, spec, 'spawn-cards').length, 1);
   });
 
+  /** G81: a spec whose QA round 1 kept a defect; the re-entry decompose hands off blocked; its escalation's judge rung runs. */
+  async function qaRoundEscalated(): Promise<{ spec: TaskId; dec: TaskRow; qaRoots: TaskId[]; judgeRung: TaskRow }> {
+    const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
+    await drain(h, { approve: [{ user: 'accept' }], ci: [ci], qa: [defects('d1')], decompose: [{ outcome: 'done' }, { hold: true }] },
+      { defaults: true, only: (t) => t.node !== '@escalation' });
+    const qaRoots = h.store.tasks.children(spec).filter((k) => h.store.pipelines.get(k)?.template === 'qa-like');
+    const dec = latest(h.store, spec, 'decompose');
+    await h.engine.handle(handoff(dec.id, 'blocked', { summary: 'the defect is already fixed by card 1' }));
+    const judgeRung = latest(h.store, spec, '@escalation');
+    await run(h, judgeRung.id);
+    return { spec, dec, qaRoots, judgeRung };
+  }
+
+  /** The spec released to merge approval by a dismissal: the round spent, `qa` cleared, the dismissal recorded. */
+  function assertDismissed(spec: TaskId, dec: TaskRow, qaRoots: TaskId[], by: string, rung: string, reason: string): void {
+    const notes = row(h.store, spec).notes as { revision?: unknown; qa_dismissals?: unknown[] };
+    assert.deepEqual(notes.revision, { phase: 'spent', carry_snapshot: false });
+    assert.equal(notes.qa_dismissals?.length, 1);
+    assert.deepEqual({ ...(notes.qa_dismissals?.[0] as object), escalation: undefined }, { qa: qaRoots, by, rung, reason, escalation: undefined });
+    assert.equal(state(h.store, dec.id), 'cancelled', 'the escalated decompose is superseded');
+    h.engine.promote();
+    const open = nodesOf(h.store, spec).filter((t) => !['done', 'cancelled', 'failed'].includes(t.state));
+    assert.deepEqual(open.map((t) => [t.node, t.state]), [['merge-approval', 'needs-approval']], 'only the merge approval is open');
+    assert.ok(h.store.escalations.open().every((e) => h.store.tasks.get(e.task)?.root !== spec), 'no open escalation is left');
+    assert.equal(cardsOf(spec).length, 1, 'no card added');
+  }
+
+  it('G81 (owner, 2026-11-15): Fable dismisses the kept defects; the spec goes to merge approval', async () => {
+    const { spec, dec, qaRoots, judgeRung } = await qaRoundEscalated();
+    // The judge rung may not dismiss (the gate denies it in-turn; the engine refuses it too): it escalates.
+    await assert.rejects(h.engine.handle(verdict(judgeRung.id, 'dismiss-defects', { notes: 'fixed' })), /only Fable or the person/);
+    await h.engine.handle(verdict(judgeRung.id, 'escalate', { notes: 'the defect looks fixed; Fable to decide' }));
+    const fableRung = latest(h.store, spec, '@escalation');
+    assert.notEqual(fableRung.id, judgeRung.id);
+    await run(h, fableRung.id);
+    await assert.rejects(h.engine.handle(verdict(fableRung.id, 'dismiss-defects', { notes: '' })), /needs its reason/);
+    await h.engine.handle(verdict(fableRung.id, 'dismiss-defects', { notes: 'card 1 already fixed it' }));
+    assertDismissed(spec, dec, qaRoots, 'fable', 'fable', 'card 1 already fixed it');
+  });
+
+  it('G81: the person dismisses the kept defects at the user rung', async () => {
+    const { spec, dec, qaRoots, judgeRung } = await qaRoundEscalated();
+    await h.engine.handle(verdict(judgeRung.id, 'escalate', { notes: 'a call for the person', user_only: true }));
+    const userRung = latest(h.store, spec, '@escalation');
+    h.engine.promote();
+    assert.equal(state(h.store, userRung.id), 'needs-approval');
+    await h.engine.handle({ kind: 'user-check', task: userRung.id, decision: 'dismiss-defects', notes: 'not a real defect', by: 'owner' } as never);
+    assertDismissed(spec, dec, qaRoots, 'owner', 'user', 'not a real defect');
+    // A template user check (the merge approval) is never a dismissal.
+    await assert.rejects(h.engine.handle({ kind: 'user-check', task: one(h.store, spec, 'merge-approval').id, decision: 'dismiss-defects',
+      notes: 'x', by: 'owner' } as never), /only an escalation rung/);
+    assert.equal(one(h.store, spec, 'merge-approval').state, 'needs-approval');
+  });
+
+  it('G81: a dismissal outside a QA round is refused, nothing changing', async () => {
+    const { cards: [c1] } = await specWithCards(h, ['card-1']);
+    await drain(h, { implement: [{ outcome: 'blocked' }] }, { defaults: true, only: (t) => t.root === c1 && t.node !== '@escalation' });
+    const esc = one(h.store, c1 as TaskId, '@escalation');
+    await run(h, esc.id);
+    await h.engine.handle(verdict(esc.id, 'escalate', { notes: 'up' }));
+    const fable = latest(h.store, c1 as TaskId, '@escalation');
+    await run(h, fable.id);
+    await assert.rejects(h.engine.handle(verdict(fable.id, 'dismiss-defects', { notes: 'x' })), /not in an open QA defect round/);
+    assert.equal(state(h.store, fable.id), 'running', 'nothing changed');
+  });
+
   it('G81: a QA round\'s delta that adds no card is refused (escalated), the round left open', async () => {
     const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
     await drain(h, { approve: [{ user: 'accept' }], ci: [ci], qa: [defects('d1')], decompose: [{ outcome: 'done' }, { hold: true }] },
@@ -729,6 +812,27 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
     assert.equal(latest(h.store, spec, 'join-cards').state, 'done');
     assert.equal(instances(h.store, spec, 'land').length, lands + 1);
     assert.equal(latest(h.store, spec, 'land').state, 'ready');
+  });
+
+  it('owner, 2026-11-15: a retry at the QA limit grants one more QA round; the next exhaustion escalates again', async () => {
+    const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
+    const script = { approve: [{ user: 'accept' as const }], ci: [ci, ci, ci, ci], qa: [defects('d1'), defects('d2'), defects('d3'), defects('d4')],
+      decompose: [{ outcome: 'done' } as Answer, fix('fix-1'), fix('fix-2'), fix('fix-3')] };
+    await drain(h, script, { defaults: true, only: (t) => t.node !== '@escalation' });
+    const joinQa = latest(h.store, spec, 'join-qa');
+    assert.equal(joinQa.state, 'escalated');
+    const [esc] = h.store.escalations.open(joinQa.id);
+    const judgeRung = latest(h.store, spec, '@escalation');
+    await run(h, judgeRung.id);
+    await h.engine.handle(verdict(judgeRung.id, 'accept', { notes: 'one more QA round' }));
+    assert.equal(h.store.pipelines.get(spec)?.round_limits.qa, 3);
+    assert.deepEqual((row(h.store, spec).notes as { round_grants?: unknown }).round_grants, [{ round: 'qa', by: 'judge', escalation: esc!.id }]);
+    await drain(h, script, { defaults: true, only: (t) => t.node !== '@escalation' });
+    assert.equal(h.store.pipelines.get(spec)?.rounds.qa, 3, 'the third QA round ran');
+    assert.equal(instances(h.store, spec, 'decompose').length, 4);
+    const again = latest(h.store, spec, 'join-qa');
+    assert.equal(again.state, 'escalated', 'the fourth QA with defects escalates again');
+    assert.equal((h.store.escalations.open(again.id)[0]?.trigger as { limit?: number }).limit, 3);
   });
 
   it('the third QA round with limit 2 escalates instead of re-entering', async () => {

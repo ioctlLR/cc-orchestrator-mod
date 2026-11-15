@@ -638,6 +638,8 @@ describe('rule ids (10a; DESIGN §6 Prose and guards)', () => {
     'gate.out-artifact', 'claude.write-in-flight',
     // 3k: a spec-revision verdict only on an escalation rung, with { kind, text } notes.
     'gate.revision-rung', 'gate.revision-notes',
+    // G81 (owner, 2026-11-15): dismiss-defects only on a Fable or user escalation rung in an open QA round, with a reason.
+    'gate.dismiss-defects',
     // 2026-11-08: a send-back verdict names a node it can go to.
     'gate.send-back-target',
   ];

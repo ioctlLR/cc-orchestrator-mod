@@ -190,7 +190,7 @@ export function failFirst<K extends 'commitGate' | 'snapshotAndReset'>(h: H, met
 export const handoff = (task: TaskId, outcome: 'done' | 'blocked' | 'gave-up', over: Partial<Extract<EngineEvent, { kind: 'handoff' }>> = {}): EngineEvent =>
   ({ kind: 'handoff', task, outcome, summary: `${outcome} summary`, citations: [], ...over });
 
-export const verdict = (task: TaskId, decision: 'accept' | 'send-back' | 'spec-revision' | 'escalate',
+export const verdict = (task: TaskId, decision: 'accept' | 'send-back' | 'spec-revision' | 'escalate' | 'dismiss-defects',
   over: Record<string, unknown> = {}): EngineEvent =>
   ({ kind: 'verdict', task, decision, notes: '', citations: [], ...over }) as EngineEvent;
 

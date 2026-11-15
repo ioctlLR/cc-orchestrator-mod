@@ -32,7 +32,7 @@ function outputLine(out: string, handoff: string, delta?: string, qa?: boolean):
 /** A result tool's name as the type's backend exposes it: the mod's MCP tools for a Claude type, ESA's own for local. */
 const toolName = (type: AgentType, name: string): string => (type.model !== undefined ? `mcp__fleet__${name}` : name);
 
-export function roleLines(i: { task: TaskRow; node?: NodeDef; type: AgentType; rung?: Rung; delta?: string; qa?: boolean; sendBackTo?: string }): string[] {
+export function roleLines(i: { task: TaskRow; node?: NodeDef; type: AgentType; rung?: Rung; delta?: string; qa?: boolean; qaRound?: boolean; sendBackTo?: string }): string[] {
   const { task, node, type, rung } = i;
   const t = (name: string): string => toolName(type, name);
   // D-P19(2): a check ends with fleet_verdict when its performer is offered it (a judge's check), else with a handoff's
@@ -46,7 +46,11 @@ export function roleLines(i: { task: TaskRow; node?: NodeDef; type: AgentType; r
     }
     return [`Role: you are the ${rung} rung of the escalation ladder ${who}, deciding an escalation.`,
       `End with ${t('fleet_verdict')}: accept, send-back ${i.sendBackTo !== undefined ? `(target ${i.sendBackTo})` : '(with the target node)'} or escalate to the next rung.`,
-      ...(rung === 'judge' ? ['With escalate, set user_only to skip Fable and go straight to the person.'] : [])];
+      ...(rung === 'judge' ? ['With escalate, set user_only to skip Fable and go straight to the person.'] : []),
+      // G81 (owner, 2026-11-15): an escalation from an open QA defect round may end it without new cards.
+      ...(i.qaRound === true ? [rung === 'fable'
+        ? 'This escalation comes from a QA defect round: you may also end with dismiss-defects, notes the reason, when the kept defects need no card (a false positive, already fixed, or out of scope); the spec then goes to merge approval and your reason goes in the merge report.'
+        : 'This escalation comes from a QA defect round: only Fable or the person may dismiss its kept defects; to have them dismissed, escalate with notes saying why.'] : [])];
   }
   if (node?.function === 'check') {
     const targets = node.send_back ?? [];

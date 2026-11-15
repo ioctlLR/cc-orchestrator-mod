@@ -80,6 +80,17 @@ export class PipelineRepo {
     });
   }
 
+  /** One more round of that kind allowed (owner, 2026-11-15: a rung's retry of a rounds-exhausted escalation). */
+  grantRound(root: TaskId, name: RoundName): number {
+    return this.store.tx(() => {
+      const p = this.get(root);
+      if (!p) throw new Error(`grantRound: unknown pipeline ${root}`);
+      const limits = { ...p.round_limits, [name]: p.round_limits[name] + 1 };
+      this.store.db.prepare('UPDATE pipelines SET round_limits = ? WHERE root = ?').run(toJson(limits), root);
+      return limits[name];
+    });
+  }
+
   /** Every round counter back to 0 (§4 Revisions: a revised card's rounds are reset). */
   resetRounds(root: TaskId): void {
     const r = this.store.db.prepare('UPDATE pipelines SET rounds = ? WHERE root = ?').run(toJson({ test: 0, review: 0, qa: 0 }), root);

@@ -41,6 +41,9 @@ export interface CheckReportDeps {
 
 const rec = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null && !Array.isArray(v) ? v as Record<string, unknown> : {});
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+/** Owner, 2026-11-15: the extra rounds rungs granted on a pipeline (ladder.ts grantRound's `round_grants`). */
+const grants = (notes: unknown): string[] =>
+  arr(rec(notes).round_grants).map(rec).map((g) => `${str(g.round)} (granted by ${str(g.by) || '?'}, escalation ${String(g.escalation ?? '?')})`);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 
 export class CheckReports {
@@ -73,6 +76,8 @@ export class CheckReports {
 
     const clar = arr(rec(root?.notes).clarifications).map(rec);
     if (clar.length > 0) out.push('', '== Clarifications ==', ...clar.map((c) => `- ${str(c.text)}`));
+    const granted = grants(root?.notes);
+    if (granted.length > 0) out.push('', '== Extra rounds granted on the spec pipeline ==', ...granted.map((g) => `- ${g}`));
     const children = d.store.tasks.byRoot(check.root).filter((t) => t.fn === 'spawn')
       .flatMap((s) => d.store.pipelines.byParentTask(s.id));
     const cards = children.filter((p) => p.template !== 'qa');
@@ -82,7 +87,8 @@ export class CheckReports {
     const own = this.#verdicts(check.root);
     if (own.length > 0) out.push('', '== Judge verdicts on the spec pipeline ==', ...own);
     out.push('', `== QA (${qa.length} run${qa.length === 1 ? '' : 's'}) ==`);
-    qa.forEach((p, i) => out.push('', ...this.#qa(p.root, i + 1)));
+    const dismissed = arr(rec(root?.notes).qa_dismissals).map(rec);
+    qa.forEach((p, i) => out.push('', ...this.#qa(p.root, i + 1, dismissed.filter((x) => arr(x.qa).includes(p.root)))));
     out.push('', ...await this.#changes(check.root, project, target));
     return out.join('\n');
   }
@@ -104,6 +110,12 @@ export class CheckReports {
     if (trig.length > 0) out.push('', 'What fleetd recorded:', ...trig);
     const summary = str(rec(task?.handoff).summary);
     if (summary) out.push('', 'Its last handoff:', summary);
+    // G81 (owner, 2026-11-15): from an open QA defect round, the kept defects the person may dismiss.
+    const revision = rec(rec(task === undefined ? undefined : d.store.tasks.get(task.root)?.notes).revision);
+    if (Array.isArray(revision.qa) && (revision.phase === 'cards' || revision.phase === 'delta')) {
+      out.push('', 'This escalation comes from a QA defect round. You may accept it, or dismiss the kept defects (with your reason) to send the spec to merge approval without new cards.');
+      revision.qa.forEach((q, i) => out.push('', ...this.#qa(q as TaskId, i + 1)));
+    }
     return out.join('\n');
   }
 
@@ -143,6 +155,7 @@ export class CheckReports {
     const state = integrated ? 'integrated' : p?.state === 'cancelled' ? 'cancelled' : `not integrated (${p?.state ?? '?'})`;
     const rounds = Object.entries(rec(p?.rounds)).filter(([, v]) => typeof v === 'number' && v > 0).map(([k, v]) => `${k} ${String(v)}`);
     return [`${n}. ${title || `card pipeline ${root}`}: ${state}${rounds.length ? `; rounds: ${rounds.join(', ')}` : ''}`,
+      ...grants(r?.notes).map((g) => `   Extra round: ${g}`),
       ...this.#verdicts(root).map((l) => `   ${l}`)];
   }
 
@@ -164,8 +177,8 @@ export class CheckReports {
     return out;
   }
 
-  /** A QA run: the CI check, the triage summary and the defects it kept. */
-  #qa(root: TaskId, n: number): string[] {
+  /** A QA run: the CI check, the triage summary, the defects it kept, and who dismissed them and why (G81). */
+  #qa(root: TaskId, n: number, dismissed: Record<string, unknown>[] = []): string[] {
     const tasks = this.#d.store.tasks.byRoot(root);
     const ci = tasks.filter((t) => t.node === 'ci').at(-1);
     const triage = tasks.filter((t) => t.node === 'triage' && t.state === 'done').at(-1);
@@ -175,7 +188,8 @@ export class CheckReports {
     return [`${n}. QA pipeline ${root}`,
       `   CI: ${ci === undefined ? 'none' : `${ci.state}${ci.state_reason ? ` (${ci.state_reason})` : ''}`}`,
       `   Triage: ${triage === undefined ? 'not run' : str(h.summary) || '(no summary)'}`,
-      ...(kept.length ? ['   Kept defects:', ...kept.map((k) => `   - ${k}`)] : [])];
+      ...(kept.length ? ['   Kept defects:', ...kept.map((k) => `   - ${k}`)] : []),
+      ...dismissed.map((x) => `   Kept defects dismissed by ${str(x.by) || '?'}: ${str(x.reason) || '(no reason)'}`)];
   }
 
   /** The diff stat of the spec branch against the target, and the dependency-relevant files it changes. */

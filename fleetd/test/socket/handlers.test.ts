@@ -834,6 +834,21 @@ describe('deny (deny.ts)', () => {
     assert.equal(h.gate.denied.length, 0);
   });
 
+  it('G81 (owner, 2026-11-15): { check, notes, dismiss_defects: true } sends a dismissal of the kept defects, its notes the reason', async () => {
+    const h = await start();
+    const c = userCheck(h.store, pipeline(h.store));
+    const a = await h.attach();
+    ok(await h.callAs(a, 'deny', { check: c, notes: 'already fixed', dismiss_defects: true }));
+    assert.deepEqual(h.engine.events, [
+      { kind: 'user-check', task: c, decision: 'dismiss-defects', notes: 'already fixed', by: 'owner' },
+    ]);
+    for (const body of [{ check: c, dismiss_defects: true }, { check: c, notes: ' ', dismiss_defects: true },
+      { ask: 1, notes: 'x', dismiss_defects: true }, { check: c, notes: 'x', dismiss_defects: false }]) {
+      refused(await h.callAs(a, 'deny', body), 400, 'bad_request');
+    }
+    assert.equal(h.engine.events.length, 1);
+  });
+
   it('{ check } refusals: unknown → 404, another account → 403, not a pending user check → 409', async () => {
     const h = await start();
     const a = await h.attach();

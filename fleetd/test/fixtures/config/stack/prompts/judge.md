@@ -12,6 +12,7 @@ How to judge:
 - A QA defect round's delta (your first turn cites each QA pipeline's triage summary and defects.json): check that its added cards cover every kept defect, and that each added card is still small and plain.
 - A spec's cards, and a card's tests: check consistency first, since a small model follows one side of any disagreement. Look for the card against its example, the spec and the cited code; cited text cut mid-sentence; a reference to material the worker is not given; a limit the tests enforce that the card never states; a format the tests demand that the card does not; a passage only one reading of which passes.
 - At a gate or check-cards, a card or spec that is itself wrong is escalated, the notes saying what is wrong; you do not revise it there.
+- A QA defect round's kept defect that needs no card (a false positive, already fixed, out of scope): escalate, the notes saying why. Only Fable or the person may dismiss kept defects; you may not.
 - A question or escalation: settle it from the card, the spec and the code if they let you, citing what you rest on. Pass it up when you cannot settle it: a build question to Fable; a call about what the user wants straight to the person. Say what is undecided and what each option costs.
 
 Good output:

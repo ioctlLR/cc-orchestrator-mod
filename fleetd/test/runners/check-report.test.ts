@@ -57,8 +57,18 @@ describe('check-report', { skip: SKIP, timeout: 60_000 }, () => {
     new DiskArtifacts({ store: fx.store, paths: fx.p }).writeArtifact(fx.store.tasks.get(triage.id)!, 'defects[]',
       [{ description: 'Empty input crashes the parser', citations: [{ header: 'the crash', citations: [{ path: 'src/a.txt' }] }] }]);
 
+    // G81 and the round grants (owner, 2026-11-15): a dismissal of a QA run's kept defects, and extra rounds granted.
+    fx.store.tasks.update(sp.root, { notes: { clarifications: [{ text: 'dates are UTC', task: 1 }],
+      qa_dismissals: [{ qa: [qa], by: 'fable', rung: 'fable', reason: 'card 1 already fixed it', escalation: 7 }],
+      round_grants: [{ round: 'qa', by: 'judge', escalation: 6 }] } });
+    fx.store.tasks.update(card, { notes: { round_grants: [{ round: 'test', by: 'fable', escalation: 5 }] } });
+
     const artifacts = new DiskArtifacts({ store: fx.store, paths: fx.p });
     const text = await new CheckReports({ paths: fx.p, store: fx.store, config: () => fx.cfg, artifacts }).build(fx.store.tasks.get(sp.approval.id)!);
+    for (const want of ['Kept defects dismissed by fable: card 1 already fixed it', '== Extra rounds granted on the spec pipeline ==',
+      '- qa (granted by judge, escalation 6)', 'Extra round: test (granted by fable, escalation 5)']) {
+      assert.ok(text.includes(want), `missing ${JSON.stringify(want)} in:\n${text}`);
+    }
     for (const want of ['Merge approval for spec pipeline', 'into main', 'Spec for dates.', 'Scope: the widget shows dates.',
       '- src/a.txt: the widget', '- dates are UTC', 'Cards (1)', 'integrated', 'judge-card: send-back: missing test',
       'judge-card: accept: good', 'CI: done', 'Triage: One flaky test, re-run passed.', '- Empty input crashes the parser', 'conf.txt',
@@ -98,6 +108,21 @@ describe('check-report', { skip: SKIP, timeout: 60_000 }, () => {
     const r = new CheckReports({ paths: fx.p, store: fx.store, config: () => fx.cfg, artifacts: new DiskArtifacts({ store: fx.store, paths: fx.p }) });
     const e = await r.build(fx.store.tasks.get(rungE.id)!);
     for (const want of ['Escalation from land', 'Why: land failed: CI red', '- kind: script-failed']) assert.ok(e.includes(want), `missing ${want} in:\n${e}`);
+    assert.ok(!e.includes('QA defect round'), 'outside a QA round, no dismissal is offered');
     assert.match(await r.build(fx.store.tasks.get(rungQ.id)!), /^Question from land .*\n\nWhich date format\?$/);
+
+    // G81 (owner, 2026-11-15): from an open QA defect round, the report lists the kept defects the person may dismiss.
+    const qaSpawn = node(fx, sp.root, 'spawn-qa', 'spawn', null as never, 'done');
+    const qa = child(fx, qaSpawn.id, 'qa');
+    const triage = node(fx, qa, 'triage', 'produce', { kind: 'agent', type: 'triage' } as never, 'done');
+    fx.store.db.prepare("UPDATE tasks SET out_artifacts = '[\"defects[]\"]' WHERE id = ?").run(triage.id);
+    fx.store.tasks.update(triage.id, { handoff: { summary: 'One crash kept.', citations: [] } });
+    new DiskArtifacts({ store: fx.store, paths: fx.p }).writeArtifact(fx.store.tasks.get(triage.id)!, 'defects[]',
+      [{ description: 'Empty input crashes the parser', citations: [{ header: 'the crash', citations: [{ path: 'src/a.txt' }] }] }]);
+    fx.store.tasks.update(sp.root, { notes: { revision: { phase: 'cards', carry_snapshot: false, qa: [qa] } } });
+    const inRound = await r.build(fx.store.tasks.get(rungE.id)!);
+    for (const want of ['This escalation comes from a QA defect round', 'dismiss the kept defects', 'Triage: One crash kept.', '- Empty input crashes the parser']) {
+      assert.ok(inRound.includes(want), `missing ${want} in:\n${inRound}`);
+    }
   });
 });

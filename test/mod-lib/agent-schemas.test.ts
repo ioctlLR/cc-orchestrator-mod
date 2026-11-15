@@ -28,7 +28,7 @@
 //     type and fleetd's gate holds a review task to it). G462: fleet_escalate has an optional
 //     `to: enum fable|user` (DESIGN §10, EngineEvent escalate), added to RESULT_TOOLS with 4j.
 //  S4 the rest, from DESIGN §10 and fleetd's EngineEvent (templates/engine.ts):
-//     fleet_verdict { decision: enum accept|send-back|spec-revision|escalate, target?: string,
+//     fleet_verdict { decision: enum accept|send-back|spec-revision|escalate|dismiss-defects, target?: string,
 //       notes, revised?: groups, carry_snapshot?: boolean, rollback_to?: string, user_only?: boolean,
 //       citations: groups }, required [decision, notes, citations]; `notes`' type is not pinned
 //       (VerdictNotes is a string or a reviser's { kind, text }).
@@ -167,7 +167,7 @@ describe('S4 fleet_verdict, fleet_ask, fleet_answer', () => {
     assert.deepEqual(sorted(Object.keys(s.properties)), sorted(['decision', 'target', 'notes', 'revised', 'carry_snapshot', 'rollback_to', 'user_only', 'citations']))
     assert.deepEqual(sorted(s.required), sorted(['decision', 'notes', 'citations']))
     assert.equal(s.properties.decision!.type, 'string')
-    assert.deepEqual(sorted(s.properties.decision!.enum as string[]), sorted(['accept', 'send-back', 'spec-revision', 'escalate']))
+    assert.deepEqual(sorted(s.properties.decision!.enum as string[]), sorted(['accept', 'send-back', 'spec-revision', 'escalate', 'dismiss-defects']))
     assert.equal(s.properties.target!.type, 'string')
     assert.equal(s.properties.rollback_to!.type, 'string')
     assert.equal(s.properties.carry_snapshot!.type, 'boolean')

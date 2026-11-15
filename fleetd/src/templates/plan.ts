@@ -77,6 +77,8 @@ export type Op =
   | { op: 'supersede'; root: TaskId; except: TaskId[] }
   | { op: 'bump-round'; root: TaskId; round: RoundName }
   | { op: 'reset-rounds'; root: TaskId }
+  /** Owner, 2026-11-15: round_limits[round] + 1, for a rung's retry of a rounds-exhausted escalation. */
+  | { op: 'grant-round'; root: TaskId; round: RoundName }
   | { op: 'set-reapproval'; root: TaskId; on: boolean }
   /** §4 Commits: the pipeline's last gate commit. */
   | { op: 'set-last-gate'; root: TaskId; commit: string }

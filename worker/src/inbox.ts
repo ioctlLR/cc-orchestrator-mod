@@ -75,6 +75,7 @@ document.addEventListener('click', (e) => {
   const ta = b.closest('.box').querySelector('textarea');
   if (body.call === 'answer') { if (!ta.value.trim()) return; body.text = ta.value; }
   if (body.call === 'deny' && ta && ta.value.trim()) body.notes = ta.value;
+  if (body.dismiss_defects && !body.notes) { const o = b.closest('.box').querySelector('.out'); o.textContent = 'Write the reason first: it goes in the merge report.'; o.className = 'out err'; return; }
   if (body.call === 'cancel' && !confirm('Cancel pipeline ' + body.task + '? This cannot be undone.')) return;
   act(b, body);
 });
@@ -96,7 +97,7 @@ ${button('Approve once', { call: 'approve', ask: p.id, scope: 'once' })}${button
   if (p.kind === 'check') {
     return `<div class="box"><b>Waiting on your check</b>: ${s(p.node)} (task ${Number(p.task)}). Read the report below first.
 <textarea rows="2" aria-label="Notes for a send-back (optional)" placeholder="Notes if you send it back (optional)"></textarea>
-${button('Accept', { call: 'approve', check: p.task })}${button('Send back', { call: 'deny', check: p.task })}${out}</div>`;
+${button('Accept', { call: 'approve', check: p.task })}${button('Send back', { call: 'deny', check: p.task })}${p.node === '@escalation' ? button('Dismiss the kept QA defects', { call: 'deny', check: p.task, dismiss_defects: true }) : ''}${out}</div>`;
   }
   return '';
 }
@@ -171,6 +172,10 @@ export function parseAct(b: unknown): { call: 'approve' | 'deny' | 'answer' | 'i
   }
   if (b.call === 'deny') {
     if ((ask === undefined) === (check === undefined)) return null;
+    // G81: a dismissal of a QA round's kept defects at the user rung; fleetd checks it is one (deny.ts, delta.ts).
+    if (b.dismiss_defects !== undefined) {
+      return b.dismiss_defects === true && check !== undefined && notes?.trim() ? { call: 'deny', body: { check, notes, dismiss_defects: true } } : null;
+    }
     return { call: 'deny', body: { ...(ask !== undefined ? { ask } : { check }), ...(notes ? { notes } : {}) } };
   }
   if (b.call === 'cancel' && id(b.task) !== undefined) return { call: 'cancel', body: { task: b.task } };

@@ -9,7 +9,7 @@
 // the 'escalate', 'ladder-open', 'ask' and 'climb' ops.
 
 import type { FleetConfig } from '../config/types.ts';
-import { TERMINAL, type AccountName, type Rung, type TaskId } from '../domain.ts';
+import { TERMINAL, type AccountName, type RoundName, type Rung, type TaskId } from '../domain.ts';
 import type { TaskRow } from '../store/tasks.ts';
 import type { EngineEvent } from './engine.ts';
 import type { NodeCtx } from './plain.ts';
@@ -182,11 +182,28 @@ function resolveAccept(v: View, node: TaskRow, rec: LadderRecord, rung: Rung, ro
   if (effect?.kind === 'effect' && effect.op !== undefined) return [...head, effect.op];
   if (e.state !== 'escalated') throw new Error(`accept on rung ${node.id}: task ${e.id} is ${e.state}, not escalated`);
   const retry: Op[] = [
+    ...grantRound(v, e, effect, rung, rec),
     ...(notes !== '' ? [{ op: 'patch-notes', task: e.id, patch: { guidance: { by: rung, notes } } } as Op] : []),
     ...requeue(e, `retry: ${rung} accepted`),
   ];
   return [...head, ...withRollback(v, e, rollback, retry)];
 }
+
+/**
+ * Owner, 2026-11-15: a retry of a rounds-exhausted escalation grants exactly one more round of that kind to the escalated
+ * task's pipeline, so the retried check or join proceeds as a normal round instead of hitting the same limit and climbing
+ * the ladder again. Recorded on the pipeline root's notes (`round_grants`, for the merge report); D-P17's per-node
+ * escalation cap bounds repeated grants.
+ */
+function grantRound(v: View, e: TaskRow, trigger: { kind?: string; round?: unknown } | null, rung: Rung, rec: LadderRecord): Op[] {
+  if (trigger?.kind !== 'rounds' || !ROUNDS.includes(trigger.round as RoundName)) return [];
+  const round = trigger.round as RoundName;
+  const prior = (v.task(e.root).notes as { round_grants?: unknown } | null)?.round_grants;
+  return [{ op: 'grant-round', root: e.root, round },
+    { op: 'patch-notes', task: e.root, patch: { round_grants: [...(Array.isArray(prior) ? prior : []), { round, by: rung, escalation: rec.id }] } }];
+}
+
+const ROUNDS: readonly RoundName[] = ['test', 'review', 'qa'];
 
 /** Send-back from a rung: the target node (of the escalated task's template) supersedes the task. */
 function resolveSendBack(v: View, node: TaskRow, rec: LadderRecord, rung: Rung, target: string | undefined, rollback: string | undefined,

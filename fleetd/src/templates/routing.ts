@@ -117,6 +117,8 @@ function planVerdict(v: View, c: TemplateNodeCtx, ev: Extract<NodeEvent, { kind:
       return [head, escalate(c.task, { kind: 'verdict-escalate', notes }, ev.user_only === true ? 'user' : nextRung('judge'))];
     case 'spec-revision':
       throw new Error(`spec-revision at template check ${c.node.id}: revisions are routed from a ladder rung in step 1 (G35)`);
+    case 'dismiss-defects':
+      throw new Error(`dismiss-defects at template check ${c.node.id}: only an escalation rung dismisses a QA round's kept defects (G81)`);
   }
 }
 
@@ -349,10 +351,14 @@ export function planJoinRelease(v: View, c: TemplateNodeCtx, spawn: TaskRow): Pl
     { op: 'append', after: c.task.id, node: reentryNode(c).id }];
 }
 
-/** QA found defects: a done task of the QA pipeline whose `defects[]` list (triage's defects.json, G81) is non-empty. */
+/**
+ * QA found defects: the latest done task of the QA pipeline holding a `defects[]` list (triage's defects.json, G81)
+ * holds a non-empty one; the holder first-turn.ts qaDefects delivers (an older triage's list is superseded).
+ */
 function hasDefects(v: View, root: TaskId): boolean {
-  return v.nodes(root).some((t) => t.state === 'done' && t.out_artifacts.includes(DEFECTS)
-    && (() => { const d = v.artifact(t, DEFECTS); return Array.isArray(d) && d.length > 0; })());
+  const t = v.nodes(root).filter((x) => x.state === 'done' && x.out_artifacts.includes(DEFECTS)).at(-1);
+  const d = t === undefined ? undefined : v.artifact(t, DEFECTS);
+  return Array.isArray(d) && d.length > 0;
 }
 
 /** The node producing the list the template's first spawn is over (decompose in spec-like). */

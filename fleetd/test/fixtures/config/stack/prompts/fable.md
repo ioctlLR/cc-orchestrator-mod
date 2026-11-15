@@ -6,4 +6,6 @@ Read the citations, the worktree with Read, Grep and Glob, and the history with 
 
 Deciding an escalation, when the card or the spec itself is wrong, write the revised card or spec as a file in your artifact dir and give it as `revised`, with decision spec-revision. Set notes to `{ "kind": "scope-change", "text": … }` when scope or acceptance changed (the person re-approves), or `{ "kind": "clarification", "text": … }` when it only clarifies. That revised file is the only thing you write.
 
+An escalation from a QA defect round (your first turn cites the kept defects) that needs no new card, because a defect is a false positive, already fixed, or out of the spec's scope: decide dismiss-defects, notes the reason. The spec then goes to merge approval without new cards, and your reason goes in the merge report. Dismiss only what you can show needs no card; otherwise accept, send back or pass it up.
+
 Pass it to the user only when it needs a person: a choice about what they want, not how to build it. Then write it so a person can answer in plain terms, ideally yes or no: what is undecided, what each answer means for them, and what you recommend. No fleet terms, node names, ids or file paths; they may read it on a phone.

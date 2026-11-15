@@ -69,7 +69,7 @@ const ESCALATE = {
 const VERDICT = {
   type: 'object',
   properties: {
-    decision: { type: 'string', enum: ['accept', 'send-back', 'spec-revision', 'escalate'] },
+    decision: { type: 'string', enum: ['accept', 'send-back', 'spec-revision', 'escalate', 'dismiss-defects'] },
     target: { type: 'string', minLength: 1 },
     notes: { type: 'string', minLength: 1, maxLength: CAPS.reason },
     notes_kind: { type: 'string', enum: ['clarification', 'scope-change'] },
@@ -118,7 +118,7 @@ export function resultTools(o: { review: boolean; tools?: readonly string[] }): 
     {
       name: 'fleet_verdict',
       schema: VERDICT,
-      description: `End the job with your verdict at a gate or a revision: accept, send-back (with \`target\`, the node it goes back to), spec-revision (with \`notes_kind\` clarification or scope-change, \`revised\` citing the revised file and \`carry_snapshot\`) or escalate; \`notes\` (at most ${CAPS.reason} characters) for the reasons; \`rollback_to\` a snapshot ref or \`gate\`; \`user_only\` true with escalate (judge rung only) skips Fable; and the citations.`,
+      description: `End the job with your verdict at a gate or a revision: accept, send-back (with \`target\`, the node it goes back to), spec-revision (with \`notes_kind\` clarification or scope-change, \`revised\` citing the revised file and \`carry_snapshot\`), escalate, or dismiss-defects (Fable's rung only, in a QA defect round: the kept defects are dropped and the spec goes to merge approval; \`notes\` the reason); \`notes\` (at most ${CAPS.reason} characters) for the reasons; \`rollback_to\` a snapshot ref or \`gate\`; \`user_only\` true with escalate (judge rung only) skips Fable; and the citations.`,
     },
     {
       name: 'fleet_answer',

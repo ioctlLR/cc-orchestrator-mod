@@ -45,7 +45,7 @@ export interface ScriptedDeps {
 }
 
 const OUTCOMES: readonly Outcome[] = ['done', 'blocked', 'gave-up'];
-const DECISIONS: readonly Decision[] = ['accept', 'send-back', 'spec-revision', 'escalate'];
+const DECISIONS: readonly Decision[] = ['accept', 'send-back', 'spec-revision', 'escalate', 'dismiss-defects'];
 
 type VerdictNotes = string | { kind: 'scope-change' | 'clarification'; text: string };
 interface Cite { header: string; src: string }

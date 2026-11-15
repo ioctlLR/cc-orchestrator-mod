@@ -528,6 +528,53 @@ describe('check send-back (lazy, G4; §4 Routing, Cards and the fact sheet)', ()
   });
 });
 
+describe('a retry of a rounds-exhausted escalation grants one more round (owner, 2026-11-15)', () => {
+  const sb = { decision: 'send-back', target: 'tests' } as const;
+  const grants = (root: TaskId): unknown => (row(h.store, root).notes as { round_grants?: unknown } | null)?.round_grants;
+  const onCard = (card: TaskId) => (t: TaskRow): boolean => t.root === card && t.node !== '@escalation';
+
+  it('test: Fable\'s retry at the exhausted gate lets the next send-back proceed; the next exhaustion escalates again', async () => {
+    const card = await cardAt(h, 'judge-tests', { 'judge-tests': [sb, sb, sb] });
+    const jt4 = latest(h.store, card, 'judge-tests');
+    await h.engine.handle(verdict(jt4.id, 'send-back', { target: 'tests' }));
+    const fable = one(h.store, card, '@escalation');
+    const [esc] = h.store.escalations.open(jt4.id);
+    await run(h, fable.id);
+    await h.engine.handle(verdict(fable.id, 'accept', { notes: 'one more try' }));
+    assert.equal(h.store.pipelines.get(card)?.round_limits.test, 4, 'exactly one more test round');
+    assert.deepEqual(grants(card), [{ round: 'test', by: 'fable', escalation: esc!.id }]);
+    const tests = instances(h.store, card, 'tests').length;
+    await run(h, jt4.id);
+    await h.engine.handle(verdict(jt4.id, 'send-back', { target: 'tests' }));
+    assert.equal(state(h.store, jt4.id), 'done', 'the send-back proceeds as a normal round');
+    assert.equal(h.store.pipelines.get(card)?.rounds.test, 4);
+    assert.equal(instances(h.store, card, 'tests').length, tests + 1);
+    await drain(h, { 'judge-tests': [sb] }, { defaults: true, only: onCard(card) });
+    const jt6 = latest(h.store, card, 'judge-tests');
+    assert.equal(jt6.state, 'escalated', 'the next exhaustion escalates again');
+    assert.deepEqual(trigger(jt6), { kind: 'rounds', round: 'test', limit: 4, node: 'judge-tests' });
+  });
+
+  it('review: the judge\'s retry at exhausted review runs a 4th fix; the next exhaustion escalates again', async () => {
+    const changes = { outcome: 'done', review: 'changes' } as const;
+    const card = await cardAt(h, 'review', { review: [changes, changes, changes] });
+    const r4 = latest(h.store, card, 'review');
+    await h.engine.handle(handoff(r4.id, 'done', { review: 'changes' }));
+    const judge = one(h.store, card, '@escalation');
+    await run(h, judge.id);
+    await h.engine.handle(verdict(judge.id, 'accept'));
+    assert.equal(h.store.pipelines.get(card)?.round_limits.review, 4);
+    assert.equal((grants(card) as { round: string; by: string }[]).map((g) => [g.round, g.by]).join(), 'review,judge');
+    await run(h, r4.id);
+    await h.engine.handle(handoff(r4.id, 'done', { review: 'changes' }));
+    assert.equal(instances(h.store, card, 'fix').length, 4, 'a 4th fix');
+    await drain(h, { review: [changes] }, { defaults: true, only: onCard(card) });
+    const r5 = latest(h.store, card, 'review');
+    assert.equal(r5.state, 'escalated');
+    assert.equal(trigger(r5).limit, 4);
+  });
+});
+
 describe('review ⇄ fix (§4 Outcomes and gates)', () => {
   it('changes → fix (counts rounds.review); fix → review; while fix runs no pre-judge or judge-card; accept → pre-judge', async () => {
     const card = await cardAt(h, 'review');

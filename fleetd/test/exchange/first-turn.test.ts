@@ -119,6 +119,8 @@
 //       names the delivered files, 3l); nothing inline. A list failing checkDefects: only defects.json, and fleetd's note.
 //   QA2 The output line names a QA defect round and delta.json; a revision round without `qa` has no defects section.
 //   QA3 A hostile triage summary or defect header never reaches a line outside the fences.
+//   QA5 (owner, 2026-11-15) An escalation rung over a task of an open QA round (phase cards or delta) gets the same defects
+//       sections; Fable's role lines offer dismiss-defects, the judge's say only Fable or the person may dismiss.
 //   QA4 (owner, 2026-11-15) Check-cards in a QA defect round (its in_artifacts hold `cards[]`) gets the same defects
 //       sections, fenced the same way, and no existing-cards record; outside a QA round it gets none.
 //
@@ -977,6 +979,32 @@ describe('G81 QA1–QA3: decompose in a QA defect round sees the kept defects an
     const plain = qaFixture({ qa: false });
     const p = checkCardsOf(plain);
     assert.ok(!(await buildWith(plain.f, p.check, p.attempt, p.exch, {})).text.includes('found defects'), 'no QA round, no defects');
+  });
+
+  /** qaFixture's decompose escalated, and a running escalation rung at `rung` over it. */
+  function rungOver(q: ReturnType<typeof qaFixture>, rung: 'judge' | 'fable') {
+    const esc = q.f.store.escalations.create({ task: q.dec, trigger: { kind: 'blocked', summary: 'already fixed' }, rung });
+    const node = seedTask(q.f.store, q.spec, { node: '@escalation', fn: 'check', state: 'running', seq: 11 });
+    q.f.store.tasks.update(node, { trigger: { escalation: esc } });
+    const attempt = q.f.store.attempts.start({ task: node, endpoint: 'anthropic', model: 'opus', account: 'owner', agent_type_def: {}, template_def: {} });
+    return { node, attempt, exch: ensureExchangeDir(q.f.p, node, attempt, 1) };
+  }
+
+  it('QA5 (owner, 2026-11-15): Fable\'s rung over a QA round\'s escalation gets the defects and may dismiss them; the judge\'s is told to escalate', async () => {
+    const q = qaFixture();
+    const fable = rungOver(q, 'fable');
+    const t = await buildWith(q.f, fable.node, fable.attempt, fable.exch, { role: { type: claudeType('fable', ['Read']) } });
+    assert.ok(t.text.includes(`QA pipeline ${q.qaRoot} found defects`), t.text);
+    assert.ok(t.groups.flatMap((g) => g.citations).some((c) => inDir(c.path, fable.exch) && path.basename(c.path) === 'defects.json'));
+    assert.ok(outsideFences(t.text).some((l) => /you may also end with dismiss-defects/.test(l)), t.text);
+    const q2 = qaFixture();
+    const judge = rungOver(q2, 'judge');
+    const out = outsideFences((await buildWith(q2.f, judge.node, judge.attempt, judge.exch, { role: { type: JUDGE } })).text);
+    assert.ok(out.some((l) => /only Fable or the person may dismiss/.test(l)), out.join('\n'));
+    const plain = qaFixture({ qa: false });
+    const r3 = rungOver(plain, 'fable');
+    const t3 = await buildWith(plain.f, r3.node, r3.attempt, r3.exch, { role: { type: claudeType('fable', ['Read']) } });
+    assert.ok(!t3.text.includes('found defects') && !/dismiss-defects/.test(t3.text), 'outside a QA round: no defects, no dismissal');
   });
 
   it('QA3: a hostile triage summary and defect header stay inside the fences', async () => {

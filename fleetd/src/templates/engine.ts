@@ -40,7 +40,7 @@ import type { TaskRow } from '../store/tasks.ts';
 import type { Clock } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import { latestDoneDeclaring, parseSpawnItems, resolveInputs } from './artifacts.ts';
-import { CARRY_KEY, planDelta, planRevision } from './delta.ts';
+import { CARRY_KEY, planDelta, planDismissDefects, planRevision } from './delta.ts';
 import { ESCALATION_NODE, QUESTION_NODE, cappedRung, supersedeTask, isRungNode, landingRung, planAnswer, planQuestion, planRungEntry,
   planRungEvent } from './ladder.ts';
 import { planCancel, planEntry, type EntryFacts, type NodeCtx, type TemplateNodeCtx } from './plain.ts';
@@ -67,7 +67,7 @@ export type EngineEvent =
   | { kind: 'attempt-failed'; task: TaskId; failure: AttemptFailure; handoff?: unknown }
   | { kind: 'outage'; task: TaskId; reason?: string }                                    // no attempt used (§4 Escalation); reason defaults to an endpoint outage
   | { kind: 'script'; task: TaskId; ok: boolean; report?: string; conflict?: { groups: CitationGroup[] } }
-  | { kind: 'user-check'; task: TaskId; decision: 'accept' | 'send-back'; notes?: string; by: AccountName }
+  | { kind: 'user-check'; task: TaskId; decision: 'accept' | 'send-back' | 'dismiss-defects'; notes?: string; by: AccountName }
   | { kind: 'external'; task: TaskId; status: 'success' | 'failure' }
   | { kind: 'delta'; root: TaskId; delta: CardDelta; from?: TaskId /* the writer, whose card files are copied (3h) */ }
   | { kind: 'cancel'; task: TaskId } | { kind: 'retry'; task: TaskId };
@@ -333,6 +333,7 @@ export class TemplateEngine {
         const c = this.#ctx(ev.task);
         if (c.node !== undefined) return planNodeEvent(v, c as TemplateNodeCtx, ev);
         if (ev.kind === 'verdict' && ev.decision === 'spec-revision') return planRevision(v, c, ev);
+        if ((ev.kind === 'verdict' || ev.kind === 'user-check') && ev.decision === 'dismiss-defects') return planDismissDefects(v, c, ev);
         return planRungEvent(v, c, ev);
       }
       case 'escalate': {
@@ -670,6 +671,7 @@ export class TemplateEngine {
       case 'supersede': this.#supersede(tx, op.root, op.except); return;
       case 'bump-round': this.#store.pipelines.bumpRound(op.root, op.round); return;
       case 'reset-rounds': this.#store.pipelines.resetRounds(op.root); return;
+      case 'grant-round': this.#store.pipelines.grantRound(op.root, op.round); return;
       case 'set-reapproval': this.#store.pipelines.setWaitingReapproval(op.root, op.on); return;
       case 'set-last-gate':
         // A follow-up can land after a cancel closed the pipeline: a closed pipeline keeps its last gate.

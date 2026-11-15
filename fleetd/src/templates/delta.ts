@@ -8,11 +8,11 @@
 // of the implement node takes, consumed by the engine when it creates that node).
 
 import type { TemplateDef } from '../config/types.ts';
-import { TERMINAL, type CitationGroup, type TaskId } from '../domain.ts';
+import { TERMINAL, type CitationGroup, type Rung, type TaskId } from '../domain.ts';
 import type { PipelineRow } from '../store/pipelines.ts';
 import type { TaskRow } from '../store/tasks.ts';
 import type { CardDelta, EngineEvent } from './engine.ts';
-import { closeRung, recordOf, requeue, supersedeTask } from './ladder.ts';
+import { closeRung, notesText, recordOf, requeue, supersedeTask } from './ladder.ts';
 import type { NodeCtx } from './plain.ts';
 import type { Op, Plan, View } from './plan.ts';
 import { revision, type RevisionRecord } from './routing.ts';
@@ -29,7 +29,7 @@ type Verdict = Extract<EngineEvent, { kind: 'verdict' }>;
  * integrated, so a delta adding nothing would apply as a no-op and leave the spec with no open node: refused.
  */
 export function deltaRefusal(delta: CardDelta, cards: PipelineRow[], qa = false): string | null {
-  if (qa && delta.added.length === 0) return 'a QA defect round\'s delta adds cards for the kept defects; it adds none';
+  if (qa && delta.added.length === 0) return 'a QA defect round\'s delta adds cards for the kept defects; it adds none. If no kept defect needs a card, escalate with the reason: Fable or the person may dismiss them';
   const byRoot = new Map(cards.map((p) => [p.root, p]));
   const changeable = (what: string, root: TaskId): string | null => {
     const p = byRoot.get(root);
@@ -198,6 +198,55 @@ function scopeChange(v: View, spec: TaskId, e: TaskRow, ev: Verdict, rung: TaskI
 }
 
 const retry = (e: TaskRow, reason: string): Op[] => e.state === 'escalated' ? requeue(e, reason) : [];
+
+// ---- dismissing a QA round's kept defects (G81; owner, 2026-11-15: "escalation dismisses") ----
+
+/**
+ * Why a rung may not answer an escalation with dismiss-defects, or null. Only Fable or the person, only while the escalated
+ * task's pipeline has an open QA defect round (phase cards or delta: a refused delta's escalation sits in delta), and
+ * only with a reason. The gate (policy/gate.ts) and planDismissDefects both apply it.
+ */
+export function dismissRefusal(rev: RevisionRecord | undefined, rung: Rung, reason: string): string | null {
+  if (rung !== 'fable' && rung !== 'user') return `only Fable or the person may dismiss a QA round's kept defects, not the ${rung} rung: escalate, with notes saying why they should be dismissed`;
+  if (rev?.qa === undefined || (rev.phase !== 'cards' && rev.phase !== 'delta')) return 'the escalated task is not in an open QA defect round, so there are no kept defects to dismiss';
+  if (reason.trim() === '') return 'a dismissal needs its reason in notes (it goes in the merge report)';
+  return null;
+}
+
+type DismissEvent = Verdict | Extract<EngineEvent, { kind: 'user-check' }>;
+
+/**
+ * dismiss-defects on an escalation rung (Fable's fleet_verdict, or the person's answer at the user rung): the escalation
+ * resolves, the QA round's open nodes (the escalated decompose or check-cards) are superseded, the round is spent with
+ * its `qa` cleared, the dismissal (QA roots, who, why) is recorded on the spec root for the merge report, and the spec
+ * goes on to its merge approval. An empty delta is still refused otherwise (deltaRefusal).
+ */
+export function planDismissDefects(v: View, c: NodeCtx, ev: DismissEvent): Plan {
+  const want = ev.kind === 'verdict' ? 'running' : 'needs-approval';
+  if (c.task.state !== want) throw new Error(`dismiss-defects on rung ${c.task.id}, which is ${c.task.state}`);
+  const rec = recordOf(c.task);
+  const esc = rec.kind === 'escalation' ? v.escalation(rec.id) : undefined;
+  if (!esc || esc.state !== 'open') throw new Error(`dismiss-defects on rung ${c.task.id}: no open escalation`);
+  const spec = v.task(esc.task).root;
+  const rev = revision(v, spec);
+  const reason = ev.kind === 'verdict' ? notesText(ev.notes) : ev.notes ?? '';
+  const why = dismissRefusal(rev, esc.rung, reason);
+  if (why !== null) throw new Error(`dismiss-defects on rung ${c.task.id}: ${why}`);
+  const merge = v.def(spec).nodes.find((n) => n.function === 'check' && n.approval === 'merge');
+  if (merge === undefined) throw new Error(`dismiss-defects for ${spec}: template ${v.def(spec).name} has no merge approval`);
+  const by = ev.kind === 'user-check' ? ev.by : esc.rung;
+  const prior = asRecord(v.task(spec).notes).qa_dismissals;
+  return [
+    ...closeRung(c.task, 'dismissed the kept defects'),
+    { op: 'resolve', record: rec, resolution: { decision: 'dismiss-defects', by: esc.rung, notes: reason } },
+    { op: 'supersede', root: spec, except: [] },
+    { op: 'patch-notes', task: spec, patch: {
+      revision: { phase: 'spent', carry_snapshot: rev?.carry_snapshot ?? false },
+      qa_dismissals: [...(Array.isArray(prior) ? prior : []), { qa: rev?.qa, by, rung: esc.rung, reason, escalation: rec.id }],
+    } },
+    { op: 'create-node', root: spec, node: merge.id, deps: [] },
+  ];
+}
 
 /** A card pipeline's spec: the pipeline of its parent task; any other pipeline is its own spec. */
 function specRootOf(v: View, root: TaskId): TaskId {
