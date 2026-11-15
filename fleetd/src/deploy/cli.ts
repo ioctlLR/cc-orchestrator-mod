@@ -35,7 +35,27 @@ function pins(claudeFrom: string | undefined, piFrom: string | undefined): { cla
     if (pin === undefined) throw new Refusal(`${REPO}/package.json has no config.pi_version; give --pi-from`);
     piFrom = path.join(home, '.pi/agent/install/releases', pin);
   }
-  return { piFrom, claudeFrom: claudeFrom ?? path.join(home, '.local/share/claude/versions', MEASURED_CLAUDE_VERSION) };
+  return { piFrom, claudeFrom: claudeFrom ?? measuredClaude(home) };
+}
+
+/**
+ * The measured claude (2026-11-15): Claude Code's updater prunes old versions, so the first deploy that finds the pinned
+ * version under ~/.local/share/claude/versions keeps a copy under ~/.local/share/fleet-pins/claude/, and later deploys
+ * fall back to it. (The running release's own copy is in fleet's home, which this user cannot read.)
+ */
+export function measuredClaude(home: string): string {
+  const live = path.join(home, '.local/share/claude/versions', MEASURED_CLAUDE_VERSION);
+  const kept = path.join(home, '.local/share/fleet-pins/claude', MEASURED_CLAUDE_VERSION);
+  if (!fs.statSync(live, { throwIfNoEntry: false })?.isFile()) return kept;
+  if (!fs.existsSync(kept)) {
+    try {
+      fs.mkdirSync(path.dirname(kept), { recursive: true });
+      fs.copyFileSync(live, `${kept}.tmp`, fs.constants.COPYFILE_FICLONE);
+      fs.chmodSync(`${kept}.tmp`, 0o755);
+      fs.renameSync(`${kept}.tmp`, kept);
+    } catch { /* no copy kept; this deploy still uses the live file */ }
+  }
+  return live;
 }
 
 export async function deployStage(args: string[]): Promise<void> {
