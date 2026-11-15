@@ -47,6 +47,16 @@ export class SeenRepo {
    * markIssue do. shortcut: an account that never marks seen gets the same first page (UNSEEN_MAX) every time.
    */
   peek(account: AccountName): UnseenPage {
+    return this.page(this.queues(account));
+  }
+
+  /** G101: how many items peek would list in all (every page), for status; marks nothing seen. */
+  count(account: AccountName): number {
+    const { eventQueue, parcelQueue } = this.queues(account);
+    return eventQueue.length + parcelQueue.length;
+  }
+
+  private queues(account: AccountName) {
     const c = row(this.store.db, 'SELECT issue_event, parcel FROM seen_cursors WHERE account = ?', account);
     const evCur = Number(c?.issue_event ?? 0);
     const pCur = Number(c?.parcel ?? 0);
@@ -84,7 +94,10 @@ export class SeenRepo {
       'SELECT id, sender, created_at AS at FROM parcels WHERE recipient = ? AND id > ? ORDER BY id',
       account, pCur,
     ).map((r) => ({ id: r.id as number, sender: r.sender as string, at: r.at as number }));
+    return { eventQueue, parcelQueue };
+  }
 
+  private page({ eventQueue, parcelQueue }: ReturnType<SeenRepo['queues']>): UnseenPage {
     // The page: each source is a queue in id order; take the head with the earlier `at` (either
     // on a tie) until UNSEEN_MAX items or both queues are empty. Each source's returned rows are
     // a prefix of it in id order, so nothing is skipped.

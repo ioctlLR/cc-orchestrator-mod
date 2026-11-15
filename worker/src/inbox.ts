@@ -150,7 +150,7 @@ export function fleetBody(data: unknown): string {
 ${button('Cancel pipeline', { call: 'cancel', task: Number(p.root) })}<div class="out mute" role="status"></div></div>`;
   });
   return `<p><a href="/app">← Inbox</a> · <a href="/app/fleet">Refresh</a></p><h1>What's running</h1>
-<p class="mute">Local endpoint: ${s(isPlainObject(data.endpoint) ? data.endpoint.state : undefined)}${Number(data.asks_pending) > 0 ? ` · ${Number(data.asks_pending)} permission asks waiting (in the <a href="/app">inbox</a>)` : ''}</p>
+<p class="mute">Local endpoint: ${s(isPlainObject(data.endpoint) ? data.endpoint.state : undefined)}${Number(data.asks_pending) > 0 ? ` · ${Number(data.asks_pending)} permission asks waiting (in the <a href="/app">inbox</a>)` : ''}${Number(data.unseen) > 0 ? ` · ${Number(data.unseen)} unseen notices` : ''}</p>
 ${down.map((a) => `<p class="err">Anthropic launches for ${s(a.account)} are held: ${s(a.down.kind)}, ${s(a.down.reason)}${a.down.until ? ` until ${when(a.down.until)}` : ''}</p>`).join('')}
 <p class="mute">Tasks (open pipelines, and the last 24 h): ${counts.map(([k, n]) => `${esc(k)} ${Number(n)}`).join(' · ') || 'none'}</p>
 ${rows.join('') || '<p>No open pipelines.</p>'}${rows.length ? ACT_SCRIPT : ''}`;

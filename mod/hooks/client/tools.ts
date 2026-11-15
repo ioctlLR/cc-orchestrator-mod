@@ -187,6 +187,8 @@ async function status($: EngineInterface, options: FleetOptions): Promise<Answer
   if (asks !== undefined) head.push(`${asks} ${asks === 1 ? 'permission ask' : 'permission asks'} waiting for approval in the fleet web app's inbox (fleet_answer cannot answer them)`)
   const account = typeof d.account === 'string' ? ` for ${d.account}` : ''
   const lines = [head.length > 0 ? `Fleet status${account}: ${head.join(', ')}.` : `Fleet status${account}: fleetd's answer carried no counts.`]
+  // G101: what fleet_unseen would list, read without marking anything seen.
+  if (isCount(d.unseen) && d.unseen > 0) lines.push(`${d.unseen} unseen ${d.unseen === 1 ? 'notice' : 'notices'} (fleet_unseen lists them).`)
 
   const byState = Object.entries(counts).filter(([, n]) => isCount(n) && n > 0).map(([s, n]) => `${s} ${n as number}`)
   if (byState.length > 0) lines.push(`Tasks by state (open pipelines, and the last day's finished): ${byState.join(', ')}.`)

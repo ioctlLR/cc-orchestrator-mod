@@ -129,7 +129,6 @@ async function summarizeAfterCompaction($: EngineInterface, options: FleetOption
     const r = await call<StatusReply>($, options, 'status')
     if (!r.ok || !isRecord(r.data)) return
     const d = r.data as StatusReply
-    // fleetd's status has no unseen count yet (G101, G116): 0 until it does.
     const status = { running: count(d.running), queued: count(d.queued), asks: count(d.asks_pending), unseen: count(d.unseen) }
     await $.state.set(STATUS, status)
     const asks = `${status.asks === 1 ? '1 permission ask' : `${status.asks} permission asks`} pending (approved in the fleet web app's inbox, not with fleet_answer)`

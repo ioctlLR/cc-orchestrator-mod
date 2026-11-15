@@ -614,6 +614,14 @@ describe('fleet_status (G107)', () => {
     // 4b: asks are permission asks, approved in the web app; a chat model must not take them for questions.
     expect(text).toMatch(/4 permission asks waiting for approval in the fleet web app/)
     expect(text).not.toMatch(/question/)
+    expect(text).not.toMatch(/unseen/)   // G101: no line when status has no unseen count
+  })
+
+  test('G101: an unseen count above 0 gets a line pointing at fleet_unseen', { options: CHAT }, async ($, on) => {
+    const w = world($, on)
+    w.fleetd.answer('status', ok({ account: 'owner', dev: false, counts: {}, running: 0, queued: 0, asks_pending: 0, unseen: 3, endpoint: { state: 'up' } }))
+    await w.start()
+    expect(successText(await w.tool('fleet_status'))).toContain('3 unseen notices (fleet_unseen lists them).')
   })
 })
 

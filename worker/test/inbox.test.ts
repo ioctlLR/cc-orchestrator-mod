@@ -66,7 +66,7 @@ describe('the inbox pages', () => {
 
   it('the fleet page shows status on the web channel, escaped, with a Cancel per pipeline', async () => {
     const { ws, frames } = await fleetd(() => ({ ok: true, data: {
-      counts: { running: 1, queued: 2, done: 0 }, asks_pending: 1, endpoint: { state: 'up' },
+      counts: { running: 1, queued: 2, done: 0 }, asks_pending: 1, unseen: 4, endpoint: { state: 'up' },
       anthropic: [{ account: 'owner', down: { kind: 'rate_limit', reason: '<b>x</b>' } }],
       pipelines: [{ root: 7, template: 'software', project: 'local/a/b', active: [{ task: 9, node: '<script>', state: 'running' },
         { task: 10, node: 'implement', state: 'ready', fn: 'produce', state_reason: 'account owner is at its usage cap <i>' },
@@ -76,6 +76,7 @@ describe('the inbox pages', () => {
     expect(frames[0]).toMatchObject({ channel: 'web', call: 'status', body: {} });
     expect(page).toContain('Pipeline 7');
     expect(page).toContain('running 1 · queued 2');
+    expect(page).toContain('4 unseen notices');   // G101
     expect(page).toContain(esc(JSON.stringify({ call: 'cancel', task: 7 })));
     expect(page).toContain('&#60;script&#62; <span class="mute">task 9');
     expect(page).not.toContain('<b>x');

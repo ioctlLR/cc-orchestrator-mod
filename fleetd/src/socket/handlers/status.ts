@@ -3,7 +3,7 @@
 // counts has every TASK_STATES key, counting the node tasks of the account's OPEN pipelines (child
 // pipelines included, as they carry the account) plus tasks finished in the last 24 h, and never a
 // '@root' container nor a spawn or join step (each sits in running while its children work); running / queued mirror counts; asks_pending is the account's pending
-// asks; endpoint is the llama-router health exactly as `endpoints` gives this peer; dev is
+// asks; unseen (G101) counts what `unseen` would list for the account, all pages, marking nothing seen; endpoint is the llama-router health exactly as `endpoints` gives this peer; dev is
 // deps.dev; config_errors is the current config's errors (G3), shown only to an allowlisted peer
 // (ctx.actingAccount set), like the router key status (G10): a fleet-uid peer's answer has no such
 // key. pipelines (owner, 2026-11-08): the account's open pipelines, child pipelines included, by root, each with
@@ -14,6 +14,7 @@ import { z } from 'zod';
 
 import type { ConfigError } from '../../config/types.ts';
 import { TASK_STATES, TERMINAL, type AccountName, type Fn, type TaskId, type TaskState } from '../../domain.ts';
+import { SeenRepo } from '../../store/seen.ts';
 import type { CallSpec } from '../protocol.ts';
 import { attachmentAccount, strict, visibleHealth, type VisibleHealth } from './common.ts';
 import type { HandlerDeps } from './index.ts';
@@ -32,6 +33,8 @@ export interface StatusRes {
   running: number;
   queued: number;
   asks_pending: number;
+  /** G101: how many items `unseen` would list for the account (all pages); marks nothing seen. */
+  unseen: number;
   /** Open pipelines by root; `parent_task` only on a spawned one; `active` its unfinished node tasks in pipeline order. */
   pipelines: { root: TaskId; template: string; project: string | null; parent_task?: TaskId;
     active: { task: TaskId; node: string; state: TaskState; fn: Fn | null; state_reason?: string }[] }[];
@@ -64,6 +67,7 @@ export function statusCall(deps: HandlerDeps): CallSpec<Req, StatusRes> {
         running: counts.running,
         queued: counts.queued,
         asks_pending: deps.store.asks.pending(account).length,
+        unseen: new SeenRepo(deps.store).count(account),
         pipelines: deps.store.pipelines.open(account).map((p) => ({
           root: p.root, template: p.template, project: deps.store.tasks.get(p.root)?.project ?? null,
           ...(p.parent_task == null ? {} : { parent_task: p.parent_task }),

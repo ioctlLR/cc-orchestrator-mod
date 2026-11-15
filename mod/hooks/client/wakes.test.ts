@@ -652,7 +652,7 @@ describe('a draft in the box changes nothing (D1–D3; G142, SPIKE §9)', () => 
 })
 
 describe('session.compact (K1–K5; DESIGN §7, G72)', () => {
-  const STATUS_A = { account: 'owner', dev: false, counts: { running: 17, queued: 23 }, running: 17, queued: 23, asks_pending: 5, endpoint: { state: 'ok' } }
+  const STATUS_A = { account: 'owner', dev: false, counts: { running: 17, queued: 23 }, running: 17, queued: 23, asks_pending: 5, unseen: 6, endpoint: { state: 'ok' } }
   const STATUS_B = { account: 'owner', dev: false, counts: { running: 2, queued: 0 }, running: 2, queued: 0, asks_pending: 9, endpoint: { state: 'ok' } }
 
   test('K1: a /compact with the person’s text keeps it and adds COMPACT_INSTRUCTIONS after it', { options: CHAT }, async ($, on) => {
@@ -713,7 +713,7 @@ describe('session.compact (K1–K5; DESIGN §7, G72)', () => {
     expect(s.text).toMatch(/web app/)                       // 4b: where an ask is approved
     expect(s.origin).toMatchObject({ kind: 'plugin', name: 'fleet' })
     expect((s.origin as { asUser?: unknown }).asUser).toBeUndefined()
-    expect(w.state.last('status')).toMatchObject({ running: 17, queued: 23, asks: 5 })
+    expect(w.state.last('status')).toMatchObject({ running: 17, queued: 23, asks: 5, unseen: 6 })   // G101: the real count
 
     // A second compaction reads status afresh: other counts, another turn.
     await w.compact({ trigger: 'auto', messages: MSGS })
@@ -722,7 +722,7 @@ describe('session.compact (K1–K5; DESIGN §7, G72)', () => {
     expect(w.submits).toHaveLength(2)
     expect(w.submits[1]!.text).toMatch(/\b9\b/)
     expect(w.submits[1]!.text).not.toMatch(/\b17\b|\b23\b/)
-    expect(w.state.last('status')).toMatchObject({ running: 2, queued: 0, asks: 9 })
+    expect(w.state.last('status')).toMatchObject({ running: 2, queued: 0, asks: 9, unseen: 0 })
     expect(w.fleetd.acked).toEqual([])                     // a summary is not a wake
   })
 

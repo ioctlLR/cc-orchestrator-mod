@@ -24,6 +24,8 @@
 // - The other account's items never appear (DESIGN §3: parcels are the only path between accounts).
 // - The reply is the SeenRepo page, { items, more } (at most 100 items; title on every item).
 // - An unknown body key is 400 bad_request (strict schema; the envelope aside).
+// - G101 (owner, 2026-10-20): `status` answers `unseen`, the count of what this call would list for
+//   the attachment's account (SeenRepo.count, the same queues as peek), and marks nothing seen.
 //
 // Existing tests the implementer updates when `unseen` leaves LATER_CALLS:
 // test/socket/protocol.test.ts 'calls registered for a later step' (its `listed` array).
@@ -32,6 +34,7 @@ import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { unseenCall } from '../../src/socket/handlers/unseen.ts';
+import { statusCall } from '../../src/socket/handlers/status.ts';
 import { markSeenCall } from '../../src/socket/handlers/issue.ts';
 import { buildCalls, type HandlerDeps } from '../../src/socket/handlers/index.ts';
 import { LATER_CALLS } from '../../src/socket/protocol.ts';
@@ -137,5 +140,21 @@ describe('unseen (unseen.ts)', () => {
     const r = await h.callAs(a, 'unseen', { since: 0 });
     assert.equal(r.status, 400, r.text);
     assert.equal(r.json?.error?.code, 'bad_request');
+  });
+
+  it("G101: status's unseen counts what unseen lists for the account, and marks nothing seen", async () => {
+    const h = await startHandlerServer({ calls: (d) => [unseenCall(d), markSeenCall(d), statusCall(d)] });
+    const root = pipeline(h.store, 'owner');
+    completion(h, 'owner', root, 'build finished');
+    parcel(h, 'second', 'owner');
+    parcel(h, 'owner', 'second');
+    const a = await h.attach();
+    assert.equal(ok(await h.callAs(a, 'status')).unseen, 2);
+    const d = ok(await h.callAs(a, 'unseen'));
+    assert.equal(d.items.length, 2, 'status marked nothing seen');
+    ok(await h.callAs(a, 'mark_seen', { items: d.items.map((i: any) => ({ kind: i.kind, id: i.id })) }));
+    assert.equal(ok(await h.callAs(a, 'status')).unseen, 0);
+    const second = await h.attach({ account: 'second' }, PEERS.second);
+    assert.equal(ok(await h.callAs(second, 'status', {}, PEERS.second)).unseen, 1);
   });
 });
