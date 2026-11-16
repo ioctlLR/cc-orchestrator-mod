@@ -156,6 +156,32 @@ describe('refs: every agent- or judge-performed node can complete (D-P19(2))', (
   });
 });
 
+describe('refs: ask_rung needs a performer that can ask (D-P7, owner 2026-11-15)', () => {
+  const linear = (): any => basicJson('templates/linear.json');
+  it('on a node by an agent type that lists fleet_ask, the template loads', () => {
+    const t = linear();
+    t.nodes[0].ask_rung = 'fable';
+    const cfg = loadWith({ templates: { linear: t } });
+    assert.deepEqual(cfg.errors, []);
+    assert.equal(cfg.templates.get('linear')!.nodes[0]!.ask_rung, 'fable');
+  });
+  it('a type without fleet_ask drops the template with a ref error', () => {
+    const t = linear();
+    t.nodes[0].ask_rung = 'fable';
+    const a = agent('implementer');
+    const cfg = loadWith({ templates: { linear: t }, agents: { implementer: { ...a, tools: a.tools.filter((x: string) => x !== 'fleet_ask') } } });
+    assertOneRef(cfg, 'templates/linear.json', 'does not list fleet_ask');
+    assert.equal(cfg.templates.has('linear'), false);
+  });
+  it('on a node not performed by an agent type (a script) drops the template', () => {
+    const t = linear();
+    t.nodes[2].ask_rung = 'judge';
+    const cfg = loadWith({ templates: { linear: t } });
+    assertOneRef(cfg, 'templates/linear.json', 'not performed by a loaded agent type');
+    assert.equal(cfg.templates.has('linear'), false);
+  });
+});
+
 describe('refs: local_equivalent', () => {
   it('naming a local type is accepted', () => {
     const cfg = loadWith({ agents: { 'fact-gatherer': { ...agent('fact-gatherer'), local_equivalent: 'test-writer' } } });

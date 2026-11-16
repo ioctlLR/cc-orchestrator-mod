@@ -44,7 +44,7 @@ import { FLEET_UID, PEERS, call, loadHarnessConfig, staticSource, type Reply } f
 
 /** The engine events 6c emits (STEP-1-PLAN §2.4 EngineEvent's cancel, retry, answer, user-check). */
 export type HandlerEvent =
-  | { kind: 'cancel'; task: TaskId } | { kind: 'retry'; task: TaskId }
+  | { kind: 'cancel'; task: TaskId } | { kind: 'retry'; task: TaskId; by?: string }
   | { kind: 'answer'; question: number; answer: unknown; by: string }
   | { kind: 'user-check'; task: TaskId; decision: 'accept' | 'send-back'; notes?: string; by: AccountName }
   | { kind: string; [k: string]: unknown };

@@ -53,8 +53,8 @@ import { claim as claimTask, promote as promoteQueued } from './states.ts';
 import { isEngineRun, isLiveWorker, nodeDef, performerOf, successor } from './walk.ts';
 
 /** G21, D-P7: a reviser's notes say whether the spec stands (clarification), changes with the person's requirements and done
- *  criteria kept (spec-change), or the requirements or done criteria change (scope-change: the person re-approves). */
-export type VerdictNotes = string | { kind: 'clarification' | 'spec-change' | 'scope-change'; text: string };
+ *  criteria kept (spec-change), or the requirements or done criteria change (reqs-change: the person re-approves). */
+export type VerdictNotes = string | { kind: 'clarification' | 'spec-change' | 'reqs-change'; text: string };
 
 export type EngineEvent =
   | { kind: 'started'; task: TaskId; attempt: number }                                   // assigned → running
@@ -71,7 +71,7 @@ export type EngineEvent =
   | { kind: 'user-check'; task: TaskId; decision: 'accept' | 'send-back' | 'dismiss-defects'; notes?: string; by: AccountName }
   | { kind: 'external'; task: TaskId; status: 'success' | 'failure' }
   | { kind: 'delta'; root: TaskId; delta: CardDelta; from?: TaskId /* the writer, whose card files are copied (3h) */ }
-  | { kind: 'cancel'; task: TaskId } | { kind: 'retry'; task: TaskId };
+  | { kind: 'cancel'; task: TaskId } | { kind: 'retry'; task: TaskId; by?: AccountName };
 
 /** §4 Revisions: the card writer's delta. `added[].deps` are existing card roots, `after` earlier added items. */
 export interface CardDelta {
@@ -348,7 +348,7 @@ export class TemplateEngine {
       case 'parked': case 'unparked': return planParked(this.#task(ev.task), ev);
       case 'delta': return planDelta(v, ev);
       case 'cancel': return this.#planCancel(ev.task);
-      case 'retry': return planRetry(v, this.#task(ev.task));
+      case 'retry': return planRetry(v, this.#task(ev.task), ev.by);
     }
   }
 

@@ -122,10 +122,12 @@ export function checkTemplatePerformers(templates: Map<string, TemplateDef>, age
 			continue;
 		}
 		for (const n of t.nodes) {
-			if (n.by === undefined || n.by === 'user' || n.by.includes(':')) continue;
-			const type = agents.get(n.by);
-			if (type === undefined) continue;
-			const why = noCompletion(type, { node: n.id, fn: n.function, performer: { kind: n.by === 'judge' ? 'judge' : 'agent' } });
+			const type = n.by === undefined || n.by === 'user' || n.by.includes(':') ? undefined : agents.get(n.by);
+			// D-P7 (owner, 2026-11-15): `ask_rung` routes the node's questions, so its performer must be able to ask
+			const why = n.ask_rung !== undefined && type?.tools.includes('fleet_ask') !== true
+				? `ask_rung is set but ${type === undefined ? `the node is not performed by a loaded agent type (by: ${n.by ?? 'none'})` : `agent type ${n.by} does not list fleet_ask`}`
+				: type === undefined ? undefined
+				: noCompletion(type, { node: n.id, fn: n.function, performer: { kind: n.by === 'judge' ? 'judge' : 'agent' } });
 			if (why === undefined) continue;
 			err(`templates/${name}.json`, 'ref', `node ${n.id}: ${why}`);
 			templates.delete(name);

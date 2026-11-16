@@ -13,7 +13,7 @@
 //   instance carrying the revised spec is accepted at entry (`requirements_kept`), the round opens at phase cards with
 //   only the escalated card held until the delta decides it, and decompose follows. Its check-cards judge (owner,
 //   2026-11-15) confirms the requirements are kept, and only then is it listed with the clarifications (judge_confirmed);
-//   a spec-revision of kind scope-change there turns it into a re-approval. Any revision supersedes an earlier round's
+//   a spec-revision of kind reqs-change there turns it into a re-approval. Any revision supersedes an earlier round's
 //   open approval, decompose and check-cards, so one approval is open and it carries the newest spec.
 
 import { describe, it, beforeEach } from 'node:test';
@@ -201,10 +201,10 @@ describe('D-P7: §4 Revisions\' line is the requirements and done criteria', () 
     assert.equal(h.store.pipelines.get(c1)?.waiting_reapproval, false);
   });
 
-  it('the judge finds a requirement changes (spec-revision, scope-change): the person re-approves the revised spec; every card waits', async () => {
+  it('the judge finds a requirement changes (spec-revision, reqs-change): the person re-approves the revised spec; every card waits', async () => {
     const { spec, c1 } = await specChanged();
     const check = await toCheckCards(spec);
-    await step(h, check, { decision: 'spec-revision', notes: { kind: 'scope-change', text: 'done criterion 3 no longer holds' } } as never);
+    await step(h, check, { decision: 'spec-revision', notes: { kind: 'reqs-change', text: 'done criterion 3 no longer holds' } } as never);
     h.engine.promote();
     const ask = latest(h.store, spec, 'approve');
     assert.equal(row(h.store, ask.id).state, 'needs-approval');
@@ -220,14 +220,14 @@ describe('D-P7: §4 Revisions\' line is the requirements and done criteria', () 
     assert.equal(latest(h.store, spec, 'decompose').state, 'ready', 'decompose runs again after the accept');
   });
 
-  it('a scope change arriving mid spec-change round supersedes its open decompose and check-cards; nothing lands before the re-approval', async () => {
+  it('a requirements change arriving mid spec-change round supersedes its open decompose and check-cards; nothing lands before the re-approval', async () => {
     const { spec, c1 } = await specChanged();
     const c2 = h.store.tasks.children(spec).find((r) => r !== c1)!;
     await drain(h, { implement: [{ outcome: 'blocked' }] }, { defaults: true, only: (t) => t.root === c2 && t.node !== '@escalation' });
     const esc2 = one(h.store, c2, '@escalation');
     await run(h, esc2.id);
     const check = await toCheckCards(spec);
-    await h.engine.handle(verdict(esc2.id, 'spec-revision', { notes: { kind: 'scope-change', text: 'requirement 2 cannot hold' }, revised: [group('spec v3')] }));
+    await h.engine.handle(verdict(esc2.id, 'spec-revision', { notes: { kind: 'reqs-change', text: 'requirement 2 cannot hold' }, revised: [group('spec v3')] }));
     h.engine.promote();
     assert.equal(row(h.store, check).state, 'cancelled', 'the earlier round\'s check-cards is superseded');
     assert.equal(rev(spec).phase, 'reapproval');
@@ -244,7 +244,7 @@ describe('D-P7: §4 Revisions\' line is the requirements and done criteria', () 
     await drain(h, { implement: [{ outcome: 'blocked' }] }, { defaults: true, only: (t) => t.root === c2 && t.node !== '@escalation' });
     const esc2 = one(h.store, c2, '@escalation');
     await run(h, esc2.id);
-    await h.engine.handle(verdict(esc, 'spec-revision', { notes: { kind: 'scope-change', text: 'requirement 2 cannot hold' }, revised: [group('spec v2')] }));
+    await h.engine.handle(verdict(esc, 'spec-revision', { notes: { kind: 'reqs-change', text: 'requirement 2 cannot hold' }, revised: [group('spec v2')] }));
     h.engine.promote();
     const first = latest(h.store, spec, 'approve').id;
     await h.engine.handle(verdict(esc2.id, 'spec-revision', { notes: { kind: 'spec-change', text: 'split acceptance 2' }, revised: [group('spec v3')] }));
@@ -266,7 +266,7 @@ describe('D-P7: §4 Revisions\' line is the requirements and done criteria', () 
     await drain(h, { implement: [{ outcome: 'blocked' }] }, { defaults: true, only: (t) => t.root === c2 && t.node !== '@escalation' });
     const esc2 = one(h.store, c2, '@escalation');
     await run(h, esc2.id);
-    await h.engine.handle(verdict(esc, 'spec-revision', { notes: { kind: 'scope-change', text: 'requirement 2 cannot hold' }, revised: [group('spec v2')] }));
+    await h.engine.handle(verdict(esc, 'spec-revision', { notes: { kind: 'reqs-change', text: 'requirement 2 cannot hold' }, revised: [group('spec v2')] }));
     h.engine.promote();
     await answer(h, latest(h.store, spec, 'approve').id, { user: 'send-back', notes: 'keep the flag', by: 'owner' });
     h.engine.promote();
@@ -280,9 +280,9 @@ describe('D-P7: §4 Revisions\' line is the requirements and done criteria', () 
     assert.deepEqual(h.ports.artifact(open[0]!.id, 'spec'), [group('spec v3')]);
   });
 
-  it('scope-change (the requirements change): the person re-approves, even in notice mode', async () => {
+  it('reqs-change (the requirements change): the person re-approves, even in notice mode', async () => {
     const { spec, c1, esc } = await blockedCard();
-    await h.engine.handle(verdict(esc, 'spec-revision', { notes: { kind: 'scope-change', text: 'requirement 2 cannot hold' }, revised: [group('spec v2')] }));
+    await h.engine.handle(verdict(esc, 'spec-revision', { notes: { kind: 'reqs-change', text: 'requirement 2 cannot hold' }, revised: [group('spec v2')] }));
     h.engine.promote();
     const again = latest(h.store, spec, 'approve');
     assert.equal(row(h.store, again.id).state, 'needs-approval');

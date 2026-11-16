@@ -85,7 +85,7 @@
 //   D-G3 (ruling): in a round, deltaRefusal at the handoff: cancelling an integrated (closed) card, or naming another
 //       spec's root, is denied gate.out-artifact in the decompose's own turn. delta.json a symlink, or over
 //       ARTIFACT_MAX_BYTES, is denied as unreadable.
-//   R-G1 G484 (ruled): a scope-change spec-revision on an @escalation rung needs a non-empty `revised` citing at least
+//   R-G1 G484 (ruled): a reqs-change spec-revision on an @escalation rung needs a non-empty `revised` citing at least
 //       one file in the reviser's own artifact dir; absent, empty, only worktree files, or another task's dir →
 //       gate.citations naming revised. A clarification's `revised` is checked when present (only worktree files or
 //       another task's dir → denied), never required (absent → allowed). Control: a file in its own dir → allowed. This supersedes
@@ -320,14 +320,14 @@ async function rungOn(w: World, c1: TaskId): Promise<{ rung: TaskId; dir: string
   return { rung: rung.id, dir };
 }
 
-/** A scope change from card 1's rung, re-approved: the next decompose is ready (phase 'cards'). */
+/** A requirements change from card 1's rung, re-approved: the next decompose is ready (phase 'cards'). */
 async function toRound(w: World): Promise<{ spec: TaskId; c1: TaskId; c2: TaskId; c3: TaskId; dec: TaskId; dir: string; reviser: string }> {
   const cs = await threeCards(w);
   const r = await rungOn(w, cs.c1);
   const reviser = path.join(r.dir, 'spec-v2.md');
   fs.writeFileSync(reviser, TEXT.spec2);
   await w.engine.handle(verdict(r.rung, 'spec-revision', {
-    notes: { kind: 'scope-change', text: 'also mul' }, revised: [{ header: 'Spec v2', citations: [{ path: reviser }] }],
+    notes: { kind: 'reqs-change', text: 'also mul' }, revised: [{ header: 'Spec v2', citations: [{ path: reviser }] }],
   }));
   w.engine.promote();
   await answer(w.h, latest(w.store, cs.spec, 'approve').id, { user: 'accept' });
@@ -367,7 +367,7 @@ describe('DE1: no delta outside a revision round\'s phase delta', () => {
   it('the first spawn and a round still in phase cards queue no deliver-delta', async () => {
     const w = world();
     const r = await toRound(w);
-    assert.deepEqual(deliverRows(w), [], 'none at the first spawn, the scope change or the re-approval');
+    assert.deepEqual(deliverRows(w), [], 'none at the first spawn, the requirements change or the re-approval');
     layDelta(r.dir, r);
     await handOff(w, r.dec, deltaCite(path.join(r.dir, 'delta.json')));
     assert.equal(phase(w, r.spec), 'cards');
@@ -601,7 +601,7 @@ describe('RS1: a rung\'s send-back carries its notes to the target (review nit)'
 });
 
 describe('G594: a reviser\'s revised file is copied into the task that holds it', () => {
-  it('scope change: the re-approval node\'s spec cites a copy in its own artifact dir', async () => {
+  it('requirements change: the re-approval node\'s spec cites a copy in its own artifact dir', async () => {
     const w = world();
     const r = await toRound(w);
     const approve = latest(w.store, r.spec, 'approve');
@@ -843,12 +843,12 @@ describe('R-G1 (G484): a spec-revision needs a revised file in the reviser\'s ow
     fs.writeFileSync(path.join(other, 'spec-v2.md'), '# not mine\n');
     return { ...ref, other };
   }
-  const rev = (revised: unknown, kind = 'scope-change'): ToolCall => call(P('fleet_verdict'), {
+  const rev = (revised: unknown, kind = 'reqs-change'): ToolCall => call(P('fleet_verdict'), {
     decision: 'spec-revision', notes: { kind, text: 'acceptance 2 changes' }, citations: [],
     ...(revised === undefined ? {} : { revised }),
   });
 
-  it('scope-change: absent or empty → gate.citations naming revised', async () => {
+  it('reqs-change: absent or empty → gate.citations naming revised', async () => {
     const ref = seedRung();
     await gDenied(ref, rev(undefined), 'gate.citations', /revised/);
     await gDenied(ref, rev([]), 'gate.citations', /revised/);
@@ -857,7 +857,7 @@ describe('R-G1 (G484): a spec-revision needs a revised file in the reviser\'s ow
     const ref = seedRung();
     await gAllowed(ref, rev(undefined, 'clarification'));
   });
-  for (const kind of ['scope-change', 'clarification']) {
+  for (const kind of ['reqs-change', 'clarification']) {
     it(`${kind}: worktree-only or another task's file → gate.citations naming revised`, async () => {
       const ref = seedRung();
       await gDenied(ref, rev([WT_GROUP], kind), 'gate.citations', /revised/);

@@ -59,7 +59,7 @@ export function roleLines(i: { task: TaskRow; node?: NodeDef; type: AgentType; r
     return [`Role: you are the check ${node.id} ${who}.`,
       `End with ${t('fleet_verdict')}: accept, send-back${targets.length > 0 ? ` (target one of: ${targets.join(', ')})` : ' (no target allowed here)'} or escalate.`,
       // D-P7 (owner, 2026-11-15): a spec change is the reviser's word; this check confirms it.
-      ...(i.specChange === true ? ['This round comes from a spec change: the reviser says the person\'s requirements and done criteria still hold. Before accepting, confirm the revised spec still meets every one of them. If one would have to change, end with spec-revision, notes { "kind": "scope-change", "text": ... } naming it: the person then re-approves.'] : [])];
+      ...(i.specChange === true ? ['This round comes from a spec change: the reviser says the person\'s requirements and done criteria still hold. Before accepting, confirm the revised spec still meets every one of them. If one would have to change, end with spec-revision, notes { "kind": "reqs-change", "text": ... } naming it: the person then re-approves.'] : [])];
   }
   if (node !== undefined) {
     return [`Role: you are the ${node.function} node ${node.id} ${who}.`, ...(node.out ?? []).map((o) => outputLine(o, t('fleet_handoff'), i.delta, i.qa)), `End with ${t('fleet_handoff')}.`];

@@ -174,7 +174,7 @@ test('D-P19(2): fleet_verdict and fleet_answer, offered when listed, plain objec
 });
 
 test('D-P19(2): verdictInput folds notes_kind into { kind, text } and leaves a plain verdict alone', () => {
-  assert.deepEqual(verdictInput({ decision: 'spec-revision', notes: 'Scope.', notes_kind: 'scope-change', citations: [] }),
-    { decision: 'spec-revision', notes: { kind: 'scope-change', text: 'Scope.' }, citations: [] });
+  assert.deepEqual(verdictInput({ decision: 'spec-revision', notes: 'Scope.', notes_kind: 'reqs-change', citations: [] }),
+    { decision: 'spec-revision', notes: { kind: 'reqs-change', text: 'Scope.' }, citations: [] });
   assert.deepEqual(verdictInput({ decision: 'accept', notes: 'Good.', citations: [] }), { decision: 'accept', notes: 'Good.', citations: [] });
 });

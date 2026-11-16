@@ -219,7 +219,7 @@ export async function buildFirstTurn(d: FirstTurnDeps, o: { task: TaskId; attemp
     if (s !== undefined) sections.push(s);
   }
 
-  // D-P7 (owner, 2026-11-15): a rung deciding an escalation tells a spec change from a scope change by the person's
+  // D-P7 (owner, 2026-11-15): a rung deciding an escalation tells a spec change from a requirements change by the person's
   // requirements and done criteria, so it gets the spec pipeline's input, unless its subject already reads it.
   // The judge checking a spec change (owner, 2026-11-15) gets them too, and the reviser's account of the change.
   const specChange = rung === undefined ? specChangeOf(d.store, task) : undefined;

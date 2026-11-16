@@ -14,7 +14,7 @@
 //   `revised` (a revised card: the escalation is in a card pipeline), that card restarts: the
 //   escalated task cancelled (superseded), as for a delta's revised card below, with the
 //   verdict's carry_snapshot.
-// - kind 'scope-change' with `revised` (the revised spec's groups): the escalation resolves and
+// - kind 'reqs-change' with `revised` (the revised spec's groups): the escalation resolves and
 //   the escalated task returns to queued; waiting_reapproval is set on each of the spec's open
 //   card pipelines (not closed ones, not the spec, G21 as amended); a new instance of the spec's
 //   (non-merge) user check, `approve`, is created and entered by promote: needs-approval with one
@@ -41,7 +41,7 @@
 //   tests instance (nothing of the card ready before); the card pipeline's open tasks are
 //   cancelled (a running worker stopped, 'superseded'); its rounds reset to 0; the revised card
 //   becomes the card input of the new tests (inputs(tests).card's artifact); facts is not
-//   re-run; the next implement instance carries the revision round's scope-change verdict's
+//   re-run; the next implement instance carries the revision round's reqs-change verdict's
 //   carry_snapshot.
 // - 3h (STEP-3-PLAN §3 3h, G483; delta-emit.test.ts): the delta is no longer sent by the test. It is laid as the
 //   revision decompose's `delta` artifact (FakePorts.setArtifact(dec, 'delta', …), standing in for its delta.json)
@@ -63,8 +63,8 @@
 //   the spec with no open node). A qa task that wrote no `defects[]` list (its handoff citations
 //   only) is not defects; in production the gate refuses that handoff (G81, owner 2026-11-15).
 // - Step 2 sub-item 0d (STEP-2-PLAN §3 "0d", G35's open note; §4 Revisions, Land and QA): a
-//   QA pipeline is open at delta time when the scope change came from inside it (its qa task
-//   blocked, the escalation's scope-change verdict requeued that task, and nothing pauses a QA
+//   QA pipeline is open at delta time when the requirements change came from inside it (its qa task
+//   blocked, the escalation's reqs-change verdict requeued that task, and nothing pauses a QA
 //   pipeline: set-reapproval covers card pipelines only). After QA the spec's cards are all
 //   integrated, so the only delta that changes anything then adds cards (cancelled/revised are
 //   refused, above). Pinned: a delta that adds cards once the card join is done (the walk re-enters at a
@@ -74,8 +74,8 @@
 //   the spec stays open (the QA cancel is not G34 (b)'s "every child cancelled" close: the old
 //   join-qa is superseded first), the added card holds the new join-cards, and QA pipelines of
 //   earlier rounds (closed) are untouched. A delta with no QA pipeline open is unchanged (the
-//   "scope change after QA" test: all its QA pipelines are closed). Only an added card cancels
-//   the open QA pipelines: a delta that adds nothing after QA (kept only, after a scope change
+//   "requirements change after QA" test: all its QA pipelines are closed). Only an added card cancels
+//   the open QA pipelines: a delta that adds nothing after QA (kept only, after a requirements change
 //   from QA) re-enters no walk and cancels nothing: the QA pipeline stays open, its requeued qa
 //   task becomes ready (and no worker is stopped), and the spec stays open. Not pinned: the op
 //   order inside the transaction ("before the new cards spawn" is not observable).
@@ -149,9 +149,9 @@ async function threeCards(o: { dependent?: boolean; account?: string; project?: 
   return { spec: specRoot, c1, c2, c3, ...(c4 !== undefined ? { c4 } : {}) };
 }
 
-const scopeChange = (esc: TaskId, revised: CitationGroup[], carry?: boolean) =>
+const reqsChange = (esc: TaskId, revised: CitationGroup[], carry?: boolean) =>
   verdict(esc, 'spec-revision', {
-    notes: { kind: 'scope-change', text: 'drop the --json flag' }, revised, ...(carry !== undefined ? { carry_snapshot: carry } : {}),
+    notes: { kind: 'reqs-change', text: 'drop the --json flag' }, revised, ...(carry !== undefined ? { carry_snapshot: carry } : {}),
   });
 
 type Cards = { spec: TaskId; c1: TaskId; c2: TaskId; c3: TaskId; c4?: TaskId };
@@ -167,7 +167,7 @@ async function untilAccept(o: { carry_snapshot?: boolean; dependent?: boolean } 
   await h.engine.handle(handoff(impl.id, 'blocked'));
   const esc = one(h.store, cards.c2, '@escalation');
   await run(h, esc.id);
-  await h.engine.handle(scopeChange(esc.id, [group('spec v2')], o.carry_snapshot));
+  await h.engine.handle(reqsChange(esc.id, [group('spec v2')], o.carry_snapshot));
   h.engine.promote();
   await answer(h, latest(h.store, cards.spec, 'approve').id, { user: 'accept' });
   await step(h, latest(h.store, cards.spec, 'decompose').id, { outcome: 'done' });
@@ -243,7 +243,7 @@ describe('revisions (§4 Revisions, G21)', () => {
     assert.equal(impl2.carry_snapshot, true);
   });
 
-  it('a scope change pauses the unintegrated cards, parks a re-approval, runs decompose and check-cards again, and ends in an applied delta', async () => {
+  it('a requirements change pauses the unintegrated cards, parks a re-approval, runs decompose and check-cards again, and ends in an applied delta', async () => {
     const { spec, c1, c2, c3 } = await threeCards();
     const impl2 = latest(h.store, c2, 'implement');
     await h.engine.handle(handoff(impl2.id, 'blocked'));
@@ -252,7 +252,7 @@ describe('revisions (§4 Revisions, G21)', () => {
     const issuesBefore = h.ports.issues().length;
     const approvesBefore = instances(h.store, spec, 'approve').length;
 
-    await h.engine.handle(scopeChange(esc.id, [group('spec v2')]));
+    await h.engine.handle(reqsChange(esc.id, [group('spec v2')]));
     assert.deepEqual(h.store.escalations.open(impl2.id), []);
     assert.equal(row(h.store, impl2.id).state, 'queued');
     assert.equal(h.store.pipelines.get(c2)?.waiting_reapproval, true);
@@ -303,7 +303,7 @@ describe('revisions (§4 Revisions, G21)', () => {
     assert.ok(c1 !== undefined);
     const { esc } = await blockedAtImplement(c1);
     const before = h.ports.issues().length;
-    await h.engine.handle(scopeChange(esc.id, [group('spec v2')]));
+    await h.engine.handle(reqsChange(esc.id, [group('spec v2')]));
     h.engine.promote();
     assert.deepEqual(h.ports.issues().slice(before).map((i) => [i.account, i.root]), [['second', specRoot]]);
   });
@@ -312,7 +312,7 @@ describe('revisions (§4 Revisions, G21)', () => {
     const card = h.engine.assign(req({ template: 'software-like', input: [group('the card')] }));
     const spec = specOf(h.store, card);
     const { esc } = await blockedAtImplement(card);
-    await h.engine.handle(scopeChange(esc.id, [group('spec v2, from the card')]));
+    await h.engine.handle(reqsChange(esc.id, [group('spec v2, from the card')]));
     assert.equal(h.store.pipelines.get(card)?.waiting_reapproval, true);
     const approve2 = latest(h.store, spec, 'approve');
     assert.equal(instances(h.store, spec, 'approve').length, 2);
@@ -328,7 +328,7 @@ describe('revisions (§4 Revisions, G21)', () => {
 });
 
 describe('revision rounds: the spec itself (4d review, try 1)', () => {
-  it('a scope change from an escalated spec node supersedes it: after the re-approval one walk, through decompose again', async () => {
+  it('a requirements change from an escalated spec node supersedes it: after the re-approval one walk, through decompose again', async () => {
     const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
     await step(h, one(h.store, spec, 'draft').id, { outcome: 'done', artifacts: { spec: [group('spec v1')] } });
     h.engine.promote();
@@ -337,7 +337,7 @@ describe('revision rounds: the spec itself (4d review, try 1)', () => {
     await step(h, d1.id, { outcome: 'blocked' });
     const esc = one(h.store, spec, '@escalation');
     await run(h, esc.id);
-    await h.engine.handle(scopeChange(esc.id, [group('spec v2')]));
+    await h.engine.handle(reqsChange(esc.id, [group('spec v2')]));
     assert.equal(state(h.store, d1.id), 'cancelled', 'superseded, not requeued: no second walk');
     h.engine.promote();
     const approve2 = latest(h.store, spec, 'approve');
@@ -359,7 +359,7 @@ describe('revision rounds: the spec itself (4d review, try 1)', () => {
     assert.ok(c1 !== undefined && c2 !== undefined);
     await drain(h, {}, { defaults: true, only: (t) => t.root === c1 });
     const { esc } = await blockedAtImplement(c2);
-    await h.engine.handle(scopeChange(esc.id, [group('spec v2')]));
+    await h.engine.handle(reqsChange(esc.id, [group('spec v2')]));
     await h.engine.handle({ kind: 'cancel', task: c2 });
     h.engine.promote();
     assert.equal(one(h.store, spec, 'join-cards').state, 'running', 'every card closed, but the re-approval is pending');
@@ -664,7 +664,7 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
     assert.equal(one(h.store, spec, 'merge-approval').state, 'needs-approval');
   });
 
-  it('G81 (owner, 2026-11-15): a scope change inside an open QA round keeps its `qa`; after re-approval the delta still adds cards', async () => {
+  it('G81 (owner, 2026-11-15): a requirements change inside an open QA round keeps its `qa`; after re-approval the delta still adds cards', async () => {
     const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
     await drain(h, { approve: [{ user: 'accept' }], ci: [ci], qa: [defects('d1')], decompose: [{ outcome: 'done' }, { hold: true }] },
       { defaults: true, only: (t) => t.node !== '@escalation' });
@@ -673,7 +673,7 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
     await h.engine.handle(handoff(latest(h.store, spec, 'decompose').id, 'blocked'));
     const esc = one(h.store, spec, '@escalation');
     await run(h, esc.id);
-    await h.engine.handle(scopeChange(esc.id, [group('spec v2')]));
+    await h.engine.handle(reqsChange(esc.id, [group('spec v2')]));
     const rev = (): unknown => (row(h.store, spec).notes as { revision?: unknown }).revision;
     assert.deepEqual(rev(), { phase: 'reapproval', carry_snapshot: false, qa: qaRoots });
     h.engine.promote();
@@ -769,7 +769,7 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
     assert.ok(h.store.escalations.open().some((e) => h.store.tasks.get(e.task)?.root === spec), 'the refusal escalates');
   });
 
-  it('a scope change after QA: added cards are card pipelines, QA pipelines untouched, land again only after a new join', async () => {
+  it('a requirements change after QA: added cards are card pipelines, QA pipelines untouched, land again only after a new join', async () => {
     const spec = await runSpec([defects('d1'), defects('d2'), defects('d3')]);
     const joinQa = latest(h.store, spec, 'join-qa');
     assert.equal(joinQa.state, 'escalated');
@@ -780,10 +780,10 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
     assert.deepEqual(qaBefore.map(([, s]) => s), ['closed', 'closed', 'closed'], 'no QA pipeline is open (0d: nothing to cancel)');
     const esc = one(h.store, spec, '@escalation');
     await run(h, esc.id);
-    await h.engine.handle(scopeChange(esc.id, [group('spec v3')]));
+    await h.engine.handle(reqsChange(esc.id, [group('spec v3')]));
     assert.equal(state(h.store, joinQa.id), 'cancelled', 'a spec node escalated: superseded');
     assert.deepEqual((row(h.store, spec).notes as { revision?: unknown }).revision, { phase: 'reapproval', carry_snapshot: false },
-      'G81: a spent QA round\'s `qa` is not carried into the scope change');
+      'G81: a spent QA round\'s `qa` is not carried into the requirements change');
     h.engine.promote();
     await answer(h, latest(h.store, spec, 'approve').id, { user: 'accept' });
     await step(h, latest(h.store, spec, 'decompose').id, { outcome: 'done' });
@@ -855,10 +855,10 @@ describe('0d: a delta after QA cancels the stale QA pipeline (G35 open note, §4
 
   /**
    * A spec walked through land and spawn-qa; its one QA pipeline's qa task hands off blocked; the
-   * judge rung's scope change requeues it; re-approval, decompose and check-cards accept. Returns
+   * judge rung's requirements change requeues it; re-approval, decompose and check-cards accept. Returns
    * the spec, the QA pipeline and its qa task (queued, or held running with `running`).
    */
-  async function scopeChangeFromQa(o: { running: boolean; delta: (spec: TaskId) => Partial<CardDelta> }): Promise<{ spec: TaskId; qaRoot: TaskId; qaTask: TaskRow }> {
+  async function reqsChangeFromQa(o: { running: boolean; delta: (spec: TaskId) => Partial<CardDelta> }): Promise<{ spec: TaskId; qaRoot: TaskId; qaTask: TaskRow }> {
     const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
     await drain(h, { approve: [{ user: 'accept' }], ci: [ci], qa: [{ outcome: 'blocked' }] },
       { defaults: true, only: (t) => t.node !== '@escalation' });
@@ -870,8 +870,8 @@ describe('0d: a delta after QA cancels the stale QA pipeline (G35 open note, §4
     assert.equal(latest(h.store, spec, 'join-qa').state, 'running', 'join-qa waits on the QA pipeline');
     const esc = one(h.store, qaRoot, '@escalation');
     await run(h, esc.id);
-    await h.engine.handle(scopeChange(esc.id, [group('spec v2')]));
-    assert.equal(state(h.store, blocked.id), 'queued', 'the scope change requeues the qa task');
+    await h.engine.handle(reqsChange(esc.id, [group('spec v2')]));
+    assert.equal(state(h.store, blocked.id), 'queued', 'the requirements change requeues the qa task');
     assert.equal(h.store.pipelines.get(qaRoot)?.waiting_reapproval, false, 'a QA pipeline is not paused');
     h.engine.promote();
     await answer(h, latest(h.store, spec, 'approve').id, { user: 'accept' });
@@ -893,9 +893,9 @@ describe('0d: a delta after QA cancels the stale QA pipeline (G35 open note, §4
   }
 
   it('a running qa task: the QA pipeline is cancelled, its worker stopped superseded; the spec stays open', async () => {
-    const { spec, qaRoot, qaTask } = await scopeChangeFromQa({ running: true, delta: ADD_X });
+    const { spec, qaRoot, qaTask } = await reqsChangeFromQa({ running: true, delta: ADD_X });
     assert.equal(qaTask.state, 'running');
-    const stopsBefore = 0;   // the delta is applied within scopeChangeFromQa (3h)
+    const stopsBefore = 0;   // the delta is applied within reqsChangeFromQa (3h)
     const cx = addedCard(spec);
 
     assert.equal(h.store.pipelines.get(qaRoot)?.state, 'cancelled', 'the stale QA pipeline is cancelled');
@@ -917,7 +917,7 @@ describe('0d: a delta after QA cancels the stale QA pipeline (G35 open note, §4
   });
 
   it('a queued qa task: the QA pipeline is cancelled with no stopTask for it', async () => {
-    const { spec, qaRoot, qaTask } = await scopeChangeFromQa({ running: false, delta: ADD_X });
+    const { spec, qaRoot, qaTask } = await reqsChangeFromQa({ running: false, delta: ADD_X });
     assert.ok(['queued', 'ready'].includes(qaTask.state), `qa task is ${qaTask.state}`);
     addedCard(spec);
     assert.equal(h.store.pipelines.get(qaRoot)?.state, 'cancelled');
@@ -931,7 +931,7 @@ describe('0d: a delta after QA cancels the stale QA pipeline (G35 open note, §4
   it('a delta that adds nothing (kept only): the QA pipeline stays open, its qa task becomes ready, the spec stays open', async () => {
     let cards: TaskId[] = [];
     let stopsBefore = -1;
-    const { spec, qaRoot, qaTask } = await scopeChangeFromQa({ running: false, delta: (sp) => {
+    const { spec, qaRoot, qaTask } = await reqsChangeFromQa({ running: false, delta: (sp) => {
       cards = h.store.tasks.children(sp).filter((k) => !isQa(k));
       stopsBefore = h.ports.stopped().length;
       return { kept: cards };
@@ -960,7 +960,7 @@ describe('0d: a delta after QA cancels the stale QA pipeline (G35 open note, §4
     const oldClosedAt = h.store.pipelines.get(oldQa)?.closed_at;
     const esc = one(h.store, liveQa, '@escalation');
     await run(h, esc.id);
-    await h.engine.handle(scopeChange(esc.id, [group('spec v2')]));
+    await h.engine.handle(reqsChange(esc.id, [group('spec v2')]));
     h.engine.promote();
     await answer(h, latest(h.store, spec, 'approve').id, { user: 'accept' });
     await step(h, latest(h.store, spec, 'decompose').id, { outcome: 'done' });

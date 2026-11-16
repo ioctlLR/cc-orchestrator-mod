@@ -44,14 +44,14 @@
 //      cancel() ends it; hold() and release() resolve and change nothing (Anthropic types are never held, §5).
 //   S9 (3l; the 3h rulings, 2026-11-05 night: "for 3l, scripted.ts's verdict schema needs `revised`"; G484 amended,
 //      G594; DESIGN §4 Revisions, §10 fleet_verdict): a verdict step also takes
-//        "notes": string | { "kind": "scope-change"|"clarification", "text": string },
+//        "notes": string | { "kind": "reqs-change"|"clarification", "text": string },
 //        "revised"?: [{ "header": string, "file": <a file in scripted/> }]
 //      revised files are checked and copied as S3 and S5 check and copy a handoff's cite files (into spec.artifactDir at
 //      their path under scripted/, cited whole by absolute path, lines [[1, n]]), and the call is fleet_verdict
 //      { decision, target?, notes, revised?, citations: [] }. So a scripted spec-revision on an @escalation rung with a
 //      valid `revised` passes the gate (one allow row) and the engine gets the verdict with those notes and that
-//      `revised`. Control: the same scope change without `revised` is denied by the gate (G484 amended: required on a
-//      scope change), so the attempt fails 'harness' (S7): the script never bypasses the gate's check.
+//      `revised`. Control: the same requirements change without `revised` is denied by the gate (G484 amended: required on a
+//      requirements change), so the attempt fails 'harness' (S7): the script never bypasses the gate's check.
 // Left open: a scripted fleet_escalate or fleet_ask (no step kind); `review` steps for a reviewer typed as
 // Anthropic (none is); answers for nodes reached only after step 2's cut (judge-card).
 //
@@ -305,7 +305,7 @@ describe('ScriptedBackend (G54)', () => {
 
   describe('S9 (3l): a scripted spec-revision with `revised`', () => {
     const SPEC_V2 = '# The spec, revised\n\nsub(a, b) only; mul is dropped.\n';
-    const NOTES = { kind: 'scope-change', text: 'mul is dropped from the scope' };
+    const NOTES = { kind: 'reqs-change', text: 'mul is dropped from the scope' };
     const revisionWorld = (revised: boolean): W => world({
       scripted: {
         'judge.json': JSON.stringify({
@@ -343,7 +343,7 @@ describe('ScriptedBackend (G54)', () => {
       await until('the handle to end', () => ended(handle));
     });
 
-    it('S9 control: the same scope change without `revised` is denied by the gate; the attempt fails harness', async () => {
+    it('S9 control: the same requirements change without `revised` is denied by the gate; the attempt fails harness', async () => {
       const w = revisionWorld(false);
       const esc = await rung(w);
       const spec = specFor(w, esc, 'judge');

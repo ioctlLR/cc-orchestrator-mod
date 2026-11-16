@@ -22,7 +22,7 @@ export function retryCall(deps: HandlerDeps): CallSpec<Req, Record<string, never
       const { task, pipeline } = taskAndPipeline(deps.store, req.task);
       assertPipelineOrEngineer(cfg, pipeline, account);
       if (!RETRYABLE_STATES.has(task.state)) throw conflict(`task ${task.id} is ${task.state}, not retryable`);
-      await guard(() => deps.engine.handle({ kind: 'retry', task: task.id }));
+      await guard(() => deps.engine.handle({ kind: 'retry', task: task.id, by: account }));
       return {};
     },
   };

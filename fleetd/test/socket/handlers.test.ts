@@ -62,7 +62,7 @@
 //   a codeless NotRoutedYet); only the pipeline's own account may cancel it, anyone else → 403.
 //   cancel of a root whose pipeline is closed or cancelled answers 200 (the engine resolves it and
 //   changes nothing, engine.test.ts).
-// - retry { task }: engine.handle({ kind: 'retry', task }). Unknown → 404; allowed for the
+// - retry { task }: engine.handle({ kind: 'retry', task, by }), `by` the attachment's account (a rounds grant names it). Unknown → 404; allowed for the
 //   pipeline's account or the engineer (engineering escalations on the second person's pipelines
 //   reach the owner, §3, §4 Escalation), anyone else → 403; a task not in failed, escalated or
 //   dep-failed → 409 conflict.
@@ -425,7 +425,7 @@ describe('retry (retry.ts)', () => {
     const t = node(h.store, root, { state: 'failed' });
     const a = await h.attach();
     ok(await h.callAs(a, 'retry', { task: t }));
-    assert.deepEqual(h.engine.events, [{ kind: 'retry', task: t }]);
+    assert.deepEqual(h.engine.events, [{ kind: 'retry', task: t, by: 'owner' }]);
   });
 
   it('an unknown task → 404', async () => {
@@ -440,7 +440,7 @@ describe('retry (retry.ts)', () => {
       const h = await start();
       const t = node(h.store, pipeline(h.store), { state });
       ok(await h.callAs(await h.attach(), 'retry', { task: t }));
-      assert.deepEqual(h.engine.events, [{ kind: 'retry', task: t }]);
+      assert.deepEqual(h.engine.events, [{ kind: 'retry', task: t, by: 'owner' }]);
     });
   }
 
@@ -457,7 +457,7 @@ describe('retry (retry.ts)', () => {
     const h = await start();
     const t = node(h.store, pipeline(h.store, 'second', NESTED), { state: 'escalated' });
     ok(await h.callAs(await h.attach(), 'retry', { task: t }));
-    assert.deepEqual(h.engine.events, [{ kind: 'retry', task: t }]);
+    assert.deepEqual(h.engine.events, [{ kind: 'retry', task: t, by: 'owner' }]);
   });
 
   it('the second account may retry her own task', async () => {
@@ -465,7 +465,7 @@ describe('retry (retry.ts)', () => {
     const t = node(h.store, pipeline(h.store, 'second', NESTED), { state: 'failed' });
     const a = await h.attach({ account: 'second' }, PEERS.second);
     ok(await h.callAs(a, 'retry', { task: t }, PEERS.second));
-    assert.deepEqual(h.engine.events, [{ kind: 'retry', task: t }]);
+    assert.deepEqual(h.engine.events, [{ kind: 'retry', task: t, by: 'second' }]);
   });
 
   it("the second account may not retry the owner's task → 403", async () => {

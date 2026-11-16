@@ -3,7 +3,7 @@
 // header of test/templates/delta.test.ts. Pure deciders returning Plans over a read-only View.
 //
 // Records kept on the spec root's `notes` (the root container's): `clarifications` (for the merge
-// report), `revision` (the open revision round: its phase and the scope-change verdict's
+// report), `revision` (the open revision round: its phase and the reqs-change verdict's
 // carry_snapshot); on a card root's `notes`: `carry_next` (the carry_snapshot the next instance
 // of the implement node takes, consumed by the engine when it creates that node).
 
@@ -86,7 +86,7 @@ export function cardPipelines(v: View, spec: TaskId): PipelineRow[] {
  * earlier added items. When that spawn's join is already done (the delta came after the cards
  * integrated, e.g. after QA), the walk re-enters at a new join instance: the spec's open nodes
  * after the join are superseded and land, QA and merge follow the new join, so they wait for the
- * added cards. The spec's open QA pipelines (one whose qa task a scope change requeued) are
+ * added cards. The spec's open QA pipelines (one whose qa task a requirements change requeued) are
  * stale then and cancelled in the same transaction: open tasks cancelled, a live worker stopped
  * 'superseded' through the outbox (STEP-2-PLAN §3 0d, G35); closed ones of earlier rounds are
  * untouched. A delta that adds nothing re-enters no walk and cancels nothing.
@@ -150,7 +150,7 @@ export function implementNode(def: TemplateDef): string {
 
 /**
  * spec-revision from a rung: a clarification is recorded on the spec root and the escalated task
- * retried (or, with a revised card, the card restarted); a scope change (the person's requirements or
+ * retried (or, with a revised card, the card restarted); a requirements change (the person's requirements or
  * done criteria change) pauses the spec's open cards, parks a re-approval carrying the revised spec,
  * and opens a revision round; a spec change (D-P7: the spec changes, the requirements do not) opens the
  * round with no re-approval and no pause.
@@ -167,7 +167,7 @@ export function planRevision(v: View, c: NodeCtx, ev: Verdict): Plan {
     { op: 'resolve', record: rec, resolution: { decision: 'spec-revision', by: esc.rung, notes, revised: ev.revised } }];
   // G594: the reviser's `revised` file is copied from the rung's own artifact dir into the task that holds it.
   if (notes.kind === 'clarification') return [...head, ...clarification(v, spec, e, notes.text, ev, c.task.id)];
-  return [...head, ...scopeChange(v, spec, e, ev, c.task.id, notes.kind === 'spec-change' ? notes.text : undefined)];
+  return [...head, ...reqsChange(v, spec, e, ev, c.task.id, notes.kind === 'spec-change' ? notes.text : undefined)];
 }
 
 function clarification(v: View, spec: TaskId, e: TaskRow, text: string, ev: Verdict, rung: TaskId): Op[] {
@@ -179,22 +179,22 @@ function clarification(v: View, spec: TaskId, e: TaskRow, text: string, ev: Verd
 }
 
 /**
- * A scope change, or with `kept` (D-P7, owner 2026-11-15: a revision that keeps the requirements and done criteria needs
+ * A requirements change, or with `kept` (D-P7, owner 2026-11-15: a revision that keeps the requirements and done criteria needs
  * no re-approval, whatever it does to the spec) a spec change: the approval instance carrying the revised spec is marked
  * REQUIREMENTS_KEPT, so the engine accepts it at entry and decompose follows; the round starts at phase cards and records
  * `spec_change`, so its check-cards judge confirms the requirements are kept with them in hand (owner, 2026-11-15) before
- * the change goes in the merge report (routing.ts specChangeCheck), or turns it into a scope change (planSpecChangeRefused).
+ * the change goes in the merge report (routing.ts specChangeCheck), or turns it into a requirements change (planSpecChangeRefused).
  * Only the escalated card is held (paused) until the delta decides it. Either kind supersedes what an earlier round left
  * open between the approval and the card spawn (a waiting approval, a decompose or check-cards), so exactly one approval
  * is open and it carries the newest spec.
  */
-function scopeChange(v: View, spec: TaskId, e: TaskRow, ev: Verdict, rung: TaskId, kept?: string): Op[] {
+function reqsChange(v: View, spec: TaskId, e: TaskRow, ev: Verdict, rung: TaskId, kept?: string): Op[] {
   const def = v.def(spec);
   const approve = specApproval(def);
-  if (approve === undefined) throw new Error(`scope change on ${spec}: template ${def.name} has no approval to re-run`);
+  if (approve === undefined) throw new Error(`requirements change on ${spec}: template ${def.name} has no approval to re-run`);
   const specName = approve.in?.[0];
   const carriesSpec = specName !== undefined && ev.revised !== undefined;
-  // G81 (owner, 2026-11-15): a scope change inside an open QA defect round keeps its `qa`: the kept defects still need
+  // G81 (owner, 2026-11-15): a requirements change inside an open QA defect round keeps its `qa`: the kept defects still need
   // cards after the re-approval. A spent round's `qa` is not carried (its defects already became cards).
   const prior = revision(v, spec);
   // A spec change while a re-approval is pending joins it: the person's accept is what lifts the cards' pause.
@@ -207,8 +207,8 @@ function scopeChange(v: View, spec: TaskId, e: TaskRow, ev: Verdict, rung: TaskI
   // An escalated card task waits under the pause; one of the spec's own nodes is superseded,
   // since decompose and check-cards run again after the re-approval.
   const first: Op[] = e.root === spec
-    ? (TERMINAL.has(e.state) ? [] : [{ op: 'state', task: e.id, to: 'cancelled', reason: 'superseded by the scope change (§4 Revisions)' }])
-    : retry(e, kept !== undefined ? 'spec change: waits for the delta' : 'scope change: waits for the re-approval');
+    ? (TERMINAL.has(e.state) ? [] : [{ op: 'state', task: e.id, to: 'cancelled', reason: 'superseded by the requirements change (§4 Revisions)' }])
+    : retry(e, kept !== undefined ? 'spec change: waits for the delta' : 'requirements change: waits for the re-approval');
   const stale = staleRoundNodes(v, spec, approve.id, e.id);
   if (kept !== undefined && specName !== undefined) {
     return [
@@ -247,9 +247,9 @@ function staleRoundNodes(v: View, spec: TaskId, approve: string, except: TaskId)
 
 /**
  * D-P7 (owner, 2026-11-15): the judge at a spec change's check-cards found a requirement or done criterion that does not
- * hold under the revised spec (its spec-revision of kind scope-change): the round's delta is dropped, every open card is
+ * hold under the revised spec (its spec-revision of kind reqs-change): the round's delta is dropped, every open card is
  * paused, and the person re-approves the revised spec (the auto-accepted approval instance still holds it), as after a
- * scope change; decompose and check-cards run again after the accept.
+ * requirements change; decompose and check-cards run again after the accept.
  */
 export function planSpecChangeRefused(v: View, c: NodeCtx, ev: Verdict): Plan {
   if (c.task.state !== 'running') throw new Error(`verdict for task ${c.task.id}, which is ${c.task.state}`);

@@ -72,7 +72,7 @@ const VERDICT = {
     decision: { type: 'string', enum: ['accept', 'send-back', 'spec-revision', 'escalate', 'dismiss-defects'] },
     target: { type: 'string', minLength: 1 },
     notes: { type: 'string', minLength: 1, maxLength: CAPS.reason },
-    notes_kind: { type: 'string', enum: ['clarification', 'spec-change', 'scope-change'] },
+    notes_kind: { type: 'string', enum: ['clarification', 'spec-change', 'reqs-change'] },
     revised: { type: 'array', items: GROUP },
     carry_snapshot: { type: 'boolean' },
     rollback_to: { type: 'string', minLength: 1 },
@@ -93,7 +93,7 @@ const ANSWER = {
 /** A local fleet_verdict's arguments as the gate and the engine read them: `notes_kind` folded into `notes`. */
 export function verdictInput(x: Record<string, unknown>): Record<string, unknown> {
   const { notes_kind: kind, ...rest } = x;
-  return kind === 'clarification' || kind === 'spec-change' || kind === 'scope-change' ? { ...rest, notes: { kind, text: x.notes } } : rest;
+  return kind === 'clarification' || kind === 'spec-change' || kind === 'reqs-change' ? { ...rest, notes: { kind, text: x.notes } } : rest;
 }
 
 /**
@@ -118,7 +118,7 @@ export function resultTools(o: { review: boolean; tools?: readonly string[] }): 
     {
       name: 'fleet_verdict',
       schema: VERDICT,
-      description: `End the job with your verdict at a gate or a revision: accept, send-back (with \`target\`, the node it goes back to), spec-revision (with \`notes_kind\`: clarification when the spec stands, spec-change when the spec changes but the person's requirements and done criteria do not, scope-change when those change and the person re-approves; \`revised\` citing the revised file and \`carry_snapshot\`), escalate, or dismiss-defects (Fable's rung only, in a QA defect round: the kept defects are dropped and the spec goes to merge approval; \`notes\` the reason); \`notes\` (at most ${CAPS.reason} characters) for the reasons; \`rollback_to\` a snapshot ref or \`gate\`; \`user_only\` true with escalate (judge rung only) skips Fable; and the citations.`,
+      description: `End the job with your verdict at a gate or a revision: accept, send-back (with \`target\`, the node it goes back to), spec-revision (with \`notes_kind\`: clarification when the spec stands, spec-change when the spec changes but the person's requirements and done criteria do not, reqs-change when those change and the person re-approves; \`revised\` citing the revised file and \`carry_snapshot\`), escalate, or dismiss-defects (Fable's rung only, in a QA defect round: the kept defects are dropped and the spec goes to merge approval; \`notes\` the reason); \`notes\` (at most ${CAPS.reason} characters) for the reasons; \`rollback_to\` a snapshot ref or \`gate\`; \`user_only\` true with escalate (judge rung only) skips Fable; and the citations.`,
     },
     {
       name: 'fleet_answer',

@@ -194,13 +194,14 @@ function resolveAccept(v: View, node: TaskRow, rec: LadderRecord, rung: Rung, ro
  * task's pipeline, so the retried check or join proceeds as a normal round instead of hitting the same limit and climbing
  * the ladder again. Recorded on the pipeline root's notes (`round_grants`, for the merge report); D-P17's per-node
  * escalation cap (D-P17) sends a node's 4th and later escalations to the user rung, so past three only the person grants.
+ * A person's `/fleet retry` of the escalated task grants one the same way, `by` their account (routing.ts planRetry).
  */
-function grantRound(v: View, e: TaskRow, trigger: { kind?: string; round?: unknown } | null, rung: Rung, rec: LadderRecord): Op[] {
+export function grantRound(v: View, e: TaskRow, trigger: { kind?: string; round?: unknown } | null, by: string, rec: LadderRecord): Op[] {
   if (trigger?.kind !== 'rounds' || !ROUNDS.includes(trigger.round as RoundName)) return [];
   const round = trigger.round as RoundName;
   const prior = (v.task(e.root).notes as { round_grants?: unknown } | null)?.round_grants;
   return [{ op: 'grant-round', root: e.root, round },
-    { op: 'patch-notes', task: e.root, patch: { round_grants: [...(Array.isArray(prior) ? prior : []), { round, by: rung, escalation: rec.id }] } }];
+    { op: 'patch-notes', task: e.root, patch: { round_grants: [...(Array.isArray(prior) ? prior : []), { round, by, escalation: rec.id }] } }];
 }
 
 const ROUNDS: readonly RoundName[] = ['test', 'review', 'qa'];

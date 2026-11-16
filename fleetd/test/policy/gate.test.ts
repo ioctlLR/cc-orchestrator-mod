@@ -1158,7 +1158,7 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
     });
 
     // 3k: spec-revision is planned only on an escalation rung, and string notes would read as a clarification.
-    const REVISION_NOTES_OBJ = { kind: 'scope-change', text: 'acceptance 2 changes' };
+    const REVISION_NOTES_OBJ = { kind: 'reqs-change', text: 'acceptance 2 changes' };
     it('gate.revision-rung: spec-revision at a gate or check-cards is denied in-turn (a question rung: no verdict at all)', async () => {
       const reason = 'spec-revision is decided only on a rung deciding an escalation; here, escalate with notes saying what is wrong in the card or spec';
       const c = call('fleet_verdict', { decision: 'spec-revision', notes: REVISION_NOTES_OBJ, citations: [] });
@@ -1219,12 +1219,12 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
       assert.equal((await check(spawned, returned) as { rule?: string }).rule, 'gate.returned');
     });
 
-    it('D-P7 (owner, 2026-11-15): check-cards in a spec change\'s round may answer spec-revision, kind scope-change only', async () => {
+    it('D-P7 (owner, 2026-11-15): check-cards in a spec change\'s round may answer spec-revision, kind reqs-change only', async () => {
       const cc = seedAttempt(h, { type: judge, node: 'check-cards', fn: 'check' });
       const spec = rootOf(cc);
       h.store.db.prepare('UPDATE pipelines SET template_def = ? WHERE root = ?').run(JSON.stringify(h.cfg.templates.get('spec-like')), spec);
       const rev = (n: unknown) => call('fleet_verdict', { decision: 'spec-revision', notes: n, citations: [] });
-      const scope = { kind: 'scope-change', text: 'done criterion 3 no longer holds' };
+      const scope = { kind: 'reqs-change', text: 'done criterion 3 no longer holds' };
       // no spec change open: the rung rule as before
       assert.equal((await check(cc, rev(scope)) as { rule?: string }).rule, 'gate.revision-rung');
       h.store.tasks.update(spec, { notes: { revision: { phase: 'cards', carry_snapshot: false, spec_change: { text: 'split 2', task: 1 } } } });
@@ -1235,13 +1235,13 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
     });
 
     it('gate.revision-notes: spec-revision on an escalation rung needs { kind, text } notes', async () => {
-      const reason = 'a spec-revision\'s notes are { "kind": "scope-change", "text": ... } when the person\'s requirements or done criteria change (the person re-approves), { "kind": "spec-change", "text": ... } when the spec changes but they do not, or { "kind": "clarification", "text": ... } when it only clarifies';
+      const reason = 'a spec-revision\'s notes are { "kind": "reqs-change", "text": ... } when the person\'s requirements or done criteria change (the person re-approves), { "kind": "spec-change", "text": ... } when the spec changes but they do not, or { "kind": "clarification", "text": ... } when it only clarifies';
       const gate = seedAttempt(h, { type: judge, node: 'judge-tests', fn: 'check' });
       const rung = seedAttempt(h, { type: judge, node: '@escalation', fn: 'check', root: rootOf(gate) });
-      assert.deepEqual(await check(rung, call('fleet_verdict', { decision: 'spec-revision', notes: 'scope changed', citations: [] })), { allow: false, rule: 'gate.revision-notes', reason });
+      assert.deepEqual(await check(rung, call('fleet_verdict', { decision: 'spec-revision', notes: 'requirements changed', citations: [] })), { allow: false, rule: 'gate.revision-notes', reason });
       const row = lastRow(rung);
       assert.deepEqual([row.verdict, row.rule, row.reason], ['deny', 'gate.revision-notes', reason]);
-      // 3h (G484, ruled): a scope change needs `revised` citing a file in the reviser's own artifact dir (the policy
+      // 3h (G484, ruled): a requirements change needs `revised` citing a file in the reviser's own artifact dir (the policy
       // tree's artifacts/notes.md here); a clarification's is checked when present, never required. Check order: the
       // rung and notes rules come first, so the calls above (no revised) keep gate.revision-rung and -notes.
       const revised = [{ header: 'The revised spec', citations: [{ path: join(t.artifacts, 'notes.md') }] }];

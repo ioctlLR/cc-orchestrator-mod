@@ -402,12 +402,12 @@ describe('G521: a spawn-time type choice in handle() sees its pipeline', () => {
     const h: H = setup();
     const { specRoot: spec, cards: [c1] } = await specWithCards(h, ['card-1']);
     assert.ok(c1 !== undefined);
-    // Card 1's implement blocks; its judge rung returns a scope change; re-approval, decompose and check-cards accept:
+    // Card 1's implement blocks; its judge rung returns a requirements change; re-approval, decompose and check-cards accept:
     // the round now awaits its delta (delta.test.ts's revisionRound, one card).
     await drain(h, { implement: [{ outcome: 'blocked' }] }, { defaults: true, only: (t) => t.root === c1 && t.node !== '@escalation' });
     const esc = one(h.store, c1, '@escalation');
     await run(h, esc.id);
-    await h.engine.handle(verdict(esc.id, 'spec-revision', { notes: { kind: 'scope-change', text: 'also mul' }, revised: [group('spec v2')] }));
+    await h.engine.handle(verdict(esc.id, 'spec-revision', { notes: { kind: 'reqs-change', text: 'also mul' }, revised: [group('spec v2')] }));
     h.engine.promote();
     await answer(h, latest(h.store, spec, 'approve').id, { user: 'accept' });
     const dec = latest(h.store, spec, 'decompose').id;

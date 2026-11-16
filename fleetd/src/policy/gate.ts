@@ -35,7 +35,7 @@
 //
 // 3h (test/templates/delta-emit.test.ts D-G1–D-G3, R-G1): in a revision round the decompose's list output is delta.json,
 // checked with checkDelta and deltaRefusal; a spec-revision's `revised` (G484, amended) must cite a file of the reviser's
-// own artifact dir, required on a scope change and checked when present on a clarification.
+// own artifact dir, required on a requirements change and checked when present on a clarification.
 //
 // The streak lives in memory per attempts row; whoever ends an attempt calls attemptEnded(attempt)
 // to drop it. The gate starts no timers (the daemon runs sweep once at start) and never writes tasks.state.
@@ -116,9 +116,9 @@ export class GateError extends Error {
 
 /** The tools whose citations are validated at the check (§4a Out). */
 const RESULT_TOOLS = new Set(['fleet_handoff', 'fleet_ask', 'fleet_verdict', 'fleet_answer', 'fleet_escalate', 'ask_parent']);
-const SPEC_CHANGE_NOTES = 'here a spec-revision says the spec change does not keep the person\'s requirements and done criteria: notes { "kind": "scope-change", "text": ... } naming the requirement or done criterion; the person then re-approves';
+const SPEC_CHANGE_NOTES = 'here a spec-revision says the spec change does not keep the person\'s requirements and done criteria: notes { "kind": "reqs-change", "text": ... } naming the requirement or done criterion; the person then re-approves';
 const REVISION_RUNG = 'spec-revision is decided only on a rung deciding an escalation; here, escalate with notes saying what is wrong in the card or spec';
-const REVISION_NOTES = 'a spec-revision\'s notes are { "kind": "scope-change", "text": ... } when the person\'s requirements or done criteria change (the person re-approves), { "kind": "spec-change", "text": ... } when the spec changes but they do not, or { "kind": "clarification", "text": ... } when it only clarifies';
+const REVISION_NOTES = 'a spec-revision\'s notes are { "kind": "reqs-change", "text": ... } when the person\'s requirements or done criteria change (the person re-approves), { "kind": "spec-change", "text": ... } when the spec changes but they do not, or { "kind": "clarification", "text": ... } when it only clarifies';
 
 const ABORTED = 'the call was aborted; its ask is withdrawn';
 const ABORTED_BEFORE = 'the call was aborted before it could be asked';
@@ -395,11 +395,11 @@ export class PolicyGate {
     if (call.tool === 'fleet_verdict' && call.input.decision === 'spec-revision' && this.#specChangeCheck(task)) {
       // D-P7 (owner, 2026-11-15): the judge confirming a spec change answers "the requirements change" this way only.
       const n = call.input.notes as { kind?: unknown } | undefined;
-      if (typeof n !== 'object' || n === null || n.kind !== 'scope-change') return { allow: false, rule: 'gate.revision-notes', reason: SPEC_CHANGE_NOTES };
+      if (typeof n !== 'object' || n === null || n.kind !== 'reqs-change') return { allow: false, rule: 'gate.revision-notes', reason: SPEC_CHANGE_NOTES };
     } else if (call.tool === 'fleet_verdict' && call.input.decision === 'spec-revision') {
       if (task.node !== ESCALATION_NODE) return { allow: false, rule: 'gate.revision-rung', reason: REVISION_RUNG };
       const n = call.input.notes as { kind?: unknown } | undefined;
-      if (typeof n !== 'object' || n === null || (n.kind !== 'scope-change' && n.kind !== 'spec-change' && n.kind !== 'clarification')) {
+      if (typeof n !== 'object' || n === null || (n.kind !== 'reqs-change' && n.kind !== 'spec-change' && n.kind !== 'clarification')) {
         return { allow: false, rule: 'gate.revision-notes', reason: REVISION_NOTES };
       }
       const why = revisedError(call.input.revised, n.kind, ref.ctx.task.artifactDir);

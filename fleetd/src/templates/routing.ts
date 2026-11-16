@@ -9,7 +9,7 @@ import { TERMINAL, type AttemptFailure, type RoundName, type Rung, type TaskId }
 import type { TaskRow } from '../store/tasks.ts';
 import { DEFECTS } from './artifacts.ts';
 import type { EngineEvent } from './engine.ts';
-import { ESCALATION_NODE, QUESTION_NODE, isRungNode, recordOf, supersedeTask, landingRung, nextRung, notesText, openRungNode, requeue, withRollback } from './ladder.ts';
+import { ESCALATION_NODE, QUESTION_NODE, grantRound, isRungNode, recordOf, supersedeTask, landingRung, nextRung, notesText, openRungNode, requeue, withRollback } from './ladder.ts';
 import { planSpecChangeRefused } from './delta.ts';
 import { SPEC_APPROVALS, planEvent as planPlain, planJoin as planPlainJoin, type NodeCtx, type TemplateNodeCtx } from './plain.ts';
 import type { AppendFields, Op, Plan, View } from './plan.ts';
@@ -129,7 +129,7 @@ function planVerdict(v: View, c: TemplateNodeCtx, ev: Extract<NodeEvent, { kind:
       return [head, escalate(c.task, { kind: 'verdict-escalate', notes }, ev.user_only === true ? 'user' : nextRung('judge'))];
     case 'spec-revision':
       // D-P7 (owner, 2026-11-15): the judge confirming a spec change finds the requirements change after all.
-      if (specChangeCheck(revision(v, c.pipeline.root), c.def, c.node.id) && typeof ev.notes === 'object' && ev.notes.kind === 'scope-change') {
+      if (specChangeCheck(revision(v, c.pipeline.root), c.def, c.node.id) && typeof ev.notes === 'object' && ev.notes.kind === 'reqs-change') {
         return planSpecChangeRefused(v, c, ev);
       }
       throw new Error(`spec-revision at template check ${c.node.id}: revisions are routed from a ladder rung in step 1 (G35)`);
@@ -330,17 +330,21 @@ export function planParked(t: TaskRow, ev: Extract<EngineEvent, { kind: 'parked'
 /**
  * `/fleet retry` (§10 fleet_retry; the socket's retry): a failed, escalated or dep-failed task
  * returns to queued (ladder.ts requeue: a new start, one more attempt at max_attempts). An
- * escalated task's open escalations are resolved and their open rung nodes cancelled.
+ * escalated task's open escalations are resolved and their open rung nodes cancelled; one that a round limit raised
+ * grants one more round of that kind, `by` the retrying account (owner, 2026-11-15: a person's retry asks it to run again).
  */
-export function planRetry(v: View, t: TaskRow): Plan {
+export function planRetry(v: View, t: TaskRow, by = 'user'): Plan {
   if (!RETRYABLE_STATES.has(t.state)) throw new Error(`retry of task ${t.id}, which is ${t.state}: not retryable`);
   const ops: Op[] = [];
   if (t.state === 'escalated') {
+    let granted = false;   // one round per retry, and one notes patch (grantRound reads round_grants from the view)
     for (const e of v.openEscalations(t.id)) {
       const rec = { kind: 'escalation', id: e.id } as const;
       const node = openRungNode(v, t.root, ESCALATION_NODE, rec);
+      const grant: Op[] = granted ? [] : grantRound(v, t, e.trigger as { kind?: string; round?: unknown } | null, by, rec);
+      granted ||= grant.length > 0;
       ops.push({ op: 'resolve', record: rec, resolution: { decision: 'retry', by: 'user' } },
-        ...(node ? supersedeTask(node, 'superseded by a retry') : []));
+        ...(node ? supersedeTask(node, 'superseded by a retry') : []), ...grant);
     }
   }
   return [...ops, ...requeue(t, 'retry')];
@@ -432,7 +436,7 @@ function requireRunning(t: TaskRow, what: string): void {
 
 // ---- revision rounds (records on the spec root's notes; delta.ts writes them) ----
 
-/** Whether the pipeline has a revision round open: from the scope change until its delta is applied. */
+/** Whether the pipeline has a revision round open: from the requirements change until its delta is applied. */
 export function revisionOpen(v: View, root: TaskId): boolean {
   const phase = revisionPhase(v, root);
   return phase !== undefined && phase !== 'spent';
@@ -451,7 +455,7 @@ export function revisionHolds(v: View, t: TaskRow): boolean {
 }
 
 /** `qa` (G81): set on a QA defect round, the roots of the QA pipelines that found defects. */
-/** `spec_change` (D-P7): set by a spec change (delta.ts scopeChange) until its check-cards judge decides it. */
+/** `spec_change` (D-P7): set by a spec change (delta.ts reqsChange) until its check-cards judge decides it. */
 export interface RevisionRecord {
   phase: 'reapproval' | 'cards' | 'delta' | 'spent'; carry_snapshot: boolean; qa?: TaskId[];
   spec_change?: { text: string; task: TaskId };

@@ -28,7 +28,7 @@
 //   - engine.ts        EngineDeps.onAttemptEnded?: (attempt: number) => void, called with the
 //                      attempts row id wherever the engine ends an attempt row, after the
 //                      commit (the daemon wires it to PolicyGate.attemptEnded)
-//   - engine.ts        verdict event: notes: string | { kind: 'clarification' | 'scope-change';
+//   - engine.ts        verdict event: notes: string | { kind: 'clarification' | 'reqs-change';
 //                      text: string }   (G21's `notes.kind`)
 //   - engine.ts        CardDelta.added becomes { card: CitationGroup[]; deps?: TaskId[]
 //                      /* existing card roots */; after?: number[] /* earlier items of added */ }[]
@@ -572,6 +572,22 @@ describe('a retry of a rounds-exhausted escalation grants one more round (owner,
     const r5 = latest(h.store, card, 'review');
     assert.equal(r5.state, 'escalated');
     assert.equal(trigger(r5).limit, 4);
+  });
+
+  it('a person\'s /fleet retry of the exhausted gate grants one round, by their account', async () => {
+    const card = await cardAt(h, 'judge-tests', { 'judge-tests': [sb, sb, sb] });
+    const jt4 = latest(h.store, card, 'judge-tests');
+    await h.engine.handle(verdict(jt4.id, 'send-back', { target: 'tests' }));
+    const [esc] = h.store.escalations.open(jt4.id);
+    const rung = one(h.store, card, '@escalation');
+    await h.engine.handle({ kind: 'retry', task: jt4.id, by: 'owner' });
+    assert.equal(state(h.store, jt4.id), 'queued');
+    assert.equal(state(h.store, rung.id), 'cancelled', 'the open rung is superseded');
+    assert.equal(h.store.pipelines.get(card)?.round_limits.test, 4, 'exactly one more test round');
+    assert.deepEqual(grants(card), [{ round: 'test', by: 'owner', escalation: esc!.id }]);
+    await run(h, jt4.id);
+    await h.engine.handle(verdict(jt4.id, 'send-back', { target: 'tests' }));
+    assert.equal(state(h.store, jt4.id), 'done', 'the send-back proceeds as a normal round');
   });
 });
 
