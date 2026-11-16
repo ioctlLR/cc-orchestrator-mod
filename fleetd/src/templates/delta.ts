@@ -298,6 +298,14 @@ export function dismissRefusal(rev: RevisionRecord | undefined, rung: Rung, reas
   return null;
 }
 
+/**
+ * Whether these labels leave a kept defect undismissed: a partial dismissal, which retries the escalated task
+ * (ladder.ts retryEscalated), so it is routable only where the rung's accept is (ladder.ts acceptRefusal).
+ */
+export function leavesSome(rev: RevisionRecord | undefined, labels: unknown): boolean {
+  return Array.isArray(labels) && undismissed(rev).some((d) => !labels.includes(d.label));
+}
+
 /** The round's kept defects not yet dismissed (G81 labels; empty for a round without labels). */
 export function undismissed(rev: RevisionRecord | undefined): KeptDefect[] {
   return (rev?.defects ?? []).filter((d) => !(rev?.dismissed ?? []).some((x) => x.label === d.label));
@@ -331,12 +339,13 @@ export function planDismissDefects(v: View, c: NodeCtx, ev: DismissEvent): Plan 
   const entry = { qa: rev?.qa, by, rung: esc.rung, reason, escalation: rec.id,
     ...(chosen !== undefined ? { defects: (rev?.defects ?? []).filter((d) => chosen.includes(d.label)) } : {}) };
   const qaDismissals = [...(Array.isArray(prior) ? prior : []), entry];
-  if (chosen !== undefined && undismissed(rev).some((d) => !chosen.includes(d.label))) {
+  if (leavesSome(rev, chosen)) {
+    const chosenLabels = chosen as string[];
     return [
-      ...closeRung(c.task, `dismissed ${chosen.join(', ')}`),
-      { op: 'resolve', record: rec, resolution: { decision: 'dismiss-defects', by: esc.rung, notes: reason, defects: chosen } },
+      ...closeRung(c.task, `dismissed ${chosenLabels.join(', ')}`),
+      { op: 'resolve', record: rec, resolution: { decision: 'dismiss-defects', by: esc.rung, notes: reason, defects: chosenLabels } },
       { op: 'patch-notes', task: spec, patch: {
-        revision: { ...rev, dismissed: [...rev?.dismissed ?? [], ...chosen.map((label) => ({ label, by, reason }))] },
+        revision: { ...rev, dismissed: [...rev?.dismissed ?? [], ...chosenLabels.map((label) => ({ label, by, reason }))] },
         qa_dismissals: qaDismissals,
       } },
       ...retryEscalated(v, c.task, rec, esc.rung, undefined, ''),

@@ -4,7 +4,7 @@
 // - A template check (plain.ts): accept; send-back only when the node names a send_back target.
 // - An escalation at the user rung (ladder.ts): accept retries the escalated task (ladder.ts acceptRefusal), with one
 //   more round when a round limit raised it; no send-back (not routed at a rung); dismiss-defects while delta.ts
-//   dismissRefusal allows it, with the round's kept defects by label.
+//   dismissRefusal allows it, with the round's kept defects by label (only all of them when accept is not routable).
 // - A question at the user rung: none (the person answers the question itself).
 
 import type { Rung, TaskId } from '../../domain.ts';
@@ -67,7 +67,8 @@ function escalationOptions(store: Store, task: TaskRow): CheckOptions {
   else refused.accept = noAccept;
   const noDismiss = dismissRefusal(revision, esc.rung, 'reason given at submit');
   if (noDismiss === null) {
-    const defects = (revision?.defects ?? []).map((d): DefectChoice => {
+    // A partial dismissal retries the escalated task, so per-defect choices only where that is routable; else all of them.
+    const defects = noAccept !== null ? [] : (revision?.defects ?? []).map((d): DefectChoice => {
       const gone = revision?.dismissed?.find((x) => x.label === d.label);
       return { label: d.label, description: d.description, ...(gone ? { dismissed: { by: gone.by, reason: gone.reason } } : {}) };
     });

@@ -116,7 +116,7 @@
 //       defects; routing.ts planJoinRelease), after the existing-cards record, one section per such QA pipeline: its
 //       latest done task declaring `defects[]` (triage), its handoff summary (the triage summary) quoted inside a fence,
 //       its defects.json (owner, 2026-11-15) cited whole and delivered with each defect's citations (the delivered list
-//       names the delivered files, 3l); nothing inline. A list failing checkDefects: only defects.json, and fleetd's note.
+//       names the delivered files, 3l); nothing inline (but QA6's labelled list, from fleetd's record). A list failing checkDefects: only defects.json, and fleetd's note.
 //   QA2 The output line names a QA defect round and delta.json; a revision round without `qa` has no defects section.
 //   QA3 A hostile triage summary or defect header never reaches a line outside the fences.
 //   QA5 (owner, 2026-11-15) An escalation rung over a task of an open QA round (phase cards or delta) gets the same defects

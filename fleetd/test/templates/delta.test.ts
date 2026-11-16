@@ -824,7 +824,23 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
     assert.equal(cardsOf(spec).length, before.length, 'no card added');
   });
 
-  it('per-defect dismissal: a list naming every kept defect is the dismissal of all; a requirements change carries the labels and dismissals', async () => {
+  it('per-defect dismissal: one list naming every kept defect is the dismissal of all: merge approval', async () => {
+    const { spec, before, dec } = await twoDefects();
+    await h.engine.handle(handoff(dec.id, 'blocked'));
+    const judge = latest(h.store, spec, '@escalation');
+    await run(h, judge.id);
+    await h.engine.handle(verdict(judge.id, 'escalate', { notes: 'up' }));
+    const fable = latest(h.store, spec, '@escalation');
+    await run(h, fable.id);
+    await h.engine.handle(verdict(fable.id, 'dismiss-defects', { notes: 'both fixed', defects: ['D1', 'D2'] }));
+    assert.deepEqual(revOf(spec), { phase: 'spent', carry_snapshot: false });
+    assert.deepEqual((dismissalsOf(spec)[0]!.defects as { label: string }[]).map((d) => d.label), ['D1', 'D2']);
+    h.engine.promote();
+    assert.equal(one(h.store, spec, 'merge-approval').state, 'needs-approval');
+    assert.equal(cardsOf(spec).length, before.length);
+  });
+
+  it('per-defect dismissal: a requirements change carries the labels and dismissals', async () => {
     const { spec, dec, qaRoot } = await twoDefects();
     await h.engine.handle(handoff(dec.id, 'blocked'));
     const judge = latest(h.store, spec, '@escalation');

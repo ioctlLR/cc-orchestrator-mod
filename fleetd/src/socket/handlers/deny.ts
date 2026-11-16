@@ -7,7 +7,7 @@ import { z } from 'zod';
 import type { CallSpec } from '../protocol.ts';
 import { checkOptions } from './check-actions.ts';
 import { assertPendingUserCheck, conflict, exactlyOne, guard, idSchema, peerAccount, strict } from './common.ts';
-import { dismissRefusal } from '../../templates/delta.ts';
+import { dismissRefusal, leavesSome } from '../../templates/delta.ts';
 import type { HandlerDeps } from './index.ts';
 
 // G81 (owner, 2026-11-15): `dismiss_defects` with a check at the user rung of an escalation from a QA defect round dismisses
@@ -43,7 +43,8 @@ export function denyCall(deps: HandlerDeps): CallSpec<Req, Record<string, never>
       if (refused !== undefined) throw conflict(refused);
       const defects = Array.isArray(req.dismiss_defects) ? req.dismiss_defects : undefined;
       if (decision === 'dismiss-defects' && opts.escalation !== undefined) {
-        const why = dismissRefusal(opts.escalation.revision, opts.escalation.rung, req.notes ?? '', defects);
+        const why = dismissRefusal(opts.escalation.revision, opts.escalation.rung, req.notes ?? '', defects)
+          ?? (leavesSome(opts.escalation.revision, defects) ? opts.refused.accept ?? null : null);
         if (why !== null) throw conflict(why);
       }
       await guard(() => deps.engine.handle({ kind: 'user-check', task: task.id, decision, notes: req.notes, by, ...(defects ? { defects } : {}) }));

@@ -874,7 +874,13 @@ describe('deny (deny.ts)', () => {
       assert.match(r.text, why);
     }
     refused(await h.callAs(a, 'deny', { check: c, notes: 'x', dismiss_defects: [] }), 400, 'bad_request');
+    // Some of them retries the escalated task, as accept does: refused while it is not escalated.
+    const notRetryable = await h.callAs(a, 'deny', { check: c, notes: 'x', dismiss_defects: ['D2'] });
+    refused(notRetryable, 409, 'conflict');
+    assert.match(notRetryable.text, /is needs-input, not escalated/);
     assert.equal(h.engine.events.length, 0);
+    const esc = h.store.escalations.get((h.store.tasks.get(c)!.trigger as { escalation: number }).escalation)!;
+    h.store.db.prepare(`UPDATE tasks SET state = 'escalated' WHERE id = ?`).run(esc.task);
     ok(await h.callAs(a, 'deny', { check: c, notes: 'false positive', dismiss_defects: ['D2'] }));
     assert.deepEqual(h.engine.events, [{ kind: 'user-check', task: c, decision: 'dismiss-defects', notes: 'false positive', by: 'owner', defects: ['D2'] }]);
   });

@@ -1210,7 +1210,12 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
         assert.deepEqual([r.allow, r.rule], [false, 'gate.dismiss-defects']);
         assert.match(r.reason ?? '', re);
       };
-      await some(labelled, ['D2']);
+      // Some of them retries the escalated task: refused while it is not escalated (here it is running).
+      await some(labelled, ['D2']);   // D1 already dismissed: D2 is the rest, so all of them (no retry)
+      const none = { ...labelled, dismissed: [] };
+      await some(none, ['D2'], /not escalated/);
+      h.store.db.prepare(`UPDATE tasks SET state = 'escalated' WHERE id = ?`).run(escalated.task);
+      await some(none, ['D2']);
       await some(labelled, ['D9'], /D9 is not a kept defect of this round; its labels are D1, D2/);
       await some(labelled, ['D1'], /D1 is already dismissed/);
       await some(labelled, [], /lists the labels/);
