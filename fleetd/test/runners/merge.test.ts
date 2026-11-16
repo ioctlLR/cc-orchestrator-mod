@@ -67,9 +67,10 @@
 //     (re-review nit). [§4 Merge "A PR the user merged on the forge, which fleetd detects by
 //     polling, counts as the approval"]
 //   - mergeEvent: merged → { kind: 'script', task, ok: true }; failed → { kind: 'script', task, ok: false,
-//     report }; target-taken and target-conflict → { kind: 'script', task, ok: false, report } naming the moved
-//     target (and the conflicted files), so routing escalates them to the user as script-failed: the engine has no
-//     re-QA or project-judge route for them yet (G241), and a null left the task running with nothing to move it.
+//     report }; target-taken → { kind: 'script', task, ok: false, reland: true, report }, which routing sends back
+//     through land and QA (G241); target-conflict → { kind: 'script', task, ok: false, report } naming the files, so
+//     routing escalates it to the user as script-failed: no project-judge route yet (G241), and a null left the task
+//     running with nothing to move it.
 //
 // Left open: the merge commit's message and trailers; the worktree after a conflict (markers left or the
 // merge aborted); (the clone following a pr merge and the forge's target before the
@@ -260,8 +261,9 @@ describe('merge: the target moved', { skip: SKIP, timeout: 120_000 }, () => {
     assert.ok(r.mergesInside >= 1, 'the git merge ran inside it');
     assert.equal(fs.existsSync(path.join(sp.rec.gitDir, 'MERGE_HEAD')), false, 'no merge left in progress');
     assert.equal(sh(sp.rec.worktree, ['status', '--porcelain'], { GIT_DIR: sp.rec.gitDir, GIT_WORK_TREE: sp.rec.worktree }), '', 'clean');
-    const ev = mergeEvent(sp.merge, o) as { kind: string; ok: boolean; report: string };
-    assert.equal(ev.kind === 'script' && ev.ok, false, 'G241: no route back to QA yet, so a failed script for the user');
+    const ev = mergeEvent(sp.merge, o) as { kind: string; ok: boolean; report: string; reland?: boolean };
+    assert.equal(ev.kind === 'script' && ev.ok, false);
+    assert.equal(ev.reland, true, 'G241: routing sends it back through land and QA');
     assert.match(ev.report, /moved since QA and was merged into the spec branch/);
   });
 

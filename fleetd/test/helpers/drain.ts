@@ -46,7 +46,7 @@ export type Answer =
       artifacts?: Record<string, unknown> }                                             // handoff
   | { decision: Decision; target?: string; notes?: string; revised?: CitationGroup[]; carry_snapshot?: boolean;
       rollback_to?: string; user_only?: boolean; citations?: CitationGroup[] }          // verdict
-  | { ok: boolean; report?: string; conflict?: { groups: CitationGroup[] }; artifacts?: Record<string, unknown> } // script
+  | { ok: boolean; report?: string; conflict?: { groups: CitationGroup[] }; reland?: boolean; artifacts?: Record<string, unknown> } // script
   | { user: 'accept' | 'send-back'; notes?: string; by?: AccountName }                  // user-check
   | { external: 'success' | 'failure' }                                                 // external
   | { hold: true }                                         // claim and start, then leave it running
@@ -104,7 +104,7 @@ export function toEvent(h: Harness, t: TaskRow, a: Answer): EngineEvent | undefi
   }
   if ('ok' in a) {
     fillArtifacts(h, t, a.artifacts);
-    return { kind: 'script', task: t.id, ok: a.ok, report: a.report, conflict: a.conflict };
+    return { kind: 'script', task: t.id, ok: a.ok, report: a.report, conflict: a.conflict, ...(a.reland !== undefined ? { reland: a.reland } : {}) };
   }
   if ('user' in a) {
     const account = h.store.pipelines.get(t.root)?.account;

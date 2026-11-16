@@ -144,6 +144,11 @@ function planScript(v: View, c: TemplateNodeCtx, ev: Extract<NodeEvent, { kind: 
   if (c.task.performer?.kind !== 'script') throw new Error(`script result for task ${c.task.id}, not performed by a script`);
   const head = end(c.task, 'done');
   if (ev.ok) return [head, ...complete(c, 'script ok', v)];
+  const land = ev.reland === true ? c.def.nodes.find((n) => n.by === 'script:land') : undefined;
+  if (land !== undefined) {                                                                 // §4 Merge: target taken in → QA again (G241)
+    return [head, { op: 'state', task: c.task.id, to: 'done', reason: 'the target moved and was taken in: land and QA again' },
+      { op: 'append', after: c.task.id, node: land.id, fields: { notes: { report: ev.report ?? '' } } }];
+  }
   if (c.node.on_conflict !== undefined) return [head, ...integrateFailed(c, ev)];
   if (c.node.function === 'check' && (c.node.send_back ?? []).length > 0) {                 // §4 Outcomes: red pre-judge → fix
     return [head, ...sendBackCounted(c, { target: firstTarget(c.node), fields: { notes: { report: ev.report ?? '' } }, reason: 'red run' })];

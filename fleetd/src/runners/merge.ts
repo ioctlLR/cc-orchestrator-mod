@@ -24,8 +24,9 @@
 // - pollForge: each user check with `approval: merge` (by its pipeline's template_def) in needs-approval on
 //   a pr project whose PR is MERGED on the forge at the spec branch's head gets user-check accept by the
 //   pipeline's account; merged at another head it is no approval.
-// - run() delivers nothing; mergeEvent() maps an outcome to the engine's event: the two outcomes the engine has
-//   no route for yet (G241) are a failed script with a report, so they escalate to the user as script-failed.
+// - run() delivers nothing; mergeEvent() maps an outcome to the engine's event: target-taken is a failed script with
+//   `reland` (routing appends the template's land again: land, QA, merge approval, merge); target-conflict, with no
+//   project-judge route yet (G241), a failed script with a report, so it escalates to the user as script-failed.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -65,10 +66,11 @@ export interface MergeDeps {
 export function mergeEvent(task: TaskRow, o: MergeOutcome): EngineEvent {
   if (o.kind === 'merged') return { kind: 'script', task: task.id, ok: true };
   if (o.kind === 'failed') return { kind: 'script', task: task.id, ok: false, report: o.report };
-  // G241: no engine route back to QA or the project judge yet, so the user decides; never left running with no event.
+  // G241: the spec branch changed after QA, so routing sends it back through land and QA (then merge approval).
   if (o.kind === 'target-taken') {
-    return { kind: 'script', task: task.id, ok: false, report: `the merge target moved since QA and was merged into the spec branch (now ${o.head}): QA it again before merging` };
+    return { kind: 'script', task: task.id, ok: false, reland: true, report: `the merge target moved since QA and was merged into the spec branch (now ${o.head}): QA it again before merging` };
   }
+  // No project-judge route yet (G241's other half): the user decides; never left running with no event.
   return { kind: 'script', task: task.id, ok: false, report: `the merge target moved since QA and conflicts with the spec branch in: ${o.files.join(', ')}` };
 }
 

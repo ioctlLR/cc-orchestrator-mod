@@ -69,7 +69,9 @@ export type EngineEvent =
   | { kind: 'parked'; task: TaskId; ask: number } | { kind: 'unparked'; task: TaskId; ask: number }
   | { kind: 'attempt-failed'; task: TaskId; failure: AttemptFailure; handoff?: unknown }
   | { kind: 'outage'; task: TaskId; reason?: string }                                    // no attempt used (§4 Escalation); reason defaults to an endpoint outage
-  | { kind: 'script'; task: TaskId; ok: boolean; report?: string; conflict?: { groups: CitationGroup[] } }
+  | { kind: 'script'; task: TaskId; ok: boolean; report?: string; conflict?: { groups: CitationGroup[] };
+      /** merge's target-taken (G241): the spec branch changed after QA, so land and QA run again. */
+      reland?: boolean }
   | { kind: 'user-check'; task: TaskId; decision: 'accept' | 'send-back' | 'dismiss-defects'; notes?: string; by: AccountName; defects?: string[] }
   | { kind: 'external'; task: TaskId; status: 'success' | 'failure' }
   | { kind: 'delta'; root: TaskId; delta: CardDelta; from?: TaskId /* the writer, whose card files are copied (3h) */ }

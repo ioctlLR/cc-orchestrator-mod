@@ -154,6 +154,15 @@ const MERGEABLE: TemplateDef = {
     { id: 'merge', function: 'act', by: 'script:merge' },
   ],
 };
+const LANDABLE: TemplateDef = {
+  name: 'landable', input: 'brief', workspace: 'git',
+  nodes: [
+    { id: 'a', function: 'produce', by: 'fact-gatherer', in: ['brief'] },
+    { id: 'land', function: 'act', by: 'script:land' },
+    { id: 'merge-approval', function: 'check', by: 'user', approval: 'merge' },
+    { id: 'merge', function: 'act', by: 'script:merge' },
+  ],
+};
 const EXT_SB: TemplateDef = {
   name: 'ext-sb', input: 'brief', workspace: 'git',
   nodes: [
@@ -199,7 +208,7 @@ function setup(): H {
   const cfg = loadConfig(BASIC_CONFIG, loadDeps());
   assert.deepEqual(cfg.errors, [], 'the basic config tree loads cleanly');
   cfg.projects.set(SAM_PROJECT, { key: SAM_PROJECT, account: 'second' });
-  for (const t of [DEFAULTS_T, MERGEABLE, EXT_SB, LEAF, TWO_SPAWNS, RESPAWN]) cfg.templates.set(t.name, structuredClone(t));
+  for (const t of [DEFAULTS_T, MERGEABLE, LANDABLE, EXT_SB, LEAF, TWO_SPAWNS, RESPAWN]) cfg.templates.set(t.name, structuredClone(t));
   const ports = new FakePorts({ store });
   const engine = new TemplateEngine({ store, config: () => cfg, ports, clock, steering: () => false });
   return { clock, store, cfg, ports, engine };
@@ -664,6 +673,38 @@ describe('merge approval (G15)', () => {
     await step(h, merge.id, { ok: true });
     assert.equal(h.store.pipelines.get(root)?.state, 'closed');
     assert.equal(state(h.store, root), 'done');
+  });
+
+  it('G241: a merge that took a moved target in (reland) goes back through land, then merge approval again, then merge', async () => {
+    const root = h.engine.assign(req({ template: 'landable' }));
+    await step(h, one(h.store, root, 'a').id, { outcome: 'done' });
+    h.engine.promote();
+    await step(h, one(h.store, root, 'land').id, { ok: true });
+    h.engine.promote();
+    await answer(h, one(h.store, root, 'merge-approval').id, { user: 'accept' });
+    const merge1 = one(h.store, root, 'merge');
+    await step(h, merge1.id, { ok: false, reland: true, report: 'the merge target moved since QA' });
+    assert.equal(state(h.store, merge1.id), 'done');
+    const land2 = latest(h.store, root, 'land');
+    assert.equal(instances(h.store, root, 'land').length, 2);
+    assert.deepEqual(h.store.tasks.deps(land2.id), [merge1.id]);
+    assert.deepEqual(land2.notes, { report: 'the merge target moved since QA' });
+    await step(h, land2.id, { ok: true });
+    h.engine.promote();
+    const ma2 = latest(h.store, root, 'merge-approval');
+    assert.equal(ma2.state, 'needs-approval', 'report mode asks again: what merges is no longer what was approved');
+    await answer(h, ma2.id, { user: 'accept' });
+    await step(h, latest(h.store, root, 'merge').id, { ok: true });
+    assert.equal(h.store.pipelines.get(root)?.state, 'closed');
+  });
+
+  it('G241: reland in a template with no land node escalates as script-failed', async () => {
+    const { root, ma } = await toMergeApproval();
+    await answer(h, ma.id, { user: 'accept' });
+    const merge = one(h.store, root, 'merge');
+    await step(h, merge.id, { ok: false, reland: true, report: 'moved' });
+    assert.equal(state(h.store, merge.id), 'escalated');
+    assert.deepEqual(instances(h.store, root, 'land'), []);
   });
 
   it('standing: accepts on entry with no issue, and the merge is ready in the same promote', async () => {
