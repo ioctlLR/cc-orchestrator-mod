@@ -175,18 +175,36 @@ export function planRungEvent(v: View, c: NodeCtx, ev: RungEvent): Plan {
  * rollback when the verdict names one; for a failed effect (ruling 3) the effect is re-issued.
  */
 function resolveAccept(v: View, node: TaskRow, rec: LadderRecord, rung: Rung, rollback: string | undefined, notes: string): Plan {
+  const head: Op[] = [...closeRung(node, `${rung} accepted`), { op: 'resolve', record: rec, resolution: { decision: 'accept', by: rung, notes } }];
+  return [...head, ...retryEscalated(v, node, rec, rung, rollback, notes)];
+}
+
+/**
+ * What a rung's accept does after the rung closes: a failed effect is re-issued, else the escalated task is retried
+ * (with one more round when a round limit raised it). Also the tail of a partial dismissal (delta.ts planDismissDefects).
+ */
+export function retryEscalated(v: View, node: TaskRow, rec: LadderRecord, rung: Rung, rollback: string | undefined, notes: string): Op[] {
   const esc = escalationRow(v, rec);
   const e = v.task(esc.task);
-  const head: Op[] = [...closeRung(node, `${rung} accepted`), { op: 'resolve', record: rec, resolution: { decision: 'accept', by: rung, notes } }];
   const effect = (esc.trigger as { kind?: string; op?: Op } | null);
-  if (effect?.kind === 'effect' && effect.op !== undefined) return [...head, effect.op];
+  if (effect?.kind === 'effect' && effect.op !== undefined) return [effect.op];
   if (e.state !== 'escalated') throw new Error(`accept on rung ${node.id}: task ${e.id} is ${e.state}, not escalated`);
   const retry: Op[] = [
     ...grantRound(v, e, effect, rung, rec),
     ...(notes !== '' ? [{ op: 'patch-notes', task: e.id, patch: { guidance: { by: rung, notes } } } as Op] : []),
     ...requeue(e, `retry: ${rung} accepted`),
   ];
-  return [...head, ...withRollback(v, e, rollback, retry)];
+  return withRollback(v, e, rollback, retry);
+}
+
+/**
+ * Why a rung's accept cannot be routed (retryEscalated throws), or null: a failed effect is re-issued; anything else
+ * needs its task still escalated. The socket's accept checks it first (409, not a hidden 500).
+ */
+export function acceptRefusal(trigger: unknown, escalatedState: TaskRow['state'] | undefined, task: TaskId): string | null {
+  const t = trigger as { kind?: string; op?: unknown } | null;
+  if (t?.kind === 'effect' && t.op !== undefined) return null;
+  return escalatedState === 'escalated' ? null : `task ${task} is ${escalatedState ?? 'gone'}, not escalated, so there is nothing to retry; cancel the pipeline or leave it`;
 }
 
 /**

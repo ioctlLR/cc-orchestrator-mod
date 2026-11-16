@@ -6,6 +6,7 @@
 import { z } from 'zod';
 
 import type { CallSpec } from '../protocol.ts';
+import { checkOptions } from './check-actions.ts';
 import {
   askScopeSchema, assertPendingUserCheck, assertPipelineAccount, conflict, exactlyOne, guard, idSchema,
   notFound, peerAccount, strict,
@@ -47,6 +48,9 @@ export function approveCall(deps: HandlerDeps): CallSpec<Req, Record<string, nev
       }
 
       const task = assertPendingUserCheck(deps.store, req.check!, by, deps.config());
+      // The engine refuses an accept it cannot route; checked here so the person gets the reason (409), not a hidden 500.
+      const refused = checkOptions(deps.store, task).refused.accept;
+      if (refused !== undefined) throw conflict(refused);
       await guard(() => deps.engine.handle({ kind: 'user-check', task: task.id, decision: 'accept', by }));
       return {};
     },

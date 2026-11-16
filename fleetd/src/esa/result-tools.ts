@@ -77,6 +77,7 @@ const VERDICT = {
     carry_snapshot: { type: 'boolean' },
     rollback_to: { type: 'string', minLength: 1 },
     user_only: { type: 'boolean' },
+    defects: { type: 'array', items: { type: 'string' } },
     citations: { type: 'array', items: GROUP },
   },
   required: ['decision', 'notes', 'citations'],
@@ -118,7 +119,7 @@ export function resultTools(o: { review: boolean; tools?: readonly string[] }): 
     {
       name: 'fleet_verdict',
       schema: VERDICT,
-      description: `End the job with your verdict at a gate or a revision: accept, send-back (with \`target\`, the node it goes back to), spec-revision (with \`notes_kind\`: clarification when the spec stands, spec-change when the spec changes but the person's requirements and done criteria do not, reqs-change when those change and the person re-approves; \`revised\` citing the revised file and \`carry_snapshot\`), escalate, or dismiss-defects (Fable's rung only, in a QA defect round: the kept defects are dropped and the spec goes to merge approval; \`notes\` the reason); \`notes\` (at most ${CAPS.reason} characters) for the reasons; \`rollback_to\` a snapshot ref or \`gate\`; \`user_only\` true with escalate (judge rung only) skips Fable; and the citations.`,
+      description: `End the job with your verdict at a gate or a revision: accept, send-back (with \`target\`, the node it goes back to), spec-revision (with \`notes_kind\`: clarification when the spec stands, spec-change when the spec changes but the person's requirements and done criteria do not, reqs-change when those change and the person re-approves; \`revised\` citing the revised file and \`carry_snapshot\`), escalate, or dismiss-defects (Fable's rung only, in a QA defect round: \`notes\` the reason; \`defects\` the labels of the kept defects that need no card, e.g. ["D2"]; with every kept defect dismissed, or \`defects\` left out, the spec goes to merge approval, otherwise the escalated task is retried with those marked dismissed); \`notes\` (at most ${CAPS.reason} characters) for the reasons; \`rollback_to\` a snapshot ref or \`gate\`; \`user_only\` true with escalate (judge rung only) skips Fable; and the citations.`,
     },
     {
       name: 'fleet_answer',

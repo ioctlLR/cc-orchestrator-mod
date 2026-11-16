@@ -155,6 +155,32 @@ describe('helpers', () => {
     expect(itemBody({ issue, events: [], pending: [{ kind: 'question', id: 1, task: 2, question: 'q' }] }, undefined, null)).not.toContain('Dismiss');
   });
 
+  it("a check renders only the actions fleetd lists (owner, 2026-11-15), the kept defects escaped, with checkboxes", () => {
+    const issue = { id: 9, title: 't', kind: 'escalation', state: 'open', root: 40 };
+    const rung = { kind: 'check', task: 44, node: '@escalation', actions: [
+      { decision: 'accept', label: 'Retry task 43 (node check-cards)' },
+      { decision: 'dismiss-defects', label: 'Dismiss kept QA defects', defects: [
+        { label: 'D1', description: 'dates <b>off</b>' },
+        { label: 'D2', description: 'flaky', dismissed: { by: 'fable', reason: 'already <i>fixed' } }] }] };
+    const page = itemBody({ issue, events: [], pending: [rung] }, undefined, null);
+    expect(page).toContain('Retry task 43 (node check-cards)');
+    expect(page).not.toContain('Send back');
+    expect(page).toContain('<input type="checkbox" class="defect" value="D1"> D1: dates &#60;b&#62;off&#60;/b&#62;');
+    expect(page).not.toContain('value="D2"');   // already dismissed: shown, not offered
+    expect(page).toContain('D2: flaky (dismissed by fable: already &#60;i&#62;fixed)');
+    expect(page).toContain('&#34;dismiss_defects&#34;:&#34;ticked&#34;');
+    // A template check without send_back (a merge approval): Accept only.
+    const merge = itemBody({ issue, events: [], pending: [{ kind: 'check', task: 50, node: 'merge-approval', actions: [{ decision: 'accept', label: 'Accept' }] }] }, undefined, null);
+    expect(merge).toContain('&#34;approve&#34;');
+    expect(merge).not.toContain('&#34;deny&#34;');
+    expect(merge).not.toContain('<textarea');
+    // A round fleetd did not label: dismiss all, as before.
+    const old = itemBody({ issue, events: [], pending: [{ ...rung, actions: [{ decision: 'dismiss-defects', label: 'x', defects: [] }] }] }, undefined, null);
+    expect(old).toContain('&#34;dismiss_defects&#34;:true');
+    // No actions (a question's rung): nothing to press.
+    expect(itemBody({ issue, events: [], pending: [{ kind: 'check', task: 45, node: '@question', actions: [] }] }, undefined, null)).not.toContain('data-act="{&#34;call&#34;:&#34;approve');
+  });
+
   it('D-P7: a drafted-spec notice offers Cancel pipeline while the pipeline is open, whatever came after it', () => {
     const issue = { id: 8, title: 'Spec drafted', kind: 'spec-drafted', state: 'open', root: 12 };
     const notice = { at: 1, kind: 'spec-drafted', text: 'The spec goes on to cards' };
@@ -181,6 +207,12 @@ describe('helpers', () => {
     expect(parseAct({ call: 'deny', check: 2, notes: '  ', dismiss_defects: true })).toBeNull();
     expect(parseAct({ call: 'deny', ask: 1, notes: 'x', dismiss_defects: true })).toBeNull();
     expect(parseAct({ call: 'deny', check: 2, notes: 'x', dismiss_defects: 'yes' })).toBeNull();
+    // Owner, 2026-11-15: or some of them, by fleetd's labels.
+    expect(parseAct({ call: 'deny', check: 2, notes: 'x', dismiss_defects: ['D2'] })).toEqual({ call: 'deny', body: { check: 2, notes: 'x', dismiss_defects: ['D2'] } });
+    expect(parseAct({ call: 'deny', check: 2, notes: 'x', dismiss_defects: [] })).toBeNull();
+    expect(parseAct({ call: 'deny', check: 2, notes: 'x', dismiss_defects: ['D0'] })).toBeNull();
+    expect(parseAct({ call: 'deny', check: 2, notes: 'x', dismiss_defects: ['<b>'] })).toBeNull();
+    expect(parseAct({ call: 'deny', check: 2, notes: 'x', dismiss_defects: 'ticked' })).toBeNull();
     expect(parseAct({ call: 'answer', question: 3, text: 'postgres' })).toEqual({ call: 'answer', body: { question: 3, text: 'postgres' } });
     expect(parseAct({ call: 'answer', question: 3, text: '  ' })).toBeNull();
     expect(parseAct({ call: 'approve', ask: -1 })).toBeNull();

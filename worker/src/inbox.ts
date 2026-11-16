@@ -75,6 +75,11 @@ document.addEventListener('click', (e) => {
   const ta = b.closest('.box').querySelector('textarea');
   if (body.call === 'answer') { if (!ta.value.trim()) return; body.text = ta.value; }
   if (body.call === 'deny' && ta && ta.value.trim()) body.notes = ta.value;
+  if (body.dismiss_defects === 'ticked') {
+    const ticked = [...b.closest('.box').querySelectorAll('input.defect:checked')].map((i) => i.value);
+    if (!ticked.length) { const o = b.closest('.box').querySelector('.out'); o.textContent = 'Tick the defects to dismiss first.'; o.className = 'out err'; return; }
+    body.dismiss_defects = ticked;
+  }
   if (body.dismiss_defects && !body.notes) { const o = b.closest('.box').querySelector('.out'); o.textContent = 'Write the reason first: it goes in the merge report.'; o.className = 'out err'; return; }
   if (body.call === 'cancel' && !confirm('Cancel pipeline ' + body.task + '? This cannot be undone.')) return;
   act(b, body);
@@ -95,11 +100,41 @@ ${button('Approve once', { call: 'approve', ask: p.id, scope: 'once' })}${button
 <textarea rows="3" aria-label="Your answer"></textarea>${button('Send answer', { call: 'answer', question: p.id })}${out}</div>`;
   }
   if (p.kind === 'check') {
-    return `<div class="box"><b>Waiting on your check</b>: ${s(p.node)} (task ${Number(p.task)}). Read the report below first.
+    const head = `<div class="box"><b>Waiting on your check</b>: ${s(p.node)} (task ${Number(p.task)}). Read the report below first.`;
+    // An older fleetd lists no actions: the buttons it always offered.
+    if (!Array.isArray(p.actions)) {
+      return `${head}
 <textarea rows="2" aria-label="Notes for a send-back (optional)" placeholder="Notes if you send it back (optional)"></textarea>
 ${button('Accept', { call: 'approve', check: p.task })}${button('Send back', { call: 'deny', check: p.task })}${p.node === '@escalation' ? button('Dismiss the kept QA defects', { call: 'deny', check: p.task, dismiss_defects: true }) : ''}${out}</div>`;
+    }
+    return `${head}${checkActions(Number(p.task), p.actions.filter(isPlainObject))}${out}</div>`;
   }
   return '';
+}
+
+/** The decisions fleetd accepts on this check (socket/handlers/check-actions.ts), and nothing else. */
+function checkActions(task: number, actions: Record<string, unknown>[]): string {
+  if (!actions.length) return '<p class="mute">Nothing to decide here: answer the question above, or cancel the pipeline.</p>';
+  const back = actions.some((a) => a.decision === 'send-back');
+  const dismiss = actions.find((a) => a.decision === 'dismiss-defects');
+  const notes = back || dismiss
+    ? `<textarea rows="2" aria-label="Notes" placeholder="${dismiss ? 'Your reason (needed to dismiss defects; it goes in the merge report)' : 'Notes if you send it back (optional)'}"></textarea>` : '';
+  const buttons = actions.map((a) => {
+    if (a.decision === 'accept') return button(String(a.label ?? 'Accept'), { call: 'approve', check: task });
+    if (a.decision === 'send-back') return button(String(a.label ?? 'Send back'), { call: 'deny', check: task });
+    return '';
+  }).join('');
+  let defects = '';
+  if (dismiss) {
+    const list = (Array.isArray(dismiss.defects) ? dismiss.defects : []).filter(isPlainObject);
+    // A round fleetd did not label: all or nothing, as before.
+    defects = !list.length ? button('Dismiss all kept QA defects', { call: 'deny', check: task, dismiss_defects: true })
+      : `<fieldset><legend>Kept QA defects: tick those that need no card</legend>${list.map((d) => isPlainObject(d.dismissed)
+        ? `<div class="mute">${s(d.label)}: ${s(d.description)} (dismissed by ${s(d.dismissed.by)}: ${s(d.dismissed.reason)})</div>`
+        : `<label><input type="checkbox" class="defect" value="${s(d.label)}"> ${s(d.label)}: ${s(d.description)}</label><br>`).join('')}</fieldset>
+${button('Dismiss the ticked defects', { call: 'deny', check: task, dismiss_defects: 'ticked' })}`;
+  }
+  return `\n${notes}\n${buttons}${defects}`;
 }
 
 /** The check's report: the text of fleetd's `report` artifact on the check task (runners/check-report.ts). */
@@ -174,8 +209,11 @@ export function parseAct(b: unknown): { call: 'approve' | 'deny' | 'answer' | 'i
   if (b.call === 'deny') {
     if ((ask === undefined) === (check === undefined)) return null;
     // G81: a dismissal of a QA round's kept defects at the user rung; fleetd checks it is one (deny.ts, delta.ts).
+    // `true` dismisses them all; a list names fleetd's labels (D1, D2, ...).
     if (b.dismiss_defects !== undefined) {
-      return b.dismiss_defects === true && check !== undefined && notes?.trim() ? { call: 'deny', body: { check, notes, dismiss_defects: true } } : null;
+      const d = b.dismiss_defects;
+      const ok = d === true || (Array.isArray(d) && d.length > 0 && d.length <= 200 && d.every((l) => typeof l === 'string' && /^D[1-9][0-9]{0,3}$/.test(l)));
+      return ok && check !== undefined && notes?.trim() ? { call: 'deny', body: { check, notes, dismiss_defects: d } } : null;
     }
     return { call: 'deny', body: { ...(ask !== undefined ? { ask } : { check }), ...(notes ? { notes } : {}) } };
   }

@@ -297,6 +297,9 @@ export function node(store: Store, root: TaskId, opts: {
 
 /** A pending user check (performer user, fn check, needs-approval) in `root`'s pipeline. */
 export function userCheck(store: Store, root: TaskId, state: TaskState = 'needs-approval'): TaskId {
+  // Its template node sends back to draft, as the spec's approve does (socket check-actions.ts reads it).
+  store.db.prepare(`UPDATE pipelines SET template_def = ? WHERE root = ? AND template_def = '{}'`)
+    .run(JSON.stringify({ nodes: [{ id: 'approve', function: 'check', by: 'user', send_back: ['draft'] }] }), root);
   return node(store, root, { fn: 'check', performer: { kind: 'user' }, state, node: 'approve' });
 }
 

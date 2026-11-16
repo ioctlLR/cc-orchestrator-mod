@@ -639,7 +639,7 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
       && (h.ports.artifact(latest(h.store, k, 'qa').id, 'defects[]') as unknown[]).length > 0);
     assert.equal(found.length, 1);
     const rev = (row(h.store, spec).notes as { revision?: { phase: string; qa?: TaskId[] } }).revision;
-    assert.deepEqual(rev, { phase: 'cards', carry_snapshot: false, qa: found });
+    assert.deepEqual(rev, { phase: 'cards', carry_snapshot: false, qa: found, defects: [{ label: 'D1', qa: found[0], description: 'd1' }] });
     const before = cardsOf(spec).map((p) => p.root);
     const dec = latest(h.store, spec, 'decompose');
     assert.equal(dec.state, 'running');
@@ -675,10 +675,11 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
     await run(h, esc.id);
     await h.engine.handle(reqsChange(esc.id, [group('spec v2')]));
     const rev = (): unknown => (row(h.store, spec).notes as { revision?: unknown }).revision;
-    assert.deepEqual(rev(), { phase: 'reapproval', carry_snapshot: false, qa: qaRoots });
+    const labels = [{ label: 'D1', qa: qaRoots[0], description: 'd1' }];
+    assert.deepEqual(rev(), { phase: 'reapproval', carry_snapshot: false, qa: qaRoots, defects: labels });
     h.engine.promote();
     await answer(h, latest(h.store, spec, 'approve').id, { user: 'accept' });
-    assert.deepEqual(rev(), { phase: 'cards', carry_snapshot: false, qa: qaRoots }, 'the re-approval keeps the QA record');
+    assert.deepEqual(rev(), { phase: 'cards', carry_snapshot: false, qa: qaRoots, defects: labels }, 'the re-approval keeps the QA record');
     const dec = latest(h.store, spec, 'decompose');
     // Still a QA round: a delta adding nothing is refused, one adding a card is applied.
     h.ports.setArtifact(dec.id, 'delta', delta({ kept: before, added: [{ card: [group('fix-d1')] }] }));
@@ -753,6 +754,92 @@ describe('QA rounds (§4 Land and QA, Escalation defaults)', () => {
     await run(h, fable.id);
     await assert.rejects(h.engine.handle(verdict(fable.id, 'dismiss-defects', { notes: 'x' })), /not in an open QA defect round/);
     assert.equal(state(h.store, fable.id), 'running', 'nothing changed');
+  });
+
+  // ---- per-defect dismissal (owner, 2026-11-15; spec 274) ----
+
+  type Rev = { phase: string; defects?: { label: string; qa: TaskId; description: string }[]; dismissed?: { label: string; by: string; reason: string }[] };
+  const revOf = (spec: TaskId): Rev => (row(h.store, spec).notes as { revision: Rev }).revision;
+  const dismissalsOf = (spec: TaskId): Record<string, unknown>[] => (row(h.store, spec).notes as { qa_dismissals?: Record<string, unknown>[] }).qa_dismissals ?? [];
+
+  /** QA keeps two defects in one run; the re-entry decompose is held running. */
+  async function twoDefects(): Promise<{ spec: TaskId; qaRoot: TaskId; before: TaskId[]; dec: TaskRow }> {
+    const spec = h.engine.assign(req({ template: 'spec-like', input: 'requirements' }));
+    await drain(h, { approve: [{ user: 'accept' }], ci: [ci], qa: [defects('dates off by one', 'flaky clock test')], decompose: [{ outcome: 'done' }, { hold: true }] },
+      { defaults: true, only: (t) => t.node !== '@escalation' });
+    const qaRoot = h.store.tasks.children(spec).find((k) => h.store.pipelines.get(k)?.template === 'qa-like') as TaskId;
+    return { spec, qaRoot, before: cardsOf(spec).map((p) => p.root), dec: latest(h.store, spec, 'decompose') };
+  }
+
+  it('spec 274 replayed: D1 and D2 kept, the delta covers D1, check-cards escalates, Fable dismisses D2 only; check-cards is retried, accepts, and D1\'s card spawns', async () => {
+    const { spec, qaRoot, before, dec } = await twoDefects();
+    assert.deepEqual(revOf(spec).defects, [{ label: 'D1', qa: qaRoot, description: 'dates off by one' }, { label: 'D2', qa: qaRoot, description: 'flaky clock test' }]);
+    h.ports.setArtifact(dec.id, 'delta', delta({ kept: before, added: [{ card: [group('fix-dates')] }] }));
+    await h.engine.handle(handoff(dec.id, 'done'));
+    const checkCards = latest(h.store, spec, 'check-cards');
+    await step(h, checkCards.id, { decision: 'escalate', notes: 'D2 has no card' });
+    const fable = latest(h.store, spec, '@escalation');
+    await run(h, fable.id);
+    await assert.rejects(h.engine.handle(verdict(fable.id, 'dismiss-defects', { notes: 'x', defects: ['D7'] })), /D7 is not a kept defect/);
+    await h.engine.handle(verdict(fable.id, 'dismiss-defects', { notes: 'the clock test is flaky, not the code', defects: ['D2'] }));
+    // The round stays open with D2 marked; the escalated check-cards is retried, as the rung's accept would.
+    assert.equal(revOf(spec).phase, 'cards');
+    assert.deepEqual(revOf(spec).dismissed, [{ label: 'D2', by: 'fable', reason: 'the clock test is flaky, not the code' }]);
+    assert.equal(state(h.store, checkCards.id), 'queued');
+    assert.deepEqual(dismissalsOf(spec).map((x) => ({ ...x, escalation: undefined })), [{ qa: [qaRoot], by: 'fable', rung: 'fable',
+      reason: 'the clock test is flaky, not the code', escalation: undefined, defects: [{ label: 'D2', qa: qaRoot, description: 'flaky clock test' }] }]);
+    assert.ok(h.store.escalations.open().every((e) => h.store.tasks.get(e.task)?.root !== spec), 'the escalation is resolved');
+    await step(h, checkCards.id, { decision: 'accept' });
+    assert.equal(revOf(spec).phase, 'spent');
+    assert.equal(cardsOf(spec).length, before.length + 1, 'D1\'s card spawned');
+  });
+
+  it('per-defect dismissal: one by one; an empty delta is still refused while D1 is undismissed; dismissing the last one releases to merge approval', async () => {
+    const { spec, before, dec } = await twoDefects();
+    await h.engine.handle(handoff(dec.id, 'blocked', { summary: 'D2 is not real' }));
+    const judge = latest(h.store, spec, '@escalation');
+    await run(h, judge.id);
+    await h.engine.handle(verdict(judge.id, 'escalate', { notes: 'a call for the person', user_only: true }));
+    const user = latest(h.store, spec, '@escalation');
+    h.engine.promote();
+    await h.engine.handle({ kind: 'user-check', task: user.id, decision: 'dismiss-defects', notes: 'not real', by: 'owner', defects: ['D2'] } as never);
+    assert.equal(state(h.store, dec.id), 'queued', 'the escalated decompose is retried');
+    // Its delta adds nothing while D1 stands: refused at the effect (escalated), the round left open.
+    h.ports.setArtifact(dec.id, 'delta', delta({ kept: before }));
+    await step(h, dec.id, { outcome: 'done' });
+    await step(h, latest(h.store, spec, 'check-cards').id, { decision: 'accept' });
+    assert.equal(revOf(spec).phase, 'delta');
+    const refusedRung = latest(h.store, spec, '@escalation');
+    await run(h, refusedRung.id);
+    await h.engine.handle(verdict(refusedRung.id, 'escalate', { notes: 'up' }));
+    const fable = latest(h.store, spec, '@escalation');
+    await run(h, fable.id);
+    await assert.rejects(h.engine.handle(verdict(fable.id, 'dismiss-defects', { notes: 'x', defects: ['D2'] })), /D2 is already dismissed/);
+    // D1 is the last undismissed one: the labels cover the rest, so this is the dismissal of all of them.
+    await h.engine.handle(verdict(fable.id, 'dismiss-defects', { notes: 'card 1 fixed it', defects: ['D1'] }));
+    assert.deepEqual(revOf(spec), { phase: 'spent', carry_snapshot: false });
+    assert.deepEqual(dismissalsOf(spec).map((x) => (x.defects as { label: string }[]).map((d) => d.label)), [['D2'], ['D1']]);
+    h.engine.promote();
+    assert.equal(one(h.store, spec, 'merge-approval').state, 'needs-approval');
+    assert.equal(cardsOf(spec).length, before.length, 'no card added');
+  });
+
+  it('per-defect dismissal: a list naming every kept defect is the dismissal of all; a requirements change carries the labels and dismissals', async () => {
+    const { spec, dec, qaRoot } = await twoDefects();
+    await h.engine.handle(handoff(dec.id, 'blocked'));
+    const judge = latest(h.store, spec, '@escalation');
+    await run(h, judge.id);
+    await h.engine.handle(verdict(judge.id, 'escalate', { notes: 'up' }));
+    const fable = latest(h.store, spec, '@escalation');
+    await run(h, fable.id);
+    await h.engine.handle(verdict(fable.id, 'dismiss-defects', { notes: 'D1 dup', defects: ['D1'] }));
+    await step(h, dec.id, { outcome: 'blocked' });
+    const again = latest(h.store, spec, '@escalation');
+    await run(h, again.id);
+    await h.engine.handle(reqsChange(again.id, [group('spec v2')]));
+    assert.deepEqual(revOf(spec), { phase: 'reapproval', carry_snapshot: false, qa: [qaRoot],
+      defects: [{ label: 'D1', qa: qaRoot, description: 'dates off by one' }, { label: 'D2', qa: qaRoot, description: 'flaky clock test' }],
+      dismissed: [{ label: 'D1', by: 'fable', reason: 'D1 dup' }] });
   });
 
   it('G81: a QA round\'s delta that adds no card is refused (escalated), the round left open', async () => {

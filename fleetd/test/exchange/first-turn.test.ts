@@ -123,6 +123,9 @@
 //       sections; Fable's role lines offer dismiss-defects, the judge's say only Fable or the person may dismiss.
 //   QA4 (owner, 2026-11-15) Check-cards in a QA defect round (its in_artifacts hold `cards[]`) gets the same defects
 //       sections, fenced the same way, and no existing-cards record; outside a QA round it gets none.
+//   QA6 (owner, 2026-11-15: per-defect dismissal) With the record's labels (`defects`), each section quotes, fenced, its
+//       kept defects as "D<n>: description", a dismissed one with who, why and "needs no card"; Fable's role line names
+//       the labels not yet dismissed. A hostile description or reason stays inside the fences.
 //
 // Open: send-back notes (`notes: { review, from }`) and a judge's revised card citations are not part of
 // the first turn yet (5c/6c decide where they go); earlier handoffs as one-off exchange files (F7); the task
@@ -1044,6 +1047,23 @@ describe('G81 QA1–QA3: decompose in a QA defect round sees the kept defects an
     const r3 = rungOver(plain, 'fable');
     const t3 = await buildWith(plain.f, r3.node, r3.attempt, r3.exch, { role: { type: claudeType('fable', ['Read']) } });
     assert.ok(!t3.text.includes('found defects') && !/dismiss-defects/.test(t3.text), 'outside a QA round: no defects, no dismissal');
+  });
+
+  it('QA6: with fleetd\'s labels, the kept defects are listed fenced, a dismissed one marked; Fable is told the labels left', async () => {
+    const q = qaFixture();
+    q.f.store.tasks.update(q.spec, { notes: { revision: { phase: 'cards', carry_snapshot: false, qa: [q.qaRoot],
+      defects: [{ label: 'D1', qa: q.qaRoot, description: DESCRIPTION }, { label: 'D2', qa: q.qaRoot, description: hostile('description') }],
+      dismissed: [{ label: 'D2', by: 'fable', reason: hostile('reason') }] } } });
+    const c = checkCardsOf(q);
+    const t = await buildWith(q.f, c.check, c.attempt, c.exch, {});
+    assert.ok(allFenced(t.text, `D1: ${DESCRIPTION}`), t.text);
+    assert.ok(allFenced(t.text, 'D2 (dismissed by fable, needs no card; reason: '), t.text);
+    assert.deepEqual(outsideFences(t.text).filter((l) => l.includes(HOSTILE)), []);
+    assert.ok(outsideFences(t.text).some((l) => /fleetd's labels/.test(l) && /needs no card/.test(l)), t.text);
+    const fable = rungOver(q, 'fable');
+    const f = await buildWith(q.f, fable.node, fable.attempt, fable.exch, { role: { type: claudeType('fable', ['Read']) } });
+    assert.ok(outsideFences(f.text).some((l) => /not yet dismissed: D1\)/.test(l) && /\["D2"\]/.test(l)), f.text);
+    assert.ok(allFenced(f.text, `D1: ${DESCRIPTION}`), 'the rung sees the labels too');
   });
 
   it('QA3: a hostile triage summary and defect header stay inside the fences', async () => {

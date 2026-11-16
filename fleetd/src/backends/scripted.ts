@@ -4,7 +4,7 @@
 //
 // - Refused without --dev (G54). Answers come from <config>/scripted/<type name>.json: { "<node id>": Step[] }, a
 //   step being { handoff: { outcome, summary, review?, cite?: [{ header, file }] } } or { verdict: { decision,
-//   target?, notes } }.
+//   target?, notes, defects? } }.
 // - Which answer: the node's list at index i = how many earlier tasks of that node (lower seq) the task's pipeline
 //   holds, so a send-back's second instance takes the second step and a restart changes nothing (no cursor).
 // - Everything is checked before launch resolves: a missing or unreadable file, a node it does not list, an index past
@@ -51,7 +51,7 @@ type VerdictNotes = string | { kind: 'reqs-change' | 'spec-change' | 'clarificat
 interface Cite { header: string; src: string }
 type Step =
   | { kind: 'handoff'; outcome: Outcome; summary: string; review?: 'accept' | 'changes'; cites: Cite[] }
-  | { kind: 'verdict'; decision: Decision; target?: string; notes: VerdictNotes; revised?: Cite[] };
+  | { kind: 'verdict'; decision: Decision; target?: string; notes: VerdictNotes; revised?: Cite[]; defects?: string[] };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -178,9 +178,11 @@ export class ScriptedBackend implements AgentBackend {
         revised.push({ header: c.header, src: this.#citeFile(dir, c.file, bad) });
       }
       if (v.target !== undefined && typeof v.target !== 'string') throw bad(`${node}[${i}]: target is a node id`);
+      if (v.defects !== undefined && !(Array.isArray(v.defects) && v.defects.every((d) => typeof d === 'string'))) throw bad(`${node}[${i}]: defects is a list of labels`);
       return {
         kind: 'verdict', decision: v.decision as Decision, notes: n as VerdictNotes,
         ...(typeof v.target === 'string' ? { target: v.target } : {}), ...(v.revised !== undefined ? { revised } : {}),
+        ...(v.defects !== undefined ? { defects: v.defects as string[] } : {}),
       };
     }
     throw bad(`${node}[${i}]: a step is { handoff } or { verdict }`);
@@ -232,7 +234,8 @@ export class ScriptedBackend implements AgentBackend {
       revised = step.revised && this.#copy(spec, step.revised);
       call = {
         tool: 'fleet_verdict',
-        input: { decision: step.decision, ...(step.target !== undefined ? { target: step.target } : {}), notes: step.notes, ...(revised !== undefined ? { revised } : {}), citations: [] },
+        input: { decision: step.decision, ...(step.target !== undefined ? { target: step.target } : {}), notes: step.notes, ...(revised !== undefined ? { revised } : {}),
+          ...(step.defects !== undefined ? { defects: step.defects } : {}), citations: [] },
       };
     }
     const r = await this.#d.gate.check(this.#ref(spec), call, { signal: new AbortController().signal, callId: `scripted-${spec.attemptId}` });
@@ -246,7 +249,7 @@ export class ScriptedBackend implements AgentBackend {
     }
     return {
       kind: 'verdict', task: spec.task.id, decision: step.decision, ...(step.target !== undefined ? { target: step.target } : {}),
-      notes: step.notes, ...(revised !== undefined ? { revised } : {}), citations: r.pinned ?? [],
+      notes: step.notes, ...(revised !== undefined ? { revised } : {}), ...(step.defects !== undefined ? { defects: step.defects } : {}), citations: r.pinned ?? [],
     };
   }
 

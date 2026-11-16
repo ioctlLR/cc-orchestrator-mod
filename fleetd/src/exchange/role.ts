@@ -16,7 +16,7 @@ import type { TaskRow } from '../store/tasks.ts';
  *  named by `delta` as delta.json (3h). */
 function outputLine(out: string, handoff: string, delta?: string, qa?: boolean): string {
   if (out === delta && qa === true) {
-    return `Output "${out.slice(0, -2)}": this is a QA defect round, so a delta over the existing cards that adds new cards for the kept defects (every existing card is integrated, so kept), written as delta.json in your artifact dir and cited whole by your ${handoff}.`;
+    return `Output "${out.slice(0, -2)}": this is a QA defect round, so a delta over the existing cards that adds new cards for the kept defects not marked dismissed (every existing card is integrated, so kept; a dismissed defect needs no card), written as delta.json in your artifact dir and cited whole by your ${handoff}.`;
   }
   if (out === delta) {
     return `Output "${out.slice(0, -2)}": this is a revision round, so a delta over the existing cards (kept, revised, cancelled, added), written as delta.json in your artifact dir and cited whole by your ${handoff}.`;
@@ -32,7 +32,7 @@ function outputLine(out: string, handoff: string, delta?: string, qa?: boolean):
 /** A result tool's name as the type's backend exposes it: the mod's MCP tools for a Claude type, ESA's own for local. */
 const toolName = (type: AgentType, name: string): string => (type.model !== undefined ? `mcp__fleet__${name}` : name);
 
-export function roleLines(i: { task: TaskRow; node?: NodeDef; type: AgentType; rung?: Rung; delta?: string; qa?: boolean; qaRound?: boolean; sendBackTo?: string; specChange?: boolean }): string[] {
+export function roleLines(i: { task: TaskRow; node?: NodeDef; type: AgentType; rung?: Rung; delta?: string; qa?: boolean; qaRound?: boolean; qaLabels?: string[]; sendBackTo?: string; specChange?: boolean }): string[] {
   const { task, node, type, rung } = i;
   const t = (name: string): string => toolName(type, name);
   // D-P19(2): a check ends with fleet_verdict when its performer is offered it (a judge's check), else with a handoff's
@@ -49,7 +49,7 @@ export function roleLines(i: { task: TaskRow; node?: NodeDef; type: AgentType; r
       ...(rung === 'judge' ? ['With escalate, set user_only to skip Fable and go straight to the person.'] : []),
       // G81 (owner, 2026-11-15): an escalation from an open QA defect round may end it without new cards.
       ...(i.qaRound === true ? [rung === 'fable'
-        ? 'This escalation comes from a QA defect round: you may also end with dismiss-defects, notes the reason, when the kept defects need no card (a false positive, already fixed, or out of scope); the spec then goes to merge approval and your reason goes in the merge report.'
+        ? `This escalation comes from a QA defect round: you may also end with dismiss-defects, notes the reason, when kept defects need no card (a false positive, already fixed, or out of scope). Name them in defects by fleetd's label${i.qaLabels !== undefined && i.qaLabels.length > 0 ? ` (not yet dismissed: ${i.qaLabels.join(', ')})` : ''}, e.g. ["D2"]: while others remain, the escalated task is retried with those marked dismissed; with every one dismissed (or defects left out) the spec goes to merge approval. Your reason goes in the merge report.`
         : 'This escalation comes from a QA defect round: only Fable or the person may dismiss its kept defects; to have them dismissed, escalate with notes saying why.'] : [])];
   }
   if (node?.function === 'check') {

@@ -207,6 +207,25 @@ describe('U1–U4 the dispatcher', () => {
     }
   });
 
+  it('U8 (owner, 2026-11-15): a pending check lists the actions fleetd accepts on it', async () => {
+    const { h, send } = await world();
+    const root = pipeline(h.store, 'owner');
+    const issue = h.store.issues.raise({ account: 'owner', kind: 'escalation', root, title: 'E', text: 'x' });
+    const approval = userCheck(h.store, root);   // its node sends back to draft
+    const subject = node(h.store, root, { node: 'check-cards', state: 'escalated' });
+    const esc = h.store.escalations.create({ task: subject, trigger: { kind: 'rounds', round: 'qa' }, rung: 'user' });
+    const rung = node(h.store, root, { fn: 'check', performer: { kind: 'user' }, state: 'needs-approval', node: '@escalation' });
+    h.store.tasks.update(rung, { trigger: { escalation: esc } });
+    h.store.tasks.update(root, { notes: { revision: { phase: 'cards', carry_snapshot: false, qa: [99],
+      defects: [{ label: 'D1', qa: 99, description: 'a' }, { label: 'D2', qa: 99, description: 'b' }], dismissed: [{ label: 'D1', by: 'fable', reason: 'dup' }] } } });
+    const pending = (await send(frame('issue_open', { id: issue }, 'web'))).data.pending as any[];
+    assert.deepEqual(pending.find((p) => p.task === approval).actions, [{ decision: 'accept', label: 'Accept' }, { decision: 'send-back', label: 'Send back to draft' }]);
+    assert.deepEqual(pending.find((p) => p.task === rung).actions, [
+      { decision: 'accept', label: `Retry task ${subject} (node check-cards); grants one more qa round` },
+      { decision: 'dismiss-defects', label: 'Dismiss kept QA defects', defects: [
+        { label: 'D1', description: 'a', dismissed: { by: 'fable', reason: 'dup' } }, { label: 'D2', description: 'b' }] }]);
+  });
+
   it('U9: issue_link makes one nonce per issue; issue checks it', async () => {
     const { h, send } = await world();
     const id = h.store.issues.raise({ account: 'owner', kind: 'completion', root: pipeline(h.store, 'owner'), title: 't', text: 'x' });

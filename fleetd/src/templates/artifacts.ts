@@ -32,6 +32,27 @@ export function revisionCards(store: Store, root: TaskId): { over: string; cards
  */
 export const DEFECTS = 'defects[]';
 
+/** One kept defect of a QA defect round under fleetd's label (D1..Dn), as the revision record keeps it. */
+export interface KeptDefect { label: string; qa: TaskId; description: string }
+
+/**
+ * Fleetd's labels for a QA defect round's kept defects (owner, 2026-11-15): D1..Dn in the order of the round's `qa` roots,
+ * then each root's defects.json list order, read from `list(root)` (the latest done holder, as routing.ts hasDefects and
+ * first-turn.ts qaDefects read it). routing.ts planJoinRelease keeps the result on the revision record, so every reader
+ * (gate, socket, first turn, reports) shows the same labels.
+ */
+export function labelDefects(qa: readonly TaskId[], list: (root: TaskId) => unknown): KeptDefect[] {
+  const out: KeptDefect[] = [];
+  for (const root of qa) {
+    const items = list(root);
+    for (const d of Array.isArray(items) ? items : []) {
+      const text = (d as { description?: unknown } | null)?.description;
+      out.push({ label: `D${out.length + 1}`, qa: root, description: typeof text === 'string' ? text : '' });
+    }
+  }
+  return out;
+}
+
 /** The latest (highest seq) `done` node task of the pipeline whose out_artifacts declare `name`. */
 export function latestDoneDeclaring(store: Store, root: TaskId, name: string): TaskRow | undefined {
   let found: TaskRow | undefined;

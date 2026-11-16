@@ -87,6 +87,16 @@ describe('N1–N2 outcomes (G435)', () => {
     tokenSweep(r);
   });
 
+  it('N1 (owner, 2026-11-15): fleet_verdict keeps its `defects` labels for the engine (the gate checks them on a rung\'s dismissal)', async () => {
+    r = rig();
+    // An allowed verdict carries them through as any other field; here a judge check's accept (the gate allows it).
+    const dismiss = { ...VERDICT, input: { decision: 'accept', notes: 'flaky', defects: ['D2'], citations: [] } };
+    const l = await launchAt(r, 'judge-tests', [scenario({ turns: [{ steps: [dismiss], result: 'done' }] })]);
+    await waitFor(() => ended(l.handle), 'the attempt to end');
+    assert.deepEqual(outcomes(r), [{ kind: 'verdict', task: l.task.id, decision: 'accept', notes: 'flaky', defects: ['D2'], citations: [] }]);
+    tokenSweep(r);
+  });
+
   it('N1: a producer\'s fleet_handoff → handoff', async () => {
     r = rig();
     const l = await launchAt(r, 'facts', [scenario({ turns: [{ steps: [HANDOFF] }] })]);

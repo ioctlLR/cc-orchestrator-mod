@@ -60,7 +60,9 @@ export type EngineEvent =
   | { kind: 'started'; task: TaskId; attempt: number }                                   // assigned → running
   | { kind: 'handoff'; task: TaskId; outcome: Outcome; review?: 'accept' | 'changes'; summary: string; citations: CitationGroup[] }
   | { kind: 'verdict'; task: TaskId; decision: Decision; target?: string; notes: VerdictNotes; revised?: CitationGroup[];
-      carry_snapshot?: boolean; rollback_to?: string; user_only?: boolean; citations: CitationGroup[] }
+      carry_snapshot?: boolean; rollback_to?: string; user_only?: boolean; citations: CitationGroup[];
+      /** dismiss-defects only: the labels of the kept defects dismissed (delta.ts planDismissDefects); absent = all. */
+      defects?: string[] }
   | { kind: 'escalate'; task: TaskId; to?: 'fable' | 'user'; reason: string; citations: CitationGroup[] }   // fleet_escalate
   | { kind: 'question'; task: TaskId; question: string; citations: CitationGroup[] }                        // fleet_ask
   | { kind: 'answer'; question: number; answer: unknown; by: Rung }
@@ -68,7 +70,7 @@ export type EngineEvent =
   | { kind: 'attempt-failed'; task: TaskId; failure: AttemptFailure; handoff?: unknown }
   | { kind: 'outage'; task: TaskId; reason?: string }                                    // no attempt used (§4 Escalation); reason defaults to an endpoint outage
   | { kind: 'script'; task: TaskId; ok: boolean; report?: string; conflict?: { groups: CitationGroup[] } }
-  | { kind: 'user-check'; task: TaskId; decision: 'accept' | 'send-back' | 'dismiss-defects'; notes?: string; by: AccountName }
+  | { kind: 'user-check'; task: TaskId; decision: 'accept' | 'send-back' | 'dismiss-defects'; notes?: string; by: AccountName; defects?: string[] }
   | { kind: 'external'; task: TaskId; status: 'success' | 'failure' }
   | { kind: 'delta'; root: TaskId; delta: CardDelta; from?: TaskId /* the writer, whose card files are copied (3h) */ }
   | { kind: 'cancel'; task: TaskId } | { kind: 'retry'; task: TaskId; by?: AccountName };

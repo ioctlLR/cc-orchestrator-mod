@@ -5,15 +5,16 @@
 import { z } from 'zod';
 
 import type { CallSpec } from '../protocol.ts';
+import { checkOptions } from './check-actions.ts';
 import { assertPendingUserCheck, conflict, exactlyOne, guard, idSchema, peerAccount, strict } from './common.ts';
 import { dismissRefusal } from '../../templates/delta.ts';
-import { recordOf } from '../../templates/ladder.ts';
-import type { RevisionRecord } from '../../templates/routing.ts';
 import type { HandlerDeps } from './index.ts';
 
 // G81 (owner, 2026-11-15): `dismiss_defects` with a check at the user rung of an escalation from a QA defect round dismisses
-// the kept defects (delta.ts planDismissDefects); `notes` is the reason, required.
-const schema = strict({ ask: idSchema.optional(), check: idSchema.optional(), notes: z.string().optional(), dismiss_defects: z.literal(true).optional() })
+// kept defects (delta.ts planDismissDefects): `true` all of them, or a list of fleetd's labels (["D2"]); `notes` is the
+// reason, required. The labels are checked by delta.ts dismissRefusal (409 with its reason).
+const schema = strict({ ask: idSchema.optional(), check: idSchema.optional(), notes: z.string().optional(),
+  dismiss_defects: z.union([z.literal(true), z.array(z.string().min(1).max(20)).min(1).max(200)]).optional() })
   .refine(exactlyOne(['ask', 'check']), { message: 'exactly one of ask or check is required' })
   .refine((o) => o.dismiss_defects === undefined || (o.check !== undefined && (o.notes ?? '').trim() !== ''),
     { message: 'dismiss_defects goes with check and needs notes (the reason)' });
@@ -35,21 +36,17 @@ export function denyCall(deps: HandlerDeps): CallSpec<Req, Record<string, never>
       }
 
       const task = assertPendingUserCheck(deps.store, req.check!, by, deps.config());
-      if (req.dismiss_defects === true) {
-        // The engine refuses it too; checked here so the person gets the reason (409), not a hidden 500.
-        let why: string | null = 'this check is not an escalation, so there are no kept defects to dismiss';
-        try {
-          const rec = recordOf(task);
-          const esc = rec.kind === 'escalation' ? deps.store.escalations.get(rec.id) : undefined;
-          if (esc !== undefined) {
-            const notes = deps.store.tasks.get(deps.store.tasks.get(esc.task)?.root ?? esc.task)?.notes as { revision?: RevisionRecord } | null | undefined;
-            why = dismissRefusal(notes?.revision, esc.rung, req.notes ?? '');
-          }
-        } catch { /* not a rung task: the default reason */ }
+      const decision = req.dismiss_defects !== undefined ? 'dismiss-defects' : 'send-back';
+      // The engine refuses these too; checked here so the person gets the reason (409), not a hidden 500.
+      const opts = checkOptions(deps.store, task);
+      const refused = opts.refused[decision];
+      if (refused !== undefined) throw conflict(refused);
+      const defects = Array.isArray(req.dismiss_defects) ? req.dismiss_defects : undefined;
+      if (decision === 'dismiss-defects' && opts.escalation !== undefined) {
+        const why = dismissRefusal(opts.escalation.revision, opts.escalation.rung, req.notes ?? '', defects);
         if (why !== null) throw conflict(why);
       }
-      const decision = req.dismiss_defects === true ? 'dismiss-defects' : 'send-back';
-      await guard(() => deps.engine.handle({ kind: 'user-check', task: task.id, decision, notes: req.notes, by }));
+      await guard(() => deps.engine.handle({ kind: 'user-check', task: task.id, decision, notes: req.notes, by, ...(defects ? { defects } : {}) }));
       return {};
     },
   };

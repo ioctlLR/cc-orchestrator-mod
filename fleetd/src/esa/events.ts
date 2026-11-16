@@ -85,6 +85,7 @@ export function endingToEvent(task: TaskId, r: JobResult, pinned?: CitationGroup
           ...(typeof x.carry_snapshot === 'boolean' ? { carry_snapshot: x.carry_snapshot } : {}),
           ...(typeof x.rollback_to === 'string' ? { rollback_to: x.rollback_to } : {}),
           ...(typeof x.user_only === 'boolean' ? { user_only: x.user_only } : {}),
+          ...(Array.isArray(x.defects) ? { defects: x.defects as string[] } : {}),
         };
       }
       if (tool === 'fleet_answer') {

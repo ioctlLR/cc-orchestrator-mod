@@ -64,7 +64,9 @@ describe('check-report', { skip: SKIP, timeout: 60_000 }, () => {
         { check: 5, decision: 'not-asked', reason: 'the revision keeps the requirements and done criteria: no re-approval' },
         { check: 6, decision: 'accept', by: 'owner', reapproval: true },
         { check: 9, decision: 'judge-requirements-changed', by: 'judge', notes: 'criterion 3' }],
-      qa_dismissals: [{ qa: [qa], by: 'fable', rung: 'fable', reason: 'card 1 already fixed it', escalation: 7 }],
+      qa_dismissals: [{ qa: [qa], by: 'fable', rung: 'fable', reason: 'card 1 already fixed it', escalation: 7 },
+        // Owner, 2026-11-15: a dismissal by label, under the QA run whose defect it names.
+        { qa: [qa], by: 'owner', rung: 'user', reason: 'a flaky test', escalation: 8, defects: [{ label: 'D2', qa, description: 'clock test fails at midnight' }] }],
       round_grants: [{ round: 'qa', by: 'judge', escalation: 6 }] } });
     fx.store.tasks.update(card, { notes: { round_grants: [{ round: 'test', by: 'fable', escalation: 5 }] } });
 
@@ -72,7 +74,7 @@ describe('check-report', { skip: SKIP, timeout: 60_000 }, () => {
     const text = await new CheckReports({ paths: fx.p, store: fx.store, config: () => fx.cfg, artifacts }).build(fx.store.tasks.get(sp.approval.id)!);
     for (const want of ['- acceptance 2 split (the spec was revised; a judge confirmed your requirements are kept)', '== Spec approval ==',
       '- sent back by owner: keep the flag name', '- accepted by owner', '- not asked: the revision keeps', '- re-approval: accepted by owner', '- a judge found the spec change does not keep your requirements, so it came to you: criterion 3',
-      'Kept defects dismissed by fable: card 1 already fixed it', '== Extra rounds granted on the spec pipeline ==',
+      'Kept defects dismissed by fable: card 1 already fixed it', '   Dismissed by owner: a flaky test\n   - D2: clock test fails at midnight', '== Extra rounds granted on the spec pipeline ==',
       '- qa (granted by judge, escalation 6)', 'Extra round: test (granted by fable, escalation 5)']) {
       assert.ok(text.includes(want), `missing ${JSON.stringify(want)} in:\n${text}`);
     }
@@ -126,9 +128,12 @@ describe('check-report', { skip: SKIP, timeout: 60_000 }, () => {
     fx.store.tasks.update(triage.id, { handoff: { summary: 'One crash kept.', citations: [] } });
     new DiskArtifacts({ store: fx.store, paths: fx.p }).writeArtifact(fx.store.tasks.get(triage.id)!, 'defects[]',
       [{ description: 'Empty input crashes the parser', citations: [{ header: 'the crash', citations: [{ path: 'src/a.txt' }] }] }]);
-    fx.store.tasks.update(sp.root, { notes: { revision: { phase: 'cards', carry_snapshot: false, qa: [qa] } } });
+    fx.store.tasks.update(sp.root, { notes: { revision: { phase: 'cards', carry_snapshot: false, qa: [qa],
+      defects: [{ label: 'D1', qa, description: 'Empty input crashes the parser' }, { label: 'D2', qa, description: 'Slow start' }],
+      dismissed: [{ label: 'D2', by: 'fable', reason: 'out of scope' }] } } });
     const inRound = await r.build(fx.store.tasks.get(rungE.id)!);
-    for (const want of ['This escalation comes from a QA defect round', 'dismiss the kept defects', 'Triage: One crash kept.', '- Empty input crashes the parser']) {
+    for (const want of ['This escalation comes from a QA defect round', 'dismiss kept defects', 'Triage: One crash kept.', '- Empty input crashes the parser',
+      '   By label:\n   - D1: Empty input crashes the parser\n   - D2 (dismissed by fable: out of scope): Slow start']) {
       assert.ok(inRound.includes(want), `missing ${want} in:\n${inRound}`);
     }
   });

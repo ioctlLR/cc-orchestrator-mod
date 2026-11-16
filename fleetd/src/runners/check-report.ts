@@ -101,7 +101,10 @@ export class CheckReports {
     if (own.length > 0) out.push('', '== Judge verdicts on the spec pipeline ==', ...own);
     out.push('', `== QA (${qa.length} run${qa.length === 1 ? '' : 's'}) ==`);
     const dismissed = arr(rec(root?.notes).qa_dismissals).map(rec);
-    qa.forEach((p, i) => out.push('', ...this.#qa(p.root, i + 1, dismissed.filter((x) => arr(x.qa).includes(p.root)))));
+    // A dismissal by label belongs to the QA runs whose defects it names; one of all of them to every run of its round.
+    const ofRun = (x: Record<string, unknown>, root: TaskId): boolean =>
+      (x.defects === undefined ? arr(x.qa).includes(root) : arr(x.defects).some((d) => rec(d).qa === root));
+    qa.forEach((p, i) => out.push('', ...this.#qa(p.root, i + 1, dismissed.filter((x) => ofRun(x, p.root)))));
     out.push('', ...await this.#changes(check.root, project, target));
     return out.join('\n');
   }
@@ -126,8 +129,16 @@ export class CheckReports {
     // G81 (owner, 2026-11-15): from an open QA defect round, the kept defects the person may dismiss.
     const revision = rec(rec(task === undefined ? undefined : d.store.tasks.get(task.root)?.notes).revision);
     if (Array.isArray(revision.qa) && (revision.phase === 'cards' || revision.phase === 'delta')) {
-      out.push('', 'This escalation comes from a QA defect round. You may accept it, or dismiss the kept defects (with your reason) to send the spec to merge approval without new cards.');
-      revision.qa.forEach((q, i) => out.push('', ...this.#qa(q as TaskId, i + 1)));
+      out.push('', 'This escalation comes from a QA defect round. You may accept it, or dismiss kept defects (with your reason): dismissing some retries the escalated task with them marked as needing no card; dismissing every one sends the spec to merge approval without new cards.');
+      const dismissedNow = arr(revision.dismissed).map(rec);
+      revision.qa.forEach((q, i) => {
+        out.push('', ...this.#qa(q as TaskId, i + 1));
+        const labelled = arr(revision.defects).map(rec).filter((d) => d.qa === q);
+        if (labelled.length > 0) out.push('   By label:', ...labelled.map((d) => {
+          const gone = dismissedNow.find((x) => x.label === d.label);
+          return `   - ${str(d.label)}${gone ? ` (dismissed by ${str(gone.by) || '?'}: ${str(gone.reason)})` : ''}: ${str(d.description)}`;
+        }));
+      });
     }
     return out.join('\n');
   }
@@ -202,7 +213,11 @@ export class CheckReports {
       `   CI: ${ci === undefined ? 'none' : `${ci.state}${ci.state_reason ? ` (${ci.state_reason})` : ''}`}`,
       `   Triage: ${triage === undefined ? 'not run' : str(h.summary) || '(no summary)'}`,
       ...(kept.length ? ['   Kept defects:', ...kept.map((k) => `   - ${k}`)] : []),
-      ...dismissed.map((x) => `   Kept defects dismissed by ${str(x.by) || '?'}: ${str(x.reason) || '(no reason)'}`)];
+      ...dismissed.flatMap((x) => {
+        const named = arr(x.defects).map(rec).filter((d) => d.qa === root);
+        if (x.defects === undefined) return [`   Kept defects dismissed by ${str(x.by) || '?'}: ${str(x.reason) || '(no reason)'}`];
+        return [`   Dismissed by ${str(x.by) || '?'}: ${str(x.reason) || '(no reason)'}`, ...named.map((d) => `   - ${str(d.label)}: ${str(d.description)}`)];
+      })];
   }
 
   /** The diff stat of the spec branch against the target, and the dependency-relevant files it changes. */

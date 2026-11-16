@@ -170,13 +170,15 @@ describe("S3 the shared two match fleetd's RESULT_TOOLS", () => {
 describe('S4 fleet_verdict, fleet_ask, fleet_answer', () => {
   test('fleet_verdict (DESIGN §10; EngineEvent verdict)', () => {
     const s = schema('fleet_verdict')
-    assert.deepEqual(sorted(Object.keys(s.properties)), sorted(['decision', 'target', 'notes', 'revised', 'carry_snapshot', 'rollback_to', 'user_only', 'citations']))
+    assert.deepEqual(sorted(Object.keys(s.properties)), sorted(['decision', 'target', 'notes', 'revised', 'carry_snapshot', 'rollback_to', 'user_only', 'defects', 'citations']))
     assert.deepEqual(sorted(s.required), sorted(['decision', 'notes', 'citations']))
     assert.equal(s.properties.decision!.type, 'string')
     assert.deepEqual(sorted(s.properties.decision!.enum as string[]), sorted(['accept', 'send-back', 'spec-revision', 'escalate', 'dismiss-defects']))
     assert.equal(s.properties.target!.type, 'string')
     assert.equal(s.properties.rollback_to!.type, 'string')
     assert.equal(s.properties.carry_snapshot!.type, 'boolean')
+    // dismiss-defects' labels: loose here, checked by fleetd's gate (policy/gate.ts)
+    assert.deepEqual(s.properties.defects, { type: 'array', items: { type: 'string' } })
     assert.deepEqual(s.properties.citations, GROUPS())
     assert.deepEqual(s.properties.revised, GROUPS())
   })

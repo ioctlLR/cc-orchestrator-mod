@@ -365,14 +365,14 @@ export class PolicyGate {
   }
 
   /** Why this rung's dismiss-defects verdict cannot be routed, or null (delta.ts dismissRefusal over the stored records). */
-  #dismissRefusal(task: TaskRow, notes: unknown): string | null {
+  #dismissRefusal(task: TaskRow, notes: unknown, labels: unknown): string | null {
     if (task.node !== ESCALATION_NODE) return 'dismiss-defects is decided only on an escalation rung; here, escalate with notes saying why the kept defects should be dismissed';
     const link = task.trigger as { escalation?: unknown } | null;
     const esc = typeof link?.escalation === 'number' ? this.#deps.store.escalations.get(link.escalation) : undefined;
     const e = esc === undefined ? undefined : this.#deps.store.tasks.get(esc.task);
     if (esc === undefined || e === undefined) return 'this rung has no escalation record';
     const rev = (this.#deps.store.tasks.get(e.root)?.notes as { revision?: RevisionRecord } | null)?.revision;
-    return dismissRefusal(rev, esc.rung, notesText(notes as string | { text: string } | undefined));
+    return dismissRefusal(rev, esc.rung, notesText(notes as string | { text: string } | undefined), labels);
   }
 
   /**
@@ -408,7 +408,7 @@ export class PolicyGate {
     // G81 (owner, 2026-11-15): the engine throws on a dismissal it cannot route, after the call was allowed, and the verdict
     // is lost; so deny it in-turn with delta.ts dismissRefusal's reason.
     if (call.tool === 'fleet_verdict' && call.input.decision === 'dismiss-defects') {
-      const why = this.#dismissRefusal(task, call.input.notes);
+      const why = this.#dismissRefusal(task, call.input.notes, call.input.defects);
       if (why !== null) return { allow: false, rule: 'gate.dismiss-defects', reason: why };
     }
     // The engine throws on a send-back target that is not a node it can send back to, after the call was allowed, and the

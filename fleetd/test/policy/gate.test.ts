@@ -1201,6 +1201,21 @@ describe('tool_calls.rule (10a; DESIGN §6 Prose and guards)', () => {
       await denied(rungAt('fable', open), '  ', /needs its reason/);
       assert.equal((await check(rungAt('fable', open), dismiss('the crash is fixed by card 3'))).allow, true);
       assert.equal((await check(rungAt('fable', { ...open, phase: 'delta' }), dismiss('a refused delta: no card needed'))).allow, true);
+      // Owner, 2026-11-15: `defects` names fleetd's labels; checked here, with a plain reason.
+      const labelled = { ...open, defects: [{ label: 'D1', qa: 99, description: 'a' }, { label: 'D2', qa: 99, description: 'b' }],
+        dismissed: [{ label: 'D1', by: 'user', reason: 'dup' }] };
+      const some = async (revision: unknown, defects: unknown, re?: RegExp) => {
+        const r = await check(rungAt('fable', revision), call('fleet_verdict', { decision: 'dismiss-defects', notes: 'n', defects, citations: [] })) as { allow: boolean; rule?: string; reason?: string };
+        if (re === undefined) return assert.equal(r.allow, true, JSON.stringify(r));
+        assert.deepEqual([r.allow, r.rule], [false, 'gate.dismiss-defects']);
+        assert.match(r.reason ?? '', re);
+      };
+      await some(labelled, ['D2']);
+      await some(labelled, ['D9'], /D9 is not a kept defect of this round; its labels are D1, D2/);
+      await some(labelled, ['D1'], /D1 is already dismissed/);
+      await some(labelled, [], /lists the labels/);
+      await some(labelled, 'D2', /lists the labels/);
+      await some(open, ['D1'], /have no labels/);
     });
 
     it('D-P7 gate.returned: only a node reading the input of a pipeline a person started may return it', async () => {

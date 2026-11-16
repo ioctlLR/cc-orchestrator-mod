@@ -3,7 +3,8 @@
 // socket; mark_seen is on both. All act for the attachment's account (the uplink's in-memory one, from the Google
 // subject); another account's issue answers exactly as an unknown id (404).
 // - issue { id, nonce? }: the issue row, its events and what is pending on it for its person (asks, questions to the
-//   person, user checks), so the web app renders buttons from ids. With `nonce`, `link` says whether it is the issue's
+//   person, user checks), so the web app renders buttons from ids; a check carries the actions fleetd accepts on it
+//   (check-actions.ts), so the buttons match what approve and deny will take. With `nonce`, `link` says whether it is the issue's
 //   chat-link nonce (DESIGN §9 "Opening a chat": a forged link fails the check).
 // - issue_open { id }: the same, and the issue's events so far become seen (web app: opening an item marks it seen).
 // - issues {}: the inbox list, open issues and those resolved in the last INBOX_RESOLVED_DAYS, newest change first.
@@ -23,6 +24,7 @@ import type { IssueEvent, IssueRow } from '../../store/issues.ts';
 import { SeenRepo } from '../../store/seen.ts';
 import type { Store } from '../../store/store.ts';
 import type { CallSpec } from '../protocol.ts';
+import { checkOptions, type CheckAction } from './check-actions.ts';
 import { attachmentAccount, conflict, idSchema, notFound, routedToOf, strict } from './common.ts';
 
 /** How long a resolved issue stays in the inbox list. shortcut: fixed here until policy.json's inbox expiry (item 12). */
@@ -32,7 +34,7 @@ export const INBOX_MAX = 100;
 export type Pending =
   | { kind: 'ask'; id: number; task: TaskId; node: string; tool: string; scope_key: string; reason: string | null }
   | { kind: 'question'; id: number; task: TaskId; node: string; question: string }
-  | { kind: 'check'; task: TaskId; node: string };
+  | { kind: 'check'; task: TaskId; node: string; actions: CheckAction[] };
 
 export interface IssueRes {
   issue: IssueRow; events: IssueEvent[]; pending: Pending[];
@@ -75,7 +77,7 @@ export function pendingOf(store: Store, cfg: FleetConfig, issue: IssueRow): Pend
   }
   for (const c of store.tasks.inState('needs-approval', 'check')) {
     if (c.performer?.kind !== 'user' || store.pipelines.get(c.root)?.account !== issue.account) continue;
-    if (inTree(c.id)) out.push({ kind: 'check', task: c.id, node: c.node });
+    if (inTree(c.id)) out.push({ kind: 'check', task: c.id, node: c.node, actions: checkOptions(store, c).actions });
   }
   return out;
 }

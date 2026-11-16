@@ -7,7 +7,7 @@
 import type { AgentType, Backend, NodeDef, TemplateDef } from '../config/types.ts';
 import { TERMINAL, type AttemptFailure, type RoundName, type Rung, type TaskId } from '../domain.ts';
 import type { TaskRow } from '../store/tasks.ts';
-import { DEFECTS } from './artifacts.ts';
+import { DEFECTS, labelDefects, type KeptDefect } from './artifacts.ts';
 import type { EngineEvent } from './engine.ts';
 import { ESCALATION_NODE, QUESTION_NODE, grantRound, isRungNode, recordOf, supersedeTask, landingRung, nextRung, notesText, openRungNode, requeue, withRollback } from './ladder.ts';
 import { planSpecChangeRefused } from './delta.ts';
@@ -379,7 +379,8 @@ export function planJoinRelease(v: View, c: TemplateNodeCtx, spawn: TaskRow): Pl
   if (rounds.qa >= limits.qa) return [escalate(c.task, { kind: 'rounds', round: 'qa', limit: limits.qa, node: c.node.id })];
   // G81: the re-entry is a revision round (§4 Revisions: "the same mechanics QA's defects use"): the decompose gets the
   // existing cards and the defects of the QA pipelines named in `qa`, and writes a delta adding cards (delta.ts).
-  const revision: RevisionRecord = { phase: 'cards', carry_snapshot: false, qa: kids.filter((k) => hasDefects(v, k.root)).map((k) => k.root) };
+  const qa = kids.filter((k) => hasDefects(v, k.root)).map((k) => k.root);
+  const revision: RevisionRecord = { phase: 'cards', carry_snapshot: false, qa, defects: labelDefects(qa, (r) => latestDefects(v, r)) };
   return [{ op: 'state', task: c.task.id, to: 'done', reason: 'QA found defects' }, { op: 'bump-round', root: c.pipeline.root, round: 'qa' },
     { op: 'patch-notes', task: c.pipeline.root, patch: { revision } },
     { op: 'append', after: c.task.id, node: reentryNode(c).id }];
@@ -390,9 +391,13 @@ export function planJoinRelease(v: View, c: TemplateNodeCtx, spawn: TaskRow): Pl
  * holds a non-empty one; the holder first-turn.ts qaDefects delivers (an older triage's list is superseded).
  */
 function hasDefects(v: View, root: TaskId): boolean {
-  const t = v.nodes(root).filter((x) => x.state === 'done' && x.out_artifacts.includes(DEFECTS)).at(-1);
-  const d = t === undefined ? undefined : v.artifact(t, DEFECTS);
+  const d = latestDefects(v, root);
   return Array.isArray(d) && d.length > 0;
+}
+
+function latestDefects(v: View, root: TaskId): unknown {
+  const t = v.nodes(root).filter((x) => x.state === 'done' && x.out_artifacts.includes(DEFECTS)).at(-1);
+  return t === undefined ? undefined : v.artifact(t, DEFECTS);
 }
 
 /** The node producing the list the template's first spawn is over (decompose in spec-like). */
@@ -455,11 +460,16 @@ export function revisionHolds(v: View, t: TaskRow): boolean {
 }
 
 /** `qa` (G81): set on a QA defect round, the roots of the QA pipelines that found defects. */
+/** `defects`: those pipelines' kept defects under fleetd's labels (artifacts.ts labelDefects), set with `qa`. */
+/** `dismissed`: the labels a rung dismissed one by one while the round stays open (delta.ts planDismissDefects). */
 /** `spec_change` (D-P7): set by a spec change (delta.ts reqsChange) until its check-cards judge decides it. */
 export interface RevisionRecord {
   phase: 'reapproval' | 'cards' | 'delta' | 'spent'; carry_snapshot: boolean; qa?: TaskId[];
+  defects?: KeptDefect[]; dismissed?: DismissedDefect[];
   spec_change?: { text: string; task: TaskId };
 }
+
+export interface DismissedDefect { label: string; by: string; reason: string }
 
 /**
  * D-P7 (owner, 2026-11-15): a spec change is the reviser's word that the requirements and done criteria still hold, so a

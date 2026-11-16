@@ -713,6 +713,21 @@ describe('approve (approve.ts)', () => {
       refused(await h.callAs(a, 'approve', { check: c }), 409, 'conflict');
       assert.equal(h.engine.events.length, 0);
     });
+    it("owner, 2026-11-15: a rung's accept whose task is no longer escalated → 409 with the reason; escalated → the engine", async () => {
+      const h = await start();
+      const root = pipeline(h.store);
+      const subject = node(h.store, root, { node: 'check-cards', state: 'cancelled' });
+      const esc = h.store.escalations.create({ task: subject, trigger: { kind: 'verdict-escalate' }, rung: 'user' });
+      const c = node(h.store, root, { fn: 'check', performer: { kind: 'user' }, state: 'needs-approval', node: '@escalation' });
+      h.store.db.prepare('UPDATE tasks SET trigger = ? WHERE id = ?').run(JSON.stringify({ escalation: esc }), c);
+      const a = await h.attach();
+      const r = await h.callAs(a, 'approve', { check: c });
+      refused(r, 409, 'conflict');
+      assert.match(r.text, new RegExp(`task ${subject} is cancelled, not escalated`));
+      h.store.db.prepare(`UPDATE tasks SET state = 'escalated' WHERE id = ?`).run(subject);
+      ok(await h.callAs(a, 'approve', { check: c }));
+      assert.deepEqual(h.engine.events, [{ kind: 'user-check', task: c, decision: 'accept', by: 'owner' }]);
+    });
   });
 
   describe('as the second account (her uid, sam, is allowlisted: an acting call acts for her)', () => {
@@ -837,22 +852,56 @@ describe('deny (deny.ts)', () => {
   });
 
   /** A user-rung check of an escalation on `root`'s pipeline; with `qa`, the spec is in an open QA defect round. */
-  function escalationRung(store: Store, root: TaskId, qa: boolean): TaskId {
+  function escalationRung(store: Store, root: TaskId, qa: boolean, revision: Record<string, unknown> = {}): TaskId {
     const subject = node(store, root, { node: 'decompose', state: 'needs-input' });
     const esc = store.escalations.create({ task: subject, trigger: { kind: 'rounds' }, rung: 'user' });
     const c = node(store, root, { fn: 'check', performer: { kind: 'user' }, state: 'needs-approval', node: '@escalation' });
     store.db.prepare('UPDATE tasks SET trigger = ? WHERE id = ?').run(JSON.stringify({ escalation: esc }), c);
-    if (qa) store.db.prepare('UPDATE tasks SET notes = ? WHERE id = ?').run(JSON.stringify({ revision: { phase: 'cards', carry_snapshot: false, qa: [999] } }), root);
+    if (qa) store.db.prepare('UPDATE tasks SET notes = ? WHERE id = ?').run(JSON.stringify({ revision: { phase: 'cards', carry_snapshot: false, qa: [999], ...revision } }), root);
     return c;
   }
+
+  const LABELLED = { defects: [{ label: 'D1', qa: 999, description: 'd1' }, { label: 'D2', qa: 999, description: 'd2' }, { label: 'D3', qa: 999, description: 'd3' }],
+    dismissed: [{ label: 'D3', by: 'fable', reason: 'fixed' }] };
+
+  it('owner, 2026-11-15: { dismiss_defects: [labels] } sends those labels; an unknown or already dismissed label is 409 with the reason', async () => {
+    const h = await start();
+    const c = escalationRung(h.store, pipeline(h.store), true, LABELLED);
+    const a = await h.attach();
+    for (const [labels, why] of [[['D9'], /D9 is not a kept defect of this round; its labels are D1, D2, D3/], [['D3'], /D3 is already dismissed/]] as const) {
+      const r = await h.callAs(a, 'deny', { check: c, notes: 'x', dismiss_defects: labels });
+      refused(r, 409, 'conflict');
+      assert.match(r.text, why);
+    }
+    refused(await h.callAs(a, 'deny', { check: c, notes: 'x', dismiss_defects: [] }), 400, 'bad_request');
+    assert.equal(h.engine.events.length, 0);
+    ok(await h.callAs(a, 'deny', { check: c, notes: 'false positive', dismiss_defects: ['D2'] }));
+    assert.deepEqual(h.engine.events, [{ kind: 'user-check', task: c, decision: 'dismiss-defects', notes: 'false positive', by: 'owner', defects: ['D2'] }]);
+  });
+
+  it('owner, 2026-11-15: a send-back fleetd cannot route is 409 with the reason (a rung; a check with no send_back target)', async () => {
+    const h = await start();
+    const a = await h.attach();
+    const rung = escalationRung(h.store, pipeline(h.store), false);
+    const r = await h.callAs(a, 'deny', { check: rung, notes: 'x' });
+    refused(r, 409, 'conflict');
+    assert.match(r.text, /send-back at your rung is not routed/);
+    const root = pipeline(h.store);
+    h.store.db.prepare('UPDATE pipelines SET template_def = ? WHERE root = ?').run(JSON.stringify({ nodes: [{ id: 'merge-approval', function: 'check', by: 'user', approval: 'merge' }] }), root);
+    const merge = node(h.store, root, { fn: 'check', performer: { kind: 'user' }, state: 'needs-approval', node: 'merge-approval' });
+    const m = await h.callAs(a, 'deny', { check: merge, notes: 'x' });
+    refused(m, 409, 'conflict');
+    assert.match(m.text, /merge-approval has no send-back target/);
+    assert.equal(h.engine.events.length, 0);
+  });
 
   it("2026-11-15: the engineer may answer the ladder's user rung on the second account's pipeline; her own user checks stay hers", async () => {
     const h = await start();
     const theirs = pipeline(h.store, 'second', NESTED);
-    const rung = escalationRung(h.store, theirs, false);
+    const rung = escalationRung(h.store, theirs, true);
     const approval = userCheck(h.store, theirs);
     const a = await h.attach();
-    ok(await h.callAs(a, 'deny', { check: rung, notes: 'try the other API' }));
+    ok(await h.callAs(a, 'deny', { check: rung, notes: 'try the other API', dismiss_defects: true }));
     refused(await h.callAs(a, 'deny', { check: approval, notes: 'no' }), 403, 'forbidden_peer');
     assert.deepEqual(h.engine.events.map((e) => (e as { task?: number }).task), [rung]);
   });
@@ -863,7 +912,7 @@ describe('deny (deny.ts)', () => {
     for (const c of [userCheck(h.store, pipeline(h.store)), escalationRung(h.store, pipeline(h.store), false)]) {
       const r = await h.callAs(a, 'deny', { check: c, notes: 'already fixed', dismiss_defects: true });
       refused(r, 409, 'conflict');
-      assert.match(r.text, /no kept defects to dismiss/);
+      assert.match(r.text, /no kept defects to dismiss|dismisses kept defects/);
     }
     assert.equal(h.engine.events.length, 0);
   });
