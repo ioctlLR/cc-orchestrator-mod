@@ -19,6 +19,11 @@
 //   clone's checks as above (contained → merged, moved → taken in), then, at the spec head only,
 //   `gh pr merge <number> --merge --match-head-commit <spec head>`; a refusal is failed with a report.
 //   An open PR behind the spec head (a take-in whose event a restart lost) is stale-land: relanded, like target-taken.
+//   Before the checks the forge's target is synced: a failed read is `retry` (no event: the scheduler runs the act
+//   again with backoff), a divergence failed; just before `gh pr merge` the PR's baseRefOid must still be the fetched
+//   forge head, else `retry`.
+// - build: before the update-ref, the latest done land's qa-runs[] head must be the spec head, else stale-land
+//   (relanded): a take-in whose event a restart lost never reaches the target unQA'd. No land recorded: as before.
 // - pr, the forge's target (forge-sync.ts, DESIGN §4 Merge, 2026-11-15): taken into the clone before the open PR's
 //   checks and after a merge (either kind); after a merge, one ff request at the clone's target when it equals the
 //   forge's. Best-effort: a failed sync changes no outcome.
@@ -44,6 +49,7 @@ import type { Ports } from '../templates/ports.ts';
 import type { Clock, TimerHandle } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import type { WakeQueue } from '../wakes/queue.ts';
+import { latestDoneDeclaring } from '../templates/artifacts.ts';
 import { cloneOf, engineerOf, errText, gh, githubToken, repoOf, writeReport } from './forge.ts';
 import { syncAndReport, targetProblem, type SyncOutcome } from './forge-sync.ts';
 import type { ScriptRunner } from './run.ts';
@@ -51,7 +57,8 @@ import type { ScriptRunner } from './run.ts';
 export type MergeOutcome =
   | { kind: 'merged'; head: string; ff?: number }
   | { kind: 'target-taken'; head: string }
-  | { kind: 'stale-land'; landed: string; head: string }   // pr: the open PR is behind the spec head (a take-in before a restart)
+  | { kind: 'stale-land'; landed: string; head: string }   // the last land (PR head, or build) is behind the spec head
+  | { kind: 'retry'; why: string }                           // pr: the forge could not be read as needed; run again later
   | { kind: 'target-conflict'; files: string[] }
   | { kind: 'failed'; report: string };
 
@@ -60,12 +67,16 @@ export interface MergeDeps {
   worktrees: Pick<Worktrees, 'ensureSpec' | 'envFor'>;
   runner: Pick<ScriptRunner, 'exclusive'>;
   wakes: Pick<WakeQueue, 'requestFf'>;
+  /** The latest land's `qa-runs[]`: the head QA ran on (build mode's check before moving the target). */
+  artifacts: Pick<Ports, 'readArtifact'>;
   issues: Pick<Ports, 'raiseIssue'>;
   events: { handle(ev: EngineEvent): Promise<void> };
   clock: Clock; intervalMs: number;
 }
 
-export function mergeEvent(task: TaskRow, o: MergeOutcome): EngineEvent {
+export function mergeEvent(task: TaskRow, o: MergeOutcome): EngineEvent | null {
+  // No event: the scheduler's stall runs the act again with backoff (G613); the task stays running.
+  if (o.kind === 'retry') return null;
   if (o.kind === 'merged') return { kind: 'script', task: task.id, ok: true };
   if (o.kind === 'failed') return { kind: 'script', task: task.id, ok: false, report: o.report };
   // G241: the spec branch changed after QA, so routing sends it back through land and QA (then merge approval).
@@ -73,7 +84,7 @@ export function mergeEvent(task: TaskRow, o: MergeOutcome): EngineEvent {
     return { kind: 'script', task: task.id, ok: false, reland: true, report: `the merge target moved since QA and was merged into the spec branch (now ${o.head}): QA it again before merging` };
   }
   if (o.kind === 'stale-land') {
-    return { kind: 'script', task: task.id, ok: false, reland: true, report: `the PR is at ${o.landed}, behind the spec head ${o.head}: land and QA it again before merging` };
+    return { kind: 'script', task: task.id, ok: false, reland: true, report: `the last land was at ${o.landed}, behind the spec head ${o.head}: land and QA it again before merging` };
   }
   // No project-judge route yet (G241's other half): the user decides; never left running with no event.
   return { kind: 'script', task: task.id, ok: false, report: `the merge target moved since QA and conflicts with the spec branch in: ${o.files.join(', ')}` };
@@ -138,6 +149,9 @@ export class Merge {
       if (old === spec) return { kind: 'merged', head: spec, ...this.#requestFf(w, target, spec) };   // a re-run, or a crash before the request
       if (await isAncestor(env, spec, old)) return contained(task, w, old);
       if (!await isAncestor(env, old, spec)) return this.#takeIn(task, w, old, fail);
+      // The head QA ran on: a take-in whose event a restart lost moved the spec head past it (review 2026-11-15).
+      const landed = this.#landedHead(w.root);
+      if (landed !== undefined && landed !== spec) return { kind: 'stale-land', landed, head: spec };
       await this.#recordLanding(w.root, env, old);
       try {
         await git(env, ['update-ref', '-m', `fleetd: merge ${rec.branch} into ${target}`, targetRef, spec, old]);
@@ -186,6 +200,14 @@ export class Merge {
     const had = this.#ff.ffFor(w.root, target, head);
     if (had !== undefined) return { ff: had.id };
     return { ff: this.#d.wakes.requestFf({ account: w.pipelineAccount, project: w.key, root: w.root, target, head, checkout: w.checkout }) };
+  }
+
+  /** The head the root's latest done land gave QA (its `qa-runs[]` items' head), or undefined when none is recorded. */
+  #landedHead(root: TaskId): string | undefined {
+    const holder = latestDoneDeclaring(this.#d.store, root, 'qa-runs[]');
+    const items = holder === undefined ? undefined : this.#d.artifacts.readArtifact(holder, 'qa-runs[]');
+    const first = Array.isArray(items) ? (items[0] as { input?: { head?: unknown } } | undefined) : undefined;
+    return typeof first?.input?.head === 'string' ? first.input.head : undefined;
   }
 
   /** After a pr merge: the checkout's ff request to the forge's target, once the clone holds it (a merge commit or a squash). */
@@ -251,7 +273,11 @@ export class Merge {
     }
     if (pr.state !== 'OPEN') return fail(`the PR for ${branch} is ${String(pr.state)}, not open`);
     if (!Number.isSafeInteger(pr.number)) return fail(`gh pr view gave no PR number for ${branch}`);
-    await syncAndReport(this.#d, w.key, w.root);   // the forge's target, so a move there is taken in and QA'd, not merged unseen
+    // The forge's target first, so a move there is taken in and QA'd, not merged unseen. Not best-effort here: an
+    // unread forge retries, a divergence needs a person (review 2026-11-15).
+    const synced = await syncAndReport(this.#d, w.key, w.root);
+    if (synced.kind === 'failed') return { kind: 'retry', why: `the forge's target could not be read: ${synced.why}` };
+    if (synced.kind === 'diverged') return fail(`the fleet's target (${synced.clone}) and GitHub's (${synced.forge}) have diverged; an engineer issue names both`);
     const targetRef = `refs/heads/${w.merge.target}`;
     const old = await commitOf(env, targetRef);
     if (old === undefined) return fail(`the target ${w.merge.target} is not a branch of the clone of ${w.key}`);
@@ -264,6 +290,15 @@ export class Merge {
         && (await git(env, ['merge-base', '--is-ancestor', at, spec], { okCodes: [0, 1, 128] })).code === 0;
       if (behind) return { kind: 'stale-land', landed: at, head: spec };
       return fail(`the PR for ${branch} is at ${at}, not at the spec head ${spec}: land again before merging`);
+    }
+    // The forge's target still where the fetch found it: gh pr merge has no base guard, so this narrows the window.
+    if (synced.kind !== 'skipped') {
+      const b = await gh(p, ['pr', 'view', String(pr.number), '--repo', repo, '--json', 'baseRefOid'], token);
+      let base: unknown;
+      try { base = (JSON.parse(b.stdout) as { baseRefOid?: unknown }).baseRefOid; } catch { base = undefined; }
+      if (b.code !== 0 || base !== synced.forge) {
+        return { kind: 'retry', why: `the forge's target is ${String(base)}, not ${synced.forge} as fetched (or gh pr view failed: ${b.code})` };
+      }
     }
     await this.#recordLanding(w.root, env, old);
     const m = await gh(p, ['pr', 'merge', String(pr.number), '--repo', repo, '--merge', '--match-head-commit', spec], token);

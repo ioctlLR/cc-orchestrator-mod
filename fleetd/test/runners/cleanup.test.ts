@@ -159,6 +159,7 @@ import type { TaskId } from '../../src/domain.ts';
 import { seedPipeline, seedTask } from '../helpers/store.ts';
 import { sh } from '../helpers/git-repo.ts';
 import { BUILD_KEY, DAY_MS, PR_KEY, SKIP, fixture, forgeFor, moveTarget, onNextDiff, refOf, seedSpec, shims, specHead, splitGit, workCommit, type Fx } from './fixture-6d.ts';
+import { DiskArtifacts } from '../../src/ports/artifacts.ts';
 
 const s = shims();
 const GRACE = 2 * DAY_MS;
@@ -587,7 +588,7 @@ function merger(fx: Fx): Merge {
   return new Merge({
     paths: fx.p, store: fx.store, config: () => fx.cfg, worktrees: fx.wt,
     runner: { exclusive: <T>(_root: TaskId, fn: () => Promise<T>): Promise<T> => fn() },
-    wakes: new WakeQueue(fx.store), issues: fx.issues, events: { handle: async (): Promise<void> => {} }, clock: fx.clock, intervalMs: 60_000,
+    wakes: new WakeQueue(fx.store), artifacts: new DiskArtifacts({ store: fx.store, paths: fx.p }), issues: fx.issues, events: { handle: async (): Promise<void> => {} }, clock: fx.clock, intervalMs: 60_000,
   });
 }
 

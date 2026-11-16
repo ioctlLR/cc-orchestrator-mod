@@ -151,7 +151,7 @@ const find = (sel) => {
 };
 const view = (p, fields) => {
   const all = { number: p.number, state: p.state, url: p.url, headRefName: p.head, baseRefName: p.base, title: p.title,
-    body: p.body, mergedAt: p.mergedAt ?? null, headRefOid: forgeHead(p.head), isCrossRepository: p.cross === true,
+    body: p.body, mergedAt: p.mergedAt ?? null, headRefOid: forgeHead(p.head), baseRefOid: st.baseOid ?? forgeHead(p.base), isCrossRepository: p.cross === true,
     statusCheckRollup: ((st.checks ?? {})[p.head] ?? []).map((c) => c.type === 'status'
       ? { __typename: 'StatusContext', context: c.name, state: { pass: 'SUCCESS', fail: 'FAILURE', cancel: 'ERROR', pending: 'PENDING', skipping: 'SUCCESS', neutral: 'SUCCESS', action: 'PENDING' }[c.bucket], targetUrl: 'https://ci.invalid/' + c.name }
       : { __typename: 'CheckRun', name: c.name, workflowName: 'ci', detailsUrl: 'https://ci.invalid/' + c.name,
@@ -261,6 +261,8 @@ export interface Rec { argv: string[]; env: Record<string, string> }
 export interface PR { number: number; head: string; base: string; state: 'OPEN' | 'MERGED' | 'CLOSED'; url: string; title?: string; edits?: number; cross?: boolean }
 export interface GhState {
   repo: string; forge: string; token: string; prs: PR[];
+  /** A test's override of every PR's baseRefOid (the forge's base moved after fleetd fetched it). */
+  baseOid?: string;
   checks?: Record<string, { name: string; bucket: 'pass' | 'fail' | 'pending' | 'skipping' | 'cancel' | 'neutral' | 'action'; type?: 'status' }[]>;
   fail?: Record<string, { code: number; stderr: string }>;
   /** A private repo read with a fine-grained token (measured 2026-11-05): `pr view --json statusCheckRollup` is refused. */

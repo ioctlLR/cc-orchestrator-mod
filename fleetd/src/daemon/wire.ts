@@ -490,7 +490,7 @@ export function wireFleetd(d: WireDeps): Fleetd {
       const integrate = new Integrate({ paths: p, store, config, worktrees, runner, bootstrap, artifacts, issues });
       const land = new Land({ paths: p, store, config, worktrees, runner, artifacts, issues, tools, bootstrap });
       merge = new Merge({
-        paths: p, store, config, worktrees, runner, wakes: new WakeQueue(store), issues, events, clock, intervalMs: FORGE_POLL_MS,
+        paths: p, store, config, worktrees, runner, wakes: new WakeQueue(store), artifacts, issues, events, clock, intervalMs: FORGE_POLL_MS,
       });
       parts.merge = merge;
       external = new ExternalChecks({ paths: p, store, config, artifacts, issues, events, clock, intervalMs: EXTERNAL_POLL_MS });

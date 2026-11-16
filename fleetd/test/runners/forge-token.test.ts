@@ -233,7 +233,7 @@ describe('F2: land, merge and the CI poll name the refusal', { skip: SKIP, timeo
     const merge = new Merge({
       paths: fx.p, store: fx.store, config: () => fx.cfg, worktrees: fx.wt,
       runner: { exclusive: async <T>(_root: number, fn: () => Promise<T>): Promise<T> => fn() },
-      wakes: new WakeQueue(fx.store), issues: fx.issues,
+      wakes: new WakeQueue(fx.store), artifacts: new DiskArtifacts({ store: fx.store, paths: fx.p }), issues: fx.issues,
       events: { handle: async () => {} }, clock: fx.clock, intervalMs: 60_000,
     });
     const o = await merge.run(sp.merge);
@@ -271,7 +271,7 @@ describe('F2: land, merge and the CI poll name the refusal', { skip: SKIP, timeo
     const merge = new Merge({
       paths: fx.p, store: fx.store, config: () => fx.cfg, worktrees: fx.wt,
       runner: { exclusive: async <T>(_root: number, fn: () => Promise<T>): Promise<T> => fn() },
-      wakes: new WakeQueue(fx.store), issues: fx.issues,
+      wakes: new WakeQueue(fx.store), artifacts: new DiskArtifacts({ store: fx.store, paths: fx.p }), issues: fx.issues,
       events: { handle: async () => {} }, clock: fx.clock, intervalMs: 60_000,
     });
     // Seeded first, so a poll that stops at the refusal never reaches the second person's project.

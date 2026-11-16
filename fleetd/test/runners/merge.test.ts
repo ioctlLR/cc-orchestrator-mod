@@ -81,6 +81,7 @@
 // Until src/runners/merge.ts exists this file fails to import.
 
 import { describe, it } from 'node:test';
+import { DiskArtifacts } from '../../src/ports/artifacts.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -112,7 +113,7 @@ function rig(fx: Fx, o: { config?: () => FleetConfig } = {}): Rig {
       const n0 = merges();
       try { return await fn(); } finally { r.mergesInside += merges() - n0; }
     } },
-    wakes: r.wakes, issues: fx.issues,
+    wakes: r.wakes, artifacts: new DiskArtifacts({ store: fx.store, paths: fx.p }), issues: fx.issues,
     events: { handle: async (ev: EngineEvent): Promise<void> => { events.push(ev); } },
     clock: fx.clock, intervalMs: INTERVAL,
   };
