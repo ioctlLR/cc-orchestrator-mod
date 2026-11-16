@@ -88,6 +88,8 @@
 //   carried by an '@escalation' judge rung node; that node's `accept` re-issues the failed effect
 //   and the step that waited on it follows when it resolves (the walk past the gate; the retry
 //   after the reset). Until then: no walk, last_gate_commit unchanged. handle() resolves.
+// - Merge (§4 Merge, G241): `script ok: false` with `reland` → the template's land appended after the merge (land,
+//   QA, merge approval, merge); with no land node, script-failed as any red act. Pinned in engine.test.ts "G241".
 // - Integrate (§4 Integrate): `script ok: false` with `conflict` → fix carrying the conflict
 //   groups in its `notes`; with a `report` and no conflict (a clean merge, red unit tests) → fix
 //   carrying the report; either way integrate ends terminal, rounds.review is bumped, and on that

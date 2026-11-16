@@ -158,7 +158,9 @@ const LANDABLE: TemplateDef = {
   name: 'landable', input: 'brief', workspace: 'git',
   nodes: [
     { id: 'a', function: 'produce', by: 'fact-gatherer', in: ['brief'] },
-    { id: 'land', function: 'act', by: 'script:land' },
+    { id: 'land', function: 'act', by: 'script:land', out: ['qa-runs[]'] },
+    { id: 'spawn-qa', function: 'spawn', spawn: { template: 'leaf', over: 'qa-runs[]' } },
+    { id: 'join-qa', function: 'join', join: 'spawn-qa' },
     { id: 'merge-approval', function: 'check', by: 'user', approval: 'merge' },
     { id: 'merge', function: 'act', by: 'script:merge' },
   ],
@@ -675,21 +677,34 @@ describe('merge approval (G15)', () => {
     assert.equal(state(h.store, root), 'done');
   });
 
-  it('G241: a merge that took a moved target in (reland) goes back through land, then merge approval again, then merge', async () => {
+  it('G241: a merge that took a moved target in (reland) goes back through land and QA (the new land\'s runs only), then merge approval again, then merge', async () => {
     const root = h.engine.assign(req({ template: 'landable' }));
     await step(h, one(h.store, root, 'a').id, { outcome: 'done' });
     h.engine.promote();
-    await step(h, one(h.store, root, 'land').id, { ok: true });
+    await step(h, one(h.store, root, 'land').id, { ok: true, artifacts: { 'qa-runs[]': [{ input: 'old head' }] } });
+    h.engine.promote();
+    const [qa1] = h.store.tasks.children(root);
+    assert.ok(qa1 !== undefined);
+    await drain(h, {}, { defaults: true, only: (t) => t.root === qa1 });
     h.engine.promote();
     await answer(h, one(h.store, root, 'merge-approval').id, { user: 'accept' });
     const merge1 = one(h.store, root, 'merge');
     await step(h, merge1.id, { ok: false, reland: true, report: 'the merge target moved since QA' });
-    assert.equal(state(h.store, merge1.id), 'done');
+    assert.equal(state(h.store, merge1.id), 'done', 'no escalation');
     const land2 = latest(h.store, root, 'land');
     assert.equal(instances(h.store, root, 'land').length, 2);
     assert.deepEqual(h.store.tasks.deps(land2.id), [merge1.id]);
     assert.deepEqual(land2.notes, { report: 'the merge target moved since QA' });
-    await step(h, land2.id, { ok: true });
+    await step(h, land2.id, { ok: true, artifacts: { 'qa-runs[]': [{ input: 'new head' }] } });
+    h.engine.promote();
+    const sp2 = latest(h.store, root, 'spawn-qa');
+    const qa2 = h.store.tasks.children(root).find((k) => h.store.pipelines.get(k)?.parent_task === sp2.id);
+    assert.ok(qa2 !== undefined && qa2 !== qa1);
+    assert.equal(h.ports.artifact(qa2, 'item'), 'new head', 'QA runs on the new land\'s head');
+    const jq2 = latest(h.store, root, 'join-qa');
+    h.engine.promote();
+    assert.equal(state(h.store, jq2.id), 'running', 'the first QA\'s closed child does not release the new join');
+    await drain(h, {}, { defaults: true, only: (t) => t.root === qa2 });
     h.engine.promote();
     const ma2 = latest(h.store, root, 'merge-approval');
     assert.equal(ma2.state, 'needs-approval', 'report mode asks again: what merges is no longer what was approved');

@@ -138,7 +138,7 @@ function planVerdict(v: View, c: TemplateNodeCtx, ev: Extract<NodeEvent, { kind:
   }
 }
 
-/** A script's result: ok walks on; red at a check appends its send-back; red at integrate goes back to the card. */
+/** A script's result: ok walks on; reland (merge's target-taken, G241) appends the template's land; red at a check appends its send-back; red at integrate goes back to the card. */
 function planScript(v: View, c: TemplateNodeCtx, ev: Extract<NodeEvent, { kind: 'script' }>): Plan {
   requireRunning(c.task, 'script result');
   if (c.task.performer?.kind !== 'script') throw new Error(`script result for task ${c.task.id}, not performed by a script`);

@@ -18,6 +18,7 @@
 //   approval, §4 Merge), at another head failed; a closed or fork PR failed. Only an OPEN PR gets the
 //   clone's checks as above (contained → merged, moved → taken in), then, at the spec head only,
 //   `gh pr merge <number> --merge --match-head-commit <spec head>`; a refusal is failed with a report.
+//   An open PR behind the spec head (a take-in whose event a restart lost) is stale-land: relanded, like target-taken.
 // - pr, the forge's target (forge-sync.ts, DESIGN §4 Merge, 2026-11-15): taken into the clone before the open PR's
 //   checks and after a merge (either kind); after a merge, one ff request at the clone's target when it equals the
 //   forge's. Best-effort: a failed sync changes no outcome.
@@ -50,6 +51,7 @@ import type { ScriptRunner } from './run.ts';
 export type MergeOutcome =
   | { kind: 'merged'; head: string; ff?: number }
   | { kind: 'target-taken'; head: string }
+  | { kind: 'stale-land'; landed: string; head: string }   // pr: the open PR is behind the spec head (a take-in before a restart)
   | { kind: 'target-conflict'; files: string[] }
   | { kind: 'failed'; report: string };
 
@@ -69,6 +71,9 @@ export function mergeEvent(task: TaskRow, o: MergeOutcome): EngineEvent {
   // G241: the spec branch changed after QA, so routing sends it back through land and QA (then merge approval).
   if (o.kind === 'target-taken') {
     return { kind: 'script', task: task.id, ok: false, reland: true, report: `the merge target moved since QA and was merged into the spec branch (now ${o.head}): QA it again before merging` };
+  }
+  if (o.kind === 'stale-land') {
+    return { kind: 'script', task: task.id, ok: false, reland: true, report: `the PR is at ${o.landed}, behind the spec head ${o.head}: land and QA it again before merging` };
   }
   // No project-judge route yet (G241's other half): the user decides; never left running with no event.
   return { kind: 'script', task: task.id, ok: false, report: `the merge target moved since QA and conflicts with the spec branch in: ${o.files.join(', ')}` };
@@ -252,7 +257,14 @@ export class Merge {
     if (old === undefined) return fail(`the target ${w.merge.target} is not a branch of the clone of ${w.key}`);
     if (old === spec || await isAncestor(env, spec, old)) return contained(task, w, old);
     if (!await isAncestor(env, old, spec)) return this.#takeIn(task, w, old, fail);
-    if (at !== spec) return fail(`the PR for ${branch} is at ${at}, not at the spec head ${spec}: land again before merging`);
+    if (at !== spec) {
+      // Behind the spec head (a take-in whose event a restart lost): land and QA again; anything else is no PR of ours.
+      // 128: a head the clone lacks (pushed to the PR by someone else) is not ours either.
+      const behind = /^[0-9a-f]{40,64}$/.test(at)
+        && (await git(env, ['merge-base', '--is-ancestor', at, spec], { okCodes: [0, 1, 128] })).code === 0;
+      if (behind) return { kind: 'stale-land', landed: at, head: spec };
+      return fail(`the PR for ${branch} is at ${at}, not at the spec head ${spec}: land again before merging`);
+    }
     await this.#recordLanding(w.root, env, old);
     const m = await gh(p, ['pr', 'merge', String(pr.number), '--repo', repo, '--merge', '--match-head-commit', spec], token);
     if (m.code !== 0) return fail(`gh pr merge ${String(pr.number)} exited ${m.code}: ${m.stderr}`);

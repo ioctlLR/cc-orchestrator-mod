@@ -373,15 +373,29 @@ describe('merge pr: gh pr merge, or the PR already merged on the forge', { skip:
     assert.ok(!ghCalls(s).some((c) => ghSub(c) === 'pr merge'));
   });
 
-  it('an open PR at another head than the spec head is failed with no pr merge (impl review 1)', async () => {
+  it('an open PR behind the spec head (a take-in a restart lost) is stale-land, relanded, with no pr merge', async () => {
     const fx = fixture(s, { keys: KEYS });
     const sp = await seedSpec(fx, PR_KEY);
     mergedPr(fx, sp, PR_KEY, 'OPEN');
-    workCommit(sp.rec, { 'src/a.txt': 'after the land\n' }, 'after the land');
+    const later = workCommit(sp.rec, { 'src/a.txt': 'after the land\n' }, 'after the land');
+    const o = await rig(fx).merge.run(sp.merge);
+    assert.deepEqual(o, { kind: 'stale-land', landed: sp.head, head: later });
+    assert.equal((mergeEvent(sp.merge, o) as { reland?: boolean }).reland, true);
+    assert.ok(!ghCalls(s).some((c) => ghSub(c) === 'pr merge'));
+    assert.equal(ghState(s).prs[0]!.state, 'OPEN');
+  });
+
+  it('an open PR at a head that is not behind the spec head is failed with no pr merge (impl review 1)', async () => {
+    const fx = fixture(s, { keys: KEYS });
+    const sp = await seedSpec(fx, PR_KEY);
+    mergedPr(fx, sp, PR_KEY, 'OPEN');
+    const d = fx.src[PR_KEY]!;
+    fs.writeFileSync(path.join(d, 'README.md'), 'someone else\n');
+    sh(d, ['commit', '-qam', 'not ours']);
+    sh(d, ['push', '-q', '-f', fx.forge[PR_KEY]!, `HEAD:refs/heads/fleet/spec/${sp.root}`]);
     const o = await rig(fx).merge.run(sp.merge);
     assert.equal(o.kind, 'failed', JSON.stringify(o));
     assert.ok(!ghCalls(s).some((c) => ghSub(c) === 'pr merge'));
-    assert.equal(ghState(s).prs[0]!.state, 'OPEN');
   });
 });
 
