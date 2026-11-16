@@ -209,6 +209,16 @@ export function acceptRefusal(trigger: unknown, escalatedState: TaskRow['state']
 }
 
 /**
+ * Why a partial dismissal cannot be routed, or null. It retries the escalated task as accept does (acceptRefusal), but a
+ * refused card delta's escalation retries by re-issuing the same delivery, which would be refused again: dismiss all there.
+ */
+export function partialDismissRefusal(trigger: unknown, escalatedState: TaskRow['state'] | undefined, task: TaskId): string | null {
+  const t = trigger as { kind?: string; op?: { op?: unknown } } | null;
+  if (t?.kind === 'effect' && t.op?.op === 'deliver-delta') return 'this escalation is a refused card delta: retrying it re-delivers the same delta, so only dismissing every kept defect, or accepting, is routable here';
+  return acceptRefusal(trigger, escalatedState, task);
+}
+
+/**
  * Owner, 2026-11-15: a retry of a rounds-exhausted escalation grants exactly one more round of that kind to the escalated
  * task's pipeline, so the retried check or join proceeds as a normal round instead of hitting the same limit and climbing
  * the ladder again. Recorded on the pipeline root's notes (`round_grants`, for the merge report); D-P17's per-node

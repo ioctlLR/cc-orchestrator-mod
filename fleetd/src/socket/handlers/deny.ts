@@ -44,7 +44,7 @@ export function denyCall(deps: HandlerDeps): CallSpec<Req, Record<string, never>
       const defects = Array.isArray(req.dismiss_defects) ? req.dismiss_defects : undefined;
       if (decision === 'dismiss-defects' && opts.escalation !== undefined) {
         const why = dismissRefusal(opts.escalation.revision, opts.escalation.rung, req.notes ?? '', defects)
-          ?? (leavesSome(opts.escalation.revision, defects) ? opts.refused.accept ?? null : null);
+          ?? (leavesSome(opts.escalation.revision, defects) ? opts.escalation.partial : null);
         if (why !== null) throw conflict(why);
       }
       await guard(() => deps.engine.handle({ kind: 'user-check', task: task.id, decision, notes: req.notes, by, ...(defects ? { defects } : {}) }));

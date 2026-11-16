@@ -11,7 +11,7 @@ import type { Rung, TaskId } from '../../domain.ts';
 import type { Store } from '../../store/store.ts';
 import type { TaskRow } from '../../store/tasks.ts';
 import { dismissRefusal } from '../../templates/delta.ts';
-import { ESCALATION_NODE, QUESTION_NODE, acceptRefusal } from '../../templates/ladder.ts';
+import { ESCALATION_NODE, QUESTION_NODE, acceptRefusal, partialDismissRefusal } from '../../templates/ladder.ts';
 import type { RevisionRecord } from '../../templates/routing.ts';
 
 export type CheckDecision = 'accept' | 'send-back' | 'dismiss-defects';
@@ -27,7 +27,7 @@ export interface CheckOptions {
   /** Why each decision not offered would be refused. */
   refused: Partial<Record<CheckDecision, string>>;
   /** For an escalation: its rung and the spec's revision record (deny.ts checks a dismissal's reason and labels). */
-  escalation?: { rung: Rung; revision: RevisionRecord | undefined };
+  escalation?: { rung: Rung; revision: RevisionRecord | undefined; partial: string | null };
 }
 
 const NO_DISMISS = 'only an escalation at your rung from a QA defect round dismisses kept defects';
@@ -65,16 +65,17 @@ function escalationOptions(store: Store, task: TaskRow): CheckOptions {
   const noAccept = acceptRefusal(esc.trigger, e?.state, esc.task);
   if (noAccept === null) actions.push({ decision: 'accept', label: acceptLabel(esc.trigger, esc.task, e) });
   else refused.accept = noAccept;
+  const noPartial = partialDismissRefusal(esc.trigger, e?.state, esc.task);
   const noDismiss = dismissRefusal(revision, esc.rung, 'reason given at submit');
   if (noDismiss === null) {
     // A partial dismissal retries the escalated task, so per-defect choices only where that is routable; else all of them.
-    const defects = noAccept !== null ? [] : (revision?.defects ?? []).map((d): DefectChoice => {
+    const defects = noPartial !== null ? [] : (revision?.defects ?? []).map((d): DefectChoice => {
       const gone = revision?.dismissed?.find((x) => x.label === d.label);
       return { label: d.label, description: d.description, ...(gone ? { dismissed: { by: gone.by, reason: gone.reason } } : {}) };
     });
     actions.push({ decision: 'dismiss-defects', label: 'Dismiss kept QA defects', defects });
   } else refused['dismiss-defects'] = noDismiss;
-  return { actions, refused, escalation: { rung: esc.rung, revision } };
+  return { actions, refused, escalation: { rung: esc.rung, revision, partial: noPartial } };
 }
 
 function acceptLabel(trigger: unknown, id: TaskId, e: TaskRow | undefined): string {

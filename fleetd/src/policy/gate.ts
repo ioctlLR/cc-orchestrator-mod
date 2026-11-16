@@ -55,7 +55,7 @@ import { ARTIFACT_NAME, readJsonFile } from '../ports/artifacts.ts';
 import { DEFECTS, revisionCards } from '../templates/artifacts.ts';
 import { checkCards, checkDefects, checkDelta, REASON_MAX } from '../templates/cards.ts';
 import { deltaRefusal, dismissRefusal, leavesSome } from '../templates/delta.ts';
-import { ESCALATION_NODE, acceptRefusal, notesText } from '../templates/ladder.ts';
+import { ESCALATION_NODE, notesText, partialDismissRefusal } from '../templates/ladder.ts';
 import { returnRefusal, specChangeCheck, type RevisionRecord } from '../templates/routing.ts';
 import type { Clock } from '../util/clock.ts';
 import { log } from '../util/log.ts';
@@ -374,7 +374,7 @@ export class PolicyGate {
     const rev = (this.#deps.store.tasks.get(e.root)?.notes as { revision?: RevisionRecord } | null)?.revision;
     const why = dismissRefusal(rev, esc.rung, notesText(notes as string | { text: string } | undefined), labels);
     // Some of them: the escalated task is retried, as the rung's accept would; the engine throws where that cannot be.
-    return why ?? (leavesSome(rev, labels) ? acceptRefusal(esc.trigger, e.state, e.id) : null);
+    return why ?? (leavesSome(rev, labels) ? partialDismissRefusal(esc.trigger, e.state, e.id) : null);
   }
 
   /**

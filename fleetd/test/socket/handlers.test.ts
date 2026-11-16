@@ -126,6 +126,7 @@ import { SocketServer } from '../../src/socket/server.ts';
 import { ACTING_CALLS, LATER_CALLS, type CallSpec } from '../../src/socket/protocol.ts';
 import { TASK_STATES } from '../../src/domain.ts';
 import { RETRYABLE_STATES } from '../../src/templates/states.ts';
+import { checkOptions } from '../../src/socket/handlers/check-actions.ts';
 import { AnthropicDowns } from '../../src/anthropic/down.ts';
 import { FakeClock } from '../helpers/clock.ts';
 import { T0, memoryStore } from '../helpers/store.ts';
@@ -852,9 +853,9 @@ describe('deny (deny.ts)', () => {
   });
 
   /** A user-rung check of an escalation on `root`'s pipeline; with `qa`, the spec is in an open QA defect round. */
-  function escalationRung(store: Store, root: TaskId, qa: boolean, revision: Record<string, unknown> = {}): TaskId {
+  function escalationRung(store: Store, root: TaskId, qa: boolean, revision: Record<string, unknown> = {}, trigger: unknown = { kind: 'rounds' }): TaskId {
     const subject = node(store, root, { node: 'decompose', state: 'needs-input' });
-    const esc = store.escalations.create({ task: subject, trigger: { kind: 'rounds' }, rung: 'user' });
+    const esc = store.escalations.create({ task: subject, trigger: trigger as never, rung: 'user' });
     const c = node(store, root, { fn: 'check', performer: { kind: 'user' }, state: 'needs-approval', node: '@escalation' });
     store.db.prepare('UPDATE tasks SET trigger = ? WHERE id = ?').run(JSON.stringify({ escalation: esc }), c);
     if (qa) store.db.prepare('UPDATE tasks SET notes = ? WHERE id = ?').run(JSON.stringify({ revision: { phase: 'cards', carry_snapshot: false, qa: [999], ...revision } }), root);
@@ -883,6 +884,21 @@ describe('deny (deny.ts)', () => {
     h.store.db.prepare(`UPDATE tasks SET state = 'escalated' WHERE id = ?`).run(esc.task);
     ok(await h.callAs(a, 'deny', { check: c, notes: 'false positive', dismiss_defects: ['D2'] }));
     assert.deepEqual(h.engine.events, [{ kind: 'user-check', task: c, decision: 'dismiss-defects', notes: 'false positive', by: 'owner', defects: ['D2'] }]);
+  });
+
+  it('a partial dismissal is not offered, and is 409, where its retry cannot move: a task not escalated, a refused card delta', async () => {
+    const h = await start();
+    const a = await h.attach();
+    const notEscalated = escalationRung(h.store, pipeline(h.store), true, LABELLED);
+    const dismissOf = (c: TaskId) => checkOptions(h.store, h.store.tasks.get(c)!).actions.find((x) => x.decision === 'dismiss-defects');
+    assert.deepEqual(dismissOf(notEscalated)?.defects, [], 'dismiss-all only');
+    const delta = escalationRung(h.store, pipeline(h.store), true, LABELLED,
+      { kind: 'effect', effect: 'deliver-delta', error: 'delta refused', op: { op: 'deliver-delta', task: 1, spec: 1, from: 1 } });
+    assert.deepEqual(dismissOf(delta)?.defects, [], 'dismiss-all only');
+    const r = await h.callAs(a, 'deny', { check: delta, notes: 'x', dismiss_defects: ['D2'] });
+    refused(r, 409, 'conflict');
+    assert.match(r.text, /refused card delta/);
+    assert.equal(h.engine.events.length, 0);
   });
 
   it('owner, 2026-11-15: a send-back fleetd cannot route is 409 with the reason (a rung; a check with no send_back target)', async () => {
