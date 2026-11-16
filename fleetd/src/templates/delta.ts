@@ -348,7 +348,7 @@ export function planDismissDefects(v: View, c: NodeCtx, ev: DismissEvent): Plan 
         revision: { ...rev, dismissed: [...rev?.dismissed ?? [], ...chosenLabels.map((label) => ({ label, by, reason }))] },
         qa_dismissals: qaDismissals,
       } },
-      ...retryEscalated(v, c.task, rec, esc.rung, undefined, ''),
+      ...retryEscalated(v, c.task, rec, esc.rung, undefined, '', by),
     ];
   }
   const merge = v.def(spec).nodes.find((n) => n.function === 'check' && n.approval === 'merge');

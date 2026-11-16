@@ -111,7 +111,7 @@ import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  assertAttemptEnded, assertEffectsAfterCommit, assertFailedCountAgrees, attemptStates, cardAt, drain, failFirst, group,
+  answer, assertAttemptEnded, assertEffectsAfterCommit, assertFailedCountAgrees, attemptStates, cardAt, drain, failFirst, group,
   handoff, hold, instances, latest, nodeNames, one, openNodes, req, row, run, setup, specWithCards, state, step, tick,
   trigger, verdict, type H,
 } from './harness-4d.ts';
@@ -588,6 +588,21 @@ describe('a retry of a rounds-exhausted escalation grants one more round (owner,
     await run(h, jt4.id);
     await h.engine.handle(verdict(jt4.id, 'send-back', { target: 'tests' }));
     assert.equal(state(h.store, jt4.id), 'done', 'the send-back proceeds as a normal round');
+  });
+
+  it('the person\'s accept at the user rung grants one round, by their account (as /fleet retry\'s)', async () => {
+    const card = await cardAt(h, 'judge-tests', { 'judge-tests': [sb, sb, sb] });
+    const jt4 = latest(h.store, card, 'judge-tests');
+    await h.engine.handle(verdict(jt4.id, 'send-back', { target: 'tests' }));
+    const [esc] = h.store.escalations.open(jt4.id);
+    const fable = one(h.store, card, '@escalation');
+    await run(h, fable.id);
+    await h.engine.handle({ kind: 'escalate', task: fable.id, to: 'user', reason: 'needs a person', citations: [] });
+    h.engine.promote();
+    const user = latest(h.store, card, '@escalation');
+    assert.equal(row(h.store, user.id).state, 'needs-approval');
+    await answer(h, user.id, { user: 'accept', by: 'owner' });
+    assert.deepEqual(grants(card), [{ round: 'test', by: 'owner', escalation: esc!.id }]);
   });
 });
 

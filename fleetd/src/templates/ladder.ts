@@ -163,7 +163,7 @@ export function planRungEvent(v: View, c: NodeCtx, ev: RungEvent): Plan {
       requireState(c.task, 'needs-approval', 'user-check');
       if (rec.kind !== 'escalation') throw new Error(`user-check on question rung ${c.task.id}: the user answers it (fleet_answer)`);
       if (ev.decision !== 'accept') throw new Error(`a user send-back on rung ${c.task.id} is not routed in step 1`);
-      return resolveAccept(v, c.task, rec, rung, undefined, ev.notes ?? '');
+      return resolveAccept(v, c.task, rec, rung, undefined, ev.notes ?? '', ev.by);
     }
     default:
       throw new Error(`${ev.kind} for rung node ${c.task.id}: a rung ends with a verdict, an answer or an escalation`);
@@ -174,23 +174,24 @@ export function planRungEvent(v: View, c: NodeCtx, ev: RungEvent): Plan {
  * Accept: a retry of the escalated task (escalated → queued, its next claim n+1), after the
  * rollback when the verdict names one; for a failed effect (ruling 3) the effect is re-issued.
  */
-function resolveAccept(v: View, node: TaskRow, rec: LadderRecord, rung: Rung, rollback: string | undefined, notes: string): Plan {
+function resolveAccept(v: View, node: TaskRow, rec: LadderRecord, rung: Rung, rollback: string | undefined, notes: string, by?: string): Plan {
   const head: Op[] = [...closeRung(node, `${rung} accepted`), { op: 'resolve', record: rec, resolution: { decision: 'accept', by: rung, notes } }];
-  return [...head, ...retryEscalated(v, node, rec, rung, rollback, notes)];
+  return [...head, ...retryEscalated(v, node, rec, rung, rollback, notes, by)];
 }
 
 /**
  * What a rung's accept does after the rung closes: a failed effect is re-issued, else the escalated task is retried
  * (with one more round when a round limit raised it). Also the tail of a partial dismissal (delta.ts planDismissDefects).
  */
-export function retryEscalated(v: View, node: TaskRow, rec: LadderRecord, rung: Rung, rollback: string | undefined, notes: string): Op[] {
+/** `by`: the person's account at the user rung, so a grant names who granted it as /fleet retry's does; else the rung. */
+export function retryEscalated(v: View, node: TaskRow, rec: LadderRecord, rung: Rung, rollback: string | undefined, notes: string, by: string = rung): Op[] {
   const esc = escalationRow(v, rec);
   const e = v.task(esc.task);
   const effect = (esc.trigger as { kind?: string; op?: Op } | null);
   if (effect?.kind === 'effect' && effect.op !== undefined) return [effect.op];
   if (e.state !== 'escalated') throw new Error(`accept on rung ${node.id}: task ${e.id} is ${e.state}, not escalated`);
   const retry: Op[] = [
-    ...grantRound(v, e, effect, rung, rec),
+    ...grantRound(v, e, effect, by, rec),
     ...(notes !== '' ? [{ op: 'patch-notes', task: e.id, patch: { guidance: { by: rung, notes } } } as Op] : []),
     ...requeue(e, `retry: ${rung} accepted`),
   ];
