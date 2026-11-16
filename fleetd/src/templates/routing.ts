@@ -347,7 +347,8 @@ export function planRetry(v: View, t: TaskRow, by = 'user'): Plan {
         ...(node ? supersedeTask(node, 'superseded by a retry') : []), ...grant);
     }
   }
-  return [...ops, ...requeue(t, 'retry')];
+  // A person's retry carries no rung's notes: an earlier accept's are dropped (first-turn.ts quotes `guidance`).
+  return [...ops, { op: 'patch-notes', task: t.id, patch: { guidance: null } }, ...requeue(t, 'retry')];
 }
 
 // ---- promote-time rules ----

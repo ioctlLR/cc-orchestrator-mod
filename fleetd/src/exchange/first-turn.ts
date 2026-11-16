@@ -243,6 +243,14 @@ export async function buildFirstTurn(d: FirstTurnDeps, o: { task: TaskId; attemp
     sections.push({ intro: [`Sent back by task ${back.from ?? '(unknown)'}${whose}; its notes:`, ...q.cut], quoted: q.lines, groups: [], undelivered: [] });
   }
 
+  // A rung's accept (ladder.ts retryEscalated) leaves its notes on the retried task: why it goes on (spec 274: Fable's).
+  const guide = guidanceOf(subject.notes);
+  if (guide !== undefined) {
+    const q = quote(guide.notes, 'retry notes');
+    const whose = subject === task ? '' : ` (to task ${subject.id})`;
+    sections.push({ intro: [`Retried after an escalation: the ${guide.by} rung accepted${whose}; its notes:`, ...q.cut], quoted: q.lines, groups: [], undelivered: [] });
+  }
+
   const node = rung === undefined ? templateNode(d.store, task) : undefined;
   // A gate check's diff lines name fleet_git_diff, so only a type that lists it gets them (D-P19(2); a local judge has none).
   const gate = o.role === undefined || !o.role.type.tools.includes('fleet_git_diff') || d.gate === undefined ? undefined
@@ -430,6 +438,12 @@ function sendBack(notes: unknown): { text: string; from?: number } | undefined {
   const text = typeof n === 'string' ? n : isRecord(n) && typeof n.text === 'string' ? n.text : undefined;
   if (text === undefined || text === '') return undefined;
   return { text, ...(typeof notes.from === 'number' ? { from: notes.from } : {}) };
+}
+
+function guidanceOf(notes: unknown): { by: string; notes: string } | undefined {
+  const g = isRecord(notes) ? notes.guidance : undefined;
+  if (!isRecord(g) || typeof g.notes !== 'string' || g.notes === '') return undefined;
+  return { by: typeof g.by === 'string' ? escapeControls(g.by) : 'escalation', notes: g.notes };
 }
 
 /** The task's own kept handoff, when it has a summary or citations. */

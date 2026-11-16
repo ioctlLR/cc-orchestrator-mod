@@ -192,7 +192,8 @@ export function retryEscalated(v: View, node: TaskRow, rec: LadderRecord, rung: 
   if (e.state !== 'escalated') throw new Error(`accept on rung ${node.id}: task ${e.id} is ${e.state}, not escalated`);
   const retry: Op[] = [
     ...grantRound(v, e, effect, by, rec),
-    ...(notes !== '' ? [{ op: 'patch-notes', task: e.id, patch: { guidance: { by: rung, notes } } } as Op] : []),
+    // Always written, so an earlier accept's notes never reach a later attempt (first-turn.ts quotes them).
+    { op: 'patch-notes', task: e.id, patch: { guidance: notes !== '' ? { by: rung, notes } : null } } as Op,
     ...requeue(e, `retry: ${rung} accepted`),
   ];
   return withRollback(v, e, rollback, retry);

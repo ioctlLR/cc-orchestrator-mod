@@ -731,6 +731,18 @@ describe('3f RT4: an escalation\'s rung', () => {
     });
   }
 
+  it('a rung\'s accept notes on the retried task (notes.guidance; spec 274) are quoted, fenced and named by rung; null is none', async () => {
+    const { f, rung, attempt, exch } = rungFixture('escalation');
+    f.store.tasks.update(f.task, { notes: { guidance: { by: 'fable', notes: hostile('accept notes') } } });
+    const t = await buildWith(f, rung, attempt, exch, { role: { type: JUDGE } });
+    assert.ok(t.text.includes('the fable rung accepted'), t.text);
+    assert.ok(t.text.includes(`${HOSTILE} accept notes starts`) && t.text.includes(`${HOSTILE} accept notes ends`), t.text);
+    assertFenced(t, f, rung);
+    f.store.tasks.update(f.task, { notes: { guidance: null } });
+    const none = await buildWith(f, rung, attempt, exch, { role: { type: JUDGE } });
+    assert.ok(!none.text.includes('rung accepted'), none.text);
+  });
+
   it('RT5: hostile send-back notes cannot close or forge the fence', async () => {
     const { f, rung, attempt, exch } = rungFixture('escalation');
     f.store.tasks.update(f.task, { notes: { send_back: hostile('notes'), from: 99 } });

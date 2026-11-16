@@ -590,6 +590,22 @@ describe('a retry of a rounds-exhausted escalation grants one more round (owner,
     assert.equal(state(h.store, jt4.id), 'done', 'the send-back proceeds as a normal round');
   });
 
+  it('a rung\'s accept notes ride on the retried task for its next attempt; a person\'s retry clears them', async () => {
+    const card = await cardAt(h, 'judge-tests', { 'judge-tests': [sb, sb, sb] });
+    const jt4 = latest(h.store, card, 'judge-tests');
+    const guidance = () => (row(h.store, jt4.id).notes as { guidance?: unknown } | null)?.guidance;
+    await h.engine.handle(verdict(jt4.id, 'send-back', { target: 'tests' }));
+    const fable = one(h.store, card, '@escalation');
+    await run(h, fable.id);
+    await h.engine.handle(verdict(fable.id, 'accept', { notes: 'D1 stands; D2 is out of scope' }));
+    assert.deepEqual(guidance(), { by: 'fable', notes: 'D1 stands; D2 is out of scope' });
+    await run(h, jt4.id);
+    await h.engine.handle({ kind: 'escalate', task: jt4.id, reason: 'stuck again', citations: [] });
+    assert.equal(state(h.store, jt4.id), 'escalated');
+    await h.engine.handle({ kind: 'retry', task: jt4.id, by: 'owner' });
+    assert.equal(guidance(), null, 'a person\'s retry carries none of the earlier rung\'s notes');
+  });
+
   it('the person\'s accept at the user rung grants one round, by their account (as /fleet retry\'s)', async () => {
     const card = await cardAt(h, 'judge-tests', { 'judge-tests': [sb, sb, sb] });
     const jt4 = latest(h.store, card, 'judge-tests');
