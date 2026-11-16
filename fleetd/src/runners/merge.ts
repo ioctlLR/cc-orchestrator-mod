@@ -244,7 +244,7 @@ export class Merge {
     }
     if (pr.state !== 'OPEN') return fail(`the PR for ${branch} is ${String(pr.state)}, not open`);
     if (!Number.isSafeInteger(pr.number)) return fail(`gh pr view gave no PR number for ${branch}`);
-    await syncAndReport(this.#d, w.key, w.root);   // the forge's target, so a move there is taken in, not refused by pr merge
+    await syncAndReport(this.#d, w.key, w.root);   // the forge's target, so a move there is taken in and QA'd, not merged unseen
     const targetRef = `refs/heads/${w.merge.target}`;
     const old = await commitOf(env, targetRef);
     if (old === undefined) return fail(`the target ${w.merge.target} is not a branch of the clone of ${w.key}`);
