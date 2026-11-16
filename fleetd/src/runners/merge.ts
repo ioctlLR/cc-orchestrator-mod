@@ -18,6 +18,9 @@
 //   approval, §4 Merge), at another head failed; a closed or fork PR failed. Only an OPEN PR gets the
 //   clone's checks as above (contained → merged, moved → taken in), then, at the spec head only,
 //   `gh pr merge <number> --merge --match-head-commit <spec head>`; a refusal is failed with a report.
+// - pr, the forge's target (forge-sync.ts, DESIGN §4 Merge, 2026-11-15): taken into the clone before the open PR's
+//   checks and after a merge (either kind); after a merge, one ff request at the clone's target when it equals the
+//   forge's. Best-effort: a failed sync changes no outcome.
 // - pollForge: each user check with `approval: merge` (by its pipeline's template_def) in needs-approval on
 //   a pr project whose PR is MERGED on the forge at the spec branch's head gets user-check accept by the
 //   pipeline's account; merged at another head it is no approval.
@@ -29,7 +32,6 @@ import path from 'node:path';
 import type { FleetConfig, MergeConfig } from '../config/types.ts';
 import type { Paths } from '../daemon/paths.ts';
 import type { AccountName, ProjectKey, TaskId } from '../domain.ts';
-import { branchProblem } from '../git/names.ts';
 import { git, type GitEnv } from '../git/run.ts';
 import { recordBase, type Worktrees } from '../git/worktrees.ts';
 import type { Store } from '../store/store.ts';
@@ -41,6 +43,7 @@ import type { Clock, TimerHandle } from '../util/clock.ts';
 import { log } from '../util/log.ts';
 import type { WakeQueue } from '../wakes/queue.ts';
 import { cloneOf, engineerOf, errText, gh, githubToken, repoOf, writeReport } from './forge.ts';
+import { syncAndReport, targetProblem, type SyncOutcome } from './forge-sync.ts';
 import type { ScriptRunner } from './run.ts';
 
 export type MergeOutcome =
@@ -74,14 +77,6 @@ const ROUNDS = 3;
 
 interface Where {
   root: TaskId; key: ProjectKey; account: AccountName; pipelineAccount: AccountName; merge: MergeConfig; checkout?: string;
-}
-
-/** Why the target may not be written by a merge, or undefined. */
-function targetProblem(target: string): string | undefined {
-  const bad = branchProblem(target);
-  if (bad !== undefined) return bad;
-  if (target === 'fleet' || target.startsWith('fleet/')) return `branch ${JSON.stringify(target)} is one of fleetd's own (fleet/*), never a merge target`;
-  return undefined;
 }
 
 /** Whether commit `a` is an ancestor of (or is) commit `b`, in the clone. */
@@ -186,6 +181,11 @@ export class Merge {
     return { ff: this.#d.wakes.requestFf({ account: w.pipelineAccount, project: w.key, root: w.root, target, head, checkout: w.checkout }) };
   }
 
+  /** After a pr merge: the checkout's ff request to the forge's target, once the clone holds it (a merge commit or a squash). */
+  #ffAfter(w: Where, s: SyncOutcome): { ff?: number } {
+    return s.kind === 'same' || s.kind === 'moved' ? this.#requestFf(w, w.merge.target, s.head) : {};
+  }
+
   /** The moved target merged into the spec branch in the spec worktree, under the spec root's mutex. */
   #takeIn(task: TaskRow, w: Where, target: string, fail: (t: string) => MergeOutcome): Promise<MergeOutcome> {
     return this.#d.runner.exclusive(w.root, async (): Promise<MergeOutcome> => {
@@ -238,12 +238,13 @@ export class Merge {
           const clone = await commitOf(env, `refs/heads/${w.merge.target}`);
           return clone !== undefined && clone !== spec && await isAncestor(env, clone, spec) ? clone : undefined;
         });
-        return { kind: 'merged', head: spec };
+        return { kind: 'merged', head: spec, ...this.#ffAfter(w, await syncAndReport(this.#d, w.key, w.root)) };
       }
       return fail(`the PR for ${branch} was merged on the forge at ${at}, but the spec head is ${spec}: what was merged is not what QA passed`);
     }
     if (pr.state !== 'OPEN') return fail(`the PR for ${branch} is ${String(pr.state)}, not open`);
     if (!Number.isSafeInteger(pr.number)) return fail(`gh pr view gave no PR number for ${branch}`);
+    await syncAndReport(this.#d, w.key, w.root);   // the forge's target, so a move there is taken in, not refused by pr merge
     const targetRef = `refs/heads/${w.merge.target}`;
     const old = await commitOf(env, targetRef);
     if (old === undefined) return fail(`the target ${w.merge.target} is not a branch of the clone of ${w.key}`);
@@ -253,7 +254,7 @@ export class Merge {
     await this.#recordLanding(w.root, env, old);
     const m = await gh(p, ['pr', 'merge', String(pr.number), '--repo', repo, '--merge', '--match-head-commit', spec], token);
     if (m.code !== 0) return fail(`gh pr merge ${String(pr.number)} exited ${m.code}: ${m.stderr}`);
-    return { kind: 'merged', head: spec };
+    return { kind: 'merged', head: spec, ...this.#ffAfter(w, await syncAndReport(this.#d, w.key, w.root)) };
   }
 
   /** The merge-approval tasks whose PR is merged on the forge, answered with user-check accept. */

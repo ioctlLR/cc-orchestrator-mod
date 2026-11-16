@@ -76,6 +76,7 @@ import { startGithubTokenChecks } from '../runners/github-token.ts';
 import { Integrate, integrateEvent } from '../runners/integrate.ts';
 import { Land } from '../runners/land.ts';
 import { Merge, mergeEvent } from '../runners/merge.ts';
+import { syncAndReport } from '../runners/forge-sync.ts';
 import { CheckReports } from '../runners/check-report.ts';
 import { ScriptRunner } from '../runners/run.ts';
 import { TestRun, testRunEvent } from '../runners/test-run.ts';
@@ -311,7 +312,11 @@ export function wireFleetd(d: WireDeps): Fleetd {
   add({
     name: 'engine',
     start: () => {
-      worktrees = new GitWorktrees({ paths: p, store, config });
+      worktrees = new GitWorktrees({
+        paths: p, store, config,
+        // `issues` is read at call time (set just below, before any spec can start).
+        syncTarget: (key, root) => syncAndReport({ paths: p, config, issues }, key, root),
+      });
       snapshots = new GitSnapshots({ paths: p, store, worktrees });
       const commits = new GitCommits({ paths: p, store, worktrees });
       issues = new StoreIssues({ store });

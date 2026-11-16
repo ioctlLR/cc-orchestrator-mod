@@ -72,8 +72,8 @@
 //     re-QA or project-judge route for them yet (G241), and a null left the task running with nothing to move it.
 //
 // Left open: the merge commit's message and trailers; the worktree after a conflict (markers left or the
-// merge aborted); whether the clone's target follows a pr merge, and fetching the forge's target before the
-// ancestor check on a pr project; the merge method; failed's report text; how a dirty spec worktree from a
+// merge aborted); (the clone following a pr merge and the forge's target before the
+// ancestor check are pinned in forge-sync.test.ts); the merge method; failed's report text; how a dirty spec worktree from a
 // crash mid-take-in is recovered (integrate's MERGE_HEAD → merge --abort rule is the likely one); the
 // project judge vs the general one; pollForge's per-PR backoff.
 //
@@ -313,7 +313,9 @@ describe('merge pr: gh pr merge, or the PR already merged on the forge', { skip:
     assert.ok(!a.includes('--admin'), 'never --admin');
     assert.equal(calls[0]!.env.GH_TOKEN, TOKENS.owner);
     assert.ok(!allText(a).includes(TOKENS.owner));
-    assert.deepEqual(updateRefs(fx).filter((x) => x[1] === 'refs/heads/main'), [], 'the forge merges; no update-ref here');
+    // The forge merges; the clone only takes the forge's target afterwards (forge-sync.test.ts pins that).
+    const forgeMain = sh(fx.forge[PR_KEY]!, ['rev-parse', 'refs/heads/main']);
+    assert.deepEqual(updateRefs(fx).filter((x) => x[1] === 'refs/heads/main').map((x) => x[2]), [forgeMain], 'main moved only to the forge\'s');
   });
 
   it('a PR the user merged on the forge is merged with no pr merge', async () => {

@@ -29,6 +29,8 @@
 //   `worktree add` wherever the branch is about to start at `start` (a stale one from a crash before the add, with
 //   the target moved since, is replaced); adoption of a branch already in use leaves it alone. Moved later only by
 //   recordBase's callers: merge's clean take-in and landing, integrate's concluded take-in.
+// - A new spec branch (no record, no branch yet) first has deps.syncTarget take a `pr` project's target from the
+//   forge (DESIGN §4 Merge, 2026-11-15), so the spec starts from what is on GitHub; its failure is its own to log.
 // - G335: every ensure that returns a record (the no-git fast path included) writes `* !merge` to
 //   `<clone>/info/attributes` before returning, when it is not there (ensureMergeAttributes; a clone
 //   made before G335 gets it at its next ensure, a new one at project-create).
@@ -54,7 +56,11 @@ export interface Worktrees {
   envFor(root: TaskId): GitEnv;
 }
 
-export interface WorktreesDeps { paths: Paths; store: Store; config: () => FleetConfig }
+export interface WorktreesDeps {
+  paths: Paths; store: Store; config: () => FleetConfig;
+  /** A `pr` project's target taken from the forge before a new spec branch starts (runners/forge-sync.ts); never throws. */
+  syncTarget?: (key: ProjectKey, root: TaskId) => Promise<unknown>;
+}
 
 /** A linked worktree of the clone, from `git worktree list --porcelain -z`. */
 interface Listed { worktree: string; branch?: string; locked: boolean }
@@ -154,6 +160,10 @@ export class GitWorktrees implements Worktrees {
     if (task.project !== null) this.#target(task.project); // a config fault is named before a clone fault
     const where = this.#where(task);
     const target = this.#target(where.key);
+    // Only for a branch not yet made: one left by a crash is adopted only at the start it was made from.
+    if (this.#d.syncTarget !== undefined && await commitOf(where.env, `refs/heads/fleet/spec/${id}`) === undefined) {
+      await this.#d.syncTarget(where.key, id);
+    }
     const start = await commitOf(where.env, `refs/heads/${target}`);
     if (start === undefined) throw new Error(`project ${where.key}: its merge target ${target} is not a branch of the clone ${where.clone}`);
     return this.#create(task, where, `fleet/spec/${id}`, start);

@@ -208,6 +208,16 @@ switch (cmd) {
     if (methods.length !== 1) die(1, 'fake gh: exactly one of --merge, --squash, --rebase');
     const m = f('--match-head-commit');
     if (m !== undefined && m !== forgeHead(p.head)) die(1, 'head commit mismatch');
+    // As GitHub: the base branch gets a merge commit (--merge) or one squashed commit (--squash, --rebase alike here).
+    const g = (args) => spawnSync('/usr/bin/git', ['--git-dir', st.forge, ...args], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: '/nonexistent',
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'forge', GIT_AUTHOR_EMAIL: 'forge@invalid',
+      GIT_COMMITTER_NAME: 'forge', GIT_COMMITTER_EMAIL: 'forge@invalid' } });
+    const base = forgeHead(p.base), head = forgeHead(p.head);
+    const tree = g(['merge-tree', '--write-tree', base, head]);
+    if (tree.status !== 0) die(1, 'Pull request #' + p.number + ' is not mergeable');
+    const parents = flags['--merge'] || flags['-m'] ? ['-p', base, '-p', head] : ['-p', base];
+    const c = g(['commit-tree', tree.stdout.trim().split('\\n')[0], ...parents, '-m', 'Merge pull request #' + p.number]);
+    if (c.status !== 0 || g(['update-ref', 'refs/heads/' + p.base, c.stdout.trim(), base]).status !== 0) die(1, 'fake gh: the merge commit failed');
     p.state = 'MERGED'; p.mergedAt = '2026-10-28T12:00:00Z'; save();
     break;
   }
